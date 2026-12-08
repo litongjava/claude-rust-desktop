@@ -1,13 +1,13 @@
 //! Interactive session settings persisted alongside the shared conversation.
-use deepseek_code_core::db::session_store::{settings, SessionAccess, Stores};
 use crate::{args::OutputFormat, compaction::compaction_notice, session::Session};
+use anyhow::{ensure, Context, Result};
+use deepseek_code_core::db::session_store::{settings, SessionAccess, Stores};
+#[cfg(test)]
+use deepseek_code_core::db::DbManager;
+use deepseek_code_core::runtime::RuntimePaths;
 use deepseek_code_core::services::compaction::{
     AutoCompactionGate, CompactionTracker, GenerationFailure,
 };
-use anyhow::{ensure, Context, Result};
-use deepseek_code_core::runtime::RuntimePaths;
-#[cfg(test)]
-use deepseek_code_core::db::DbManager;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -38,7 +38,10 @@ impl Settings {
     /// when the model has no configured window.
     fn compact_reminder_percent(&self, window: Option<u64>) -> u8 {
         self.compact_reminder_percent.unwrap_or_else(|| {
-            window.map_or(settings::DEFAULT_COMPACT_REMINDER_PERCENT, settings::default_compact_reminder_percent)
+            window.map_or(
+                settings::DEFAULT_COMPACT_REMINDER_PERCENT,
+                settings::default_compact_reminder_percent,
+            )
         })
     }
 }
@@ -74,13 +77,17 @@ enum GoalStatus {
 }
 
 fn load(db: &impl SessionAccess, id: &str) -> Result<Settings> {
-    let value = db.select_session(id)?.preference(settings::PREFERENCES)?.unwrap_or_default();
+    let value = db
+        .select_session(id)?
+        .preference(settings::PREFERENCES)?
+        .unwrap_or_default();
     Ok(serde_json::from_value(serde_json::to_value(value)?)?)
 }
 
 fn save(db: &impl SessionAccess, id: &str, value: &Settings) -> Result<()> {
     let settings = serde_json::from_value(serde_json::to_value(value)?)?;
-    db.select_session(id)?.set_preference(settings::PREFERENCES, Some(&settings))
+    db.select_session(id)?
+        .set_preference(settings::PREFERENCES, Some(&settings))
 }
 
 pub fn effective_effort(session: &Session, fallback: Option<&str>) -> Result<Option<String>> {
@@ -103,27 +110,51 @@ fn remember_effort(session: &Session, level: &str) -> Result<()> {
 
 /// Adjust the persisted effort for subsequent model requests.
 pub async fn step_effort(session: &Session, up: bool) -> Result<String> {
-    let current = effective_effort(session, session.selected_provider().await?.model.effort.as_deref())?;
-    let index = EFFORTS.iter().position(|level| Some(*level) == current.as_deref()).unwrap_or(0);
-    let index = if up { (index + 1).min(EFFORTS.len() - 1) } else { index.saturating_sub(1) };
+    let current = effective_effort(
+        session,
+        session.selected_provider().await?.model.effort.as_deref(),
+    )?;
+    let index = EFFORTS
+        .iter()
+        .position(|level| Some(*level) == current.as_deref())
+        .unwrap_or(0);
+    let index = if up {
+        (index + 1).min(EFFORTS.len() - 1)
+    } else {
+        index.saturating_sub(1)
+    };
     remember_effort(session, EFFORTS[index])?;
     Ok(format!("Reasoning effort: {} (next turn)", EFFORTS[index]))
 }
 
 /// Share request accounting with a separate attached frontend during a turn.
 pub fn save_live_requests(session: &Session, snapshots: &[Value]) -> Result<()> {
-    let requests = snapshots.iter().cloned().map(serde_json::from_value)
+    let requests = snapshots
+        .iter()
+        .cloned()
+        .map(serde_json::from_value)
         .collect::<serde_json::Result<Vec<settings::LiveRequest>>>()?;
-    session.selected_session()?.repository().set_preference(settings::LIVE_REQUESTS, Some(&requests))
+    session
+        .selected_session()?
+        .repository()
+        .set_preference(settings::LIVE_REQUESTS, Some(&requests))
 }
 
 pub fn live_requests(session: &Session) -> Result<Vec<Value>> {
-    let requests = session.selected_session()?.repository().preference(settings::LIVE_REQUESTS)?.unwrap_or_default();
-    Ok(requests.into_iter().map(serde_json::to_value).collect::<serde_json::Result<_>>()?)
+    let requests = session
+        .selected_session()?
+        .repository()
+        .preference(settings::LIVE_REQUESTS)?
+        .unwrap_or_default();
+    Ok(requests
+        .into_iter()
+        .map(serde_json::to_value)
+        .collect::<serde_json::Result<_>>()?)
 }
 
 pub fn copy_settings(db: &Stores, from: &str, to: &str) -> Result<()> {
-    db.open_session(from)?.copy_preferences_to(&db.open_session(to)?)
+    db.open_session(from)?
+        .copy_preferences_to(&db.open_session(to)?)
 }
 
 /// The levels /effort and the model picker offer, in order.
@@ -364,16 +395,19 @@ pub(crate) fn autocompact(session: &Session, window: u64) -> Result<Option<u8>> 
 /// The Config tab's value: `80%`, `off` or `default`.
 pub(crate) fn autocompact_label(session: &Session) -> Result<String> {
     let settings = load(&session.store.db, &session.id)?;
-    Ok(match (settings.autocompact_percent, settings.autocompact_off) {
-        (Some(percent), _) => format!("{percent}%"),
-        (None, true) => "off".into(),
-        (None, false) => "default".into(),
-    })
+    Ok(
+        match (settings.autocompact_percent, settings.autocompact_off) {
+            (Some(percent), _) => format!("{percent}%"),
+            (None, true) => "off".into(),
+            (None, false) => "default".into(),
+        },
+    )
 }
 
 /// The Config tab's model-requested compaction reminder threshold.
 pub(crate) fn compact_reminder_label(session: &Session) -> Result<String> {
-    Ok(load(&session.store.db, &session.id)?.compact_reminder_percent
+    Ok(load(&session.store.db, &session.id)?
+        .compact_reminder_percent
         .map_or_else(|| "default".into(), |percent| format!("{percent}%")))
 }
 
@@ -437,16 +471,34 @@ pub async fn handle(
             command_println!("{}", serde_json::to_string_pretty(runner.list())?);
             command_eprintln!("Effective command/HTTP/prompt lifecycle hooks from settings.json and .claude/settings[.local].json. PermissionDenied runs only after an auto-classifier rejection; retry:true is advice to the model, never approval.");
         }
+        "/list-dir" => {
+            ensure!(argument.is_empty(), "Usage: /list-dir");
+            let workspace = session
+                .store
+                .workspace(&session.id, &paths.data_dir.join("data/workspaces"))?;
+            let folders: Vec<String> = session
+                .selected_session()?
+                .repository()
+                .workspace_project()?
+                .map(|project| project.folders.into_iter().map(|f| f.path).collect())
+                .unwrap_or_default();
+            command_eprintln!("{}", format_directories(&workspace, &folders));
+        }
         "/cd" | "/add-dir" => {
             if argument.is_empty() {
                 let workspace = session
                     .store
                     .workspace(&session.id, &paths.data_dir.join("data/workspaces"))?;
-                command_eprintln!("Working directory: {}", workspace.display());
                 if command == "/add-dir" {
-                    if let Some(project) = session.selected_session()?.repository().workspace_project()? {
-                        for folder in project.folders { command_eprintln!("  {}", folder.path); }
-                    }
+                    let folders: Vec<String> = session
+                        .selected_session()?
+                        .repository()
+                        .workspace_project()?
+                        .map(|project| project.folders.into_iter().map(|f| f.path).collect())
+                        .unwrap_or_default();
+                    command_eprintln!("{}", format_directories(&workspace, &folders));
+                } else {
+                    command_eprintln!("Working directory: {}", workspace.display());
                 }
             } else {
                 let old_cwd = session.workspace.clone();
@@ -536,13 +588,20 @@ pub async fn handle(
                 settings.compact_reminder_percent = None;
                 save(&session.store.db, &session.id, &settings)?;
             } else if !argument.is_empty() {
-                settings.compact_reminder_percent = Some(parse_compact_reminder_threshold(argument)?);
+                settings.compact_reminder_percent =
+                    Some(parse_compact_reminder_threshold(argument)?);
                 save(&session.store.db, &session.id, &settings)?;
             }
             let window = session.context_window().await.map(u64::from);
             let percent = settings.compact_reminder_percent(window);
-            let default = if settings.compact_reminder_percent.is_some() { "" } else { " (default)" };
-            command_eprintln!("Compact reminder: {percent}% of the configured context window{default}");
+            let default = if settings.compact_reminder_percent.is_some() {
+                ""
+            } else {
+                " (default)"
+            };
+            command_eprintln!(
+                "Compact reminder: {percent}% of the configured context window{default}"
+            );
         }
         "/recap" => {
             ensure!(argument.is_empty(), "Usage: /recap");
@@ -597,7 +656,10 @@ pub fn is_goal_clear(argument: &str) -> bool {
 }
 
 fn ensure_goal_allowed(session: &Session) -> Result<()> {
-    session.selected_session()?.repository().workspace_project()?;
+    session
+        .selected_session()?
+        .repository()
+        .workspace_project()?;
     for path in [
         session.paths.layout().config_file("settings.json"),
         session.workspace.join(".claude/settings.json"),
@@ -668,17 +730,26 @@ pub async fn live_inspection(session: &Session, prompt: &str) -> Option<String> 
         return None;
     }
     if prompt.trim() == "/copy-session-id" {
-        return Some(crate::extended_commands::copy_session_id(&session.id)
-            .unwrap_or_else(|error| format!("{error:#}")));
+        return Some(
+            crate::extended_commands::copy_session_id(&session.id)
+                .unwrap_or_else(|error| format!("{error:#}")),
+        );
     }
     if prompt.trim() == "/agents" {
-        return Some(crate::services::context(&session.paths).and_then(|context| crate::agent_commands::center::text(&context, None))
-            .unwrap_or_else(|error| format!("Agents: {error:#}")));
+        return Some(
+            crate::services::context(&session.paths)
+                .and_then(|context| crate::agent_commands::center::text(&context, None))
+                .unwrap_or_else(|error| format!("Agents: {error:#}")),
+        );
     }
     if matches!(prompt.trim(), "/subagents" | "/subagents list") {
-        return Some(crate::services::context(&session.paths)
-            .and_then(|context| crate::agent_commands::center::text(&context, Some(&session.id)))
-            .unwrap_or_else(|error| format!("Subagents: {error:#}")));
+        return Some(
+            crate::services::context(&session.paths)
+                .and_then(|context| {
+                    crate::agent_commands::center::text(&context, Some(&session.id))
+                })
+                .unwrap_or_else(|error| format!("Subagents: {error:#}")),
+        );
     }
     if matches!(prompt.trim(), "/subagents inbox" | "/subagents sent") {
         let result = crate::services::context(&session.paths).and_then(|context| deepseek_code_core::tools::agent_messages::execute_live(&context, &session.id, serde_json::json!({"operation":if prompt.trim().ends_with("sent") { "sent" } else { "receive" },"unread_only":false})));
@@ -689,14 +760,23 @@ pub async fn live_inspection(session: &Session, prompt: &str) -> Option<String> 
         );
     }
     if prompt.trim().starts_with("/tasks") {
-        return Some(crate::background_commands::live_tasks(session, prompt.trim()).await.unwrap_or_else(|error| format!("Tasks: {error:#}")));
+        return Some(
+            crate::background_commands::live_tasks(session, prompt.trim())
+                .await
+                .unwrap_or_else(|error| format!("Tasks: {error:#}")),
+        );
     }
     if matches!(prompt.trim(), "/effort +" | "/effort -") {
-        return Some(step_effort(session, prompt.trim().ends_with('+')).await.unwrap_or_else(|error| format!("{error:#}")));
+        return Some(
+            step_effort(session, prompt.trim().ends_with('+'))
+                .await
+                .unwrap_or_else(|error| format!("{error:#}")),
+        );
     }
     if prompt.trim().ends_with("--check") {
         return Some(
-            "The connection check would stall this turn; /status shows the current state now.".into(),
+            "The connection check would stall this turn; /status shows the current state now."
+                .into(),
         );
     }
     Some(match crate::status_commands::text(session, "").await {
@@ -720,7 +800,8 @@ pub(crate) fn queued_notice(prompt: &str) -> Option<String> {
 pub fn migrate_goal(session: &Session) -> Result<()> {
     let mut settings = load(&session.store.db, &session.id)?;
     if let Some(goal) = settings.goal.take() {
-        if deepseek_code_core::services::session_goals::status(&session.store.db, &session.id)?.is_none()
+        if deepseek_code_core::services::session_goals::status(&session.store.db, &session.id)?
+            .is_none()
             && !goal.completed
         {
             let goal = deepseek_code_core::services::session_goals::set(
@@ -741,7 +822,8 @@ pub fn migrate_goal(session: &Session) -> Result<()> {
 }
 
 pub fn goal_status(session: &Session) -> Result<String> {
-    let Some(g) = deepseek_code_core::services::session_goals::status(&session.store.db, &session.id)?
+    let Some(g) =
+        deepseek_code_core::services::session_goals::status(&session.store.db, &session.id)?
     else {
         return Ok("No goal set. Use /goal <condition>.".into());
     };
@@ -752,11 +834,18 @@ pub fn goal_status(session: &Session) -> Result<String> {
         .max(0)
         / 1000;
     let usage = if g.unreported_requests > 0 {
-        format!("{} reported execution tokens; {} request(s) usage unknown", g.tokens, g.unreported_requests)
+        format!(
+            "{} reported execution tokens; {} request(s) usage unknown",
+            g.tokens, g.unreported_requests
+        )
     } else {
         format!("{} execution tokens", g.tokens)
     };
-    let turns = if g.turns == 1 { "1 turn".to_owned() } else { format!("{} turns", g.turns) };
+    let turns = if g.turns == 1 {
+        "1 turn".to_owned()
+    } else {
+        format!("{} turns", g.turns)
+    };
     Ok(format!(
         "Goal {} ({}s, {}, {})\n{}{}",
         g.state,
@@ -963,8 +1052,11 @@ fn parse_goal_verdict(text: &str) -> Result<GoalVerdict> {
 
 /// Messages and estimated tokens since the last compact boundary.
 pub fn active_history(session: &Session) -> Result<(usize, usize)> {
-    let (messages,bytes) = session.selected_session()?.repository().active_history_size()?;
-    Ok((messages,bytes.div_ceil(3)))
+    let (messages, bytes) = session
+        .selected_session()?
+        .repository()
+        .active_history_size()?;
+    Ok((messages, bytes.div_ceil(3)))
 }
 
 /// The footer note the reference CLI shows once a fifth of the context budget
@@ -982,8 +1074,13 @@ pub fn context_note(left_percent: u64, autocompact: bool) -> Option<String> {
 
 /// The context note for this session, if its history nears the budget.
 pub async fn context_status(session: &Session) -> Option<String> {
-    let window = session.context_window().await.filter(|window| *window > 0)? as u64;
-    let threshold = load(&session.store.db, &session.id).ok()?.autocompact_tokens(window);
+    let window = session
+        .context_window()
+        .await
+        .filter(|window| *window > 0)? as u64;
+    let threshold = load(&session.store.db, &session.id)
+        .ok()?
+        .autocompact_tokens(window);
     let budget = threshold.unwrap_or(window);
     let (_, used) = active_history(session).ok()?;
     let left = budget.saturating_sub(used as u64) * 100 / budget.max(1);
@@ -1164,6 +1261,43 @@ async fn compact_automatic(
     Ok(())
 }
 
+fn normalize_dir_key(path: &str) -> String {
+    let trimmed = path.strip_prefix(r"\\?\").unwrap_or(path);
+    #[cfg(windows)]
+    {
+        trimmed.replace('/', "\\").to_ascii_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        trimmed.to_owned()
+    }
+}
+
+fn format_directories(workspace: &std::path::Path, folders: &[String]) -> String {
+    let primary = workspace.display().to_string();
+    let primary_clean = primary.strip_prefix(r"\\?\").unwrap_or(&primary);
+    let mut added = Vec::new();
+    let mut seen = std::collections::HashSet::from([normalize_dir_key(primary_clean)]);
+    for folder in folders {
+        let display = folder.strip_prefix(r"\\?\").unwrap_or(folder);
+        if seen.insert(normalize_dir_key(display)) {
+            added.push(display.to_owned());
+        }
+    }
+    let total = 1 + added.len();
+    let mut lines = Vec::with_capacity(total + 3);
+    lines.push(format!("Directories ({total})"));
+    lines.push(format!("  1. [primary] {primary_clean}"));
+    for (index, path) in added.iter().enumerate() {
+        lines.push(format!("  {}. [added]   {path}", index + 2));
+    }
+    if added.is_empty() {
+        lines.push(String::new());
+        lines.push("No additional directories. Use /add-dir <path> to add one.".into());
+    }
+    lines.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1171,7 +1305,12 @@ mod tests {
     #[test]
     fn only_status_answers_while_a_turn_runs() {
         assert!(is_live_inspection("/copy-session-id"));
-        for command in ["/subagents", "/subagents list", "/subagents inbox", "/subagents sent"] {
+        for command in [
+            "/subagents",
+            "/subagents list",
+            "/subagents inbox",
+            "/subagents sent",
+        ] {
             assert!(is_live_inspection(command), "{command}");
         }
         assert!(!is_live_inspection("/list-agents"));
@@ -1189,13 +1328,7 @@ mod tests {
         assert!(!is_live_inspection("/tasks logs example extra"));
         assert!(!is_live_inspection("/tasks cancel example"));
         assert!(!is_live_inspection("/tasks show example extra"));
-        for queued in [
-            "/status line",
-            "/model",
-            "/cost",
-            "status",
-            "",
-        ] {
+        for queued in ["/status line", "/model", "/cost", "status", ""] {
             assert!(!is_live_inspection(queued), "{queued}");
         }
     }
@@ -1241,7 +1374,10 @@ mod tests {
     #[test]
     fn context_notes_match_the_reference_wording() {
         assert_eq!(context_note(21, true), None);
-        assert_eq!(context_note(12, true).as_deref(), Some("12% until auto-compact"));
+        assert_eq!(
+            context_note(12, true).as_deref(),
+            Some("12% until auto-compact")
+        );
         for overflow in ["Input plus output budget exceeds the configured context window; compact the conversation", "Model API error 400: prompt is too long: 210000 tokens > 200000 maximum", "This model's maximum context length is 65536 tokens"] {
             assert!(deepseek_code_core::performance::is_context_overflow(&anyhow::anyhow!(overflow.to_owned())), "{overflow}");
         }
@@ -1301,6 +1437,66 @@ mod tests {
     }
 
     #[test]
+    fn format_directories_deduplicates_primary_and_labels_added_entries() {
+        let primary = std::path::Path::new("/workspace/main");
+        let single = format_directories(primary, &["/workspace/main".into()]);
+        assert_eq!(
+            single,
+            "Directories (1)\n  1. [primary] /workspace/main\n\nNo additional directories. Use /add-dir <path> to add one."
+        );
+
+        let multi = format_directories(
+            primary,
+            &[
+                "/workspace/main".into(),
+                "/workspace/extra-a".into(),
+                "/workspace/extra-b".into(),
+                "/workspace/extra-a".into(),
+            ],
+        );
+        assert_eq!(
+            multi,
+            "Directories (3)\n  1. [primary] /workspace/main\n  2. [added]   /workspace/extra-a\n  3. [added]   /workspace/extra-b"
+        );
+    }
+
+    #[tokio::test]
+    async fn list_dir_handles_empty_and_added_directories_and_rejects_arguments() {
+        use clap::Parser;
+        let dir = tempfile::tempdir().unwrap();
+        let extra = dir.path().join("extra");
+        std::fs::create_dir(&extra).unwrap();
+        let paths = RuntimePaths::new(dir.path().join("data")).unwrap();
+        std::fs::create_dir_all(&paths.data_dir).unwrap();
+        let provider = serde_json::from_value(serde_json::json!({"id":"fixture","name":"Fixture","base_url":"http://127.0.0.1:1/v1","api_key":"fixture-only","api_format":"openai","enabled":true,"models":[{"id":"fixture-model","name":"Fixture","enabled":true,"supports_vision":false,"supports_web_search":false}]})).unwrap();
+        let selection = crate::config::Selection {
+            providers: vec![provider],
+            provider_id: "fixture".into(),
+            model: "fixture-model".into(),
+        };
+        let cli = crate::args::Cli::parse_from(["dcl", "--print"]);
+        let store = deepseek_code_core::runtime::SessionStore::new(paths.open_database().unwrap());
+        let id = store
+            .create(dir.path(), "fixture-model", "fixture")
+            .unwrap();
+        let mut session = Session::open(&cli, &paths, selection, Some(&id))
+            .await
+            .unwrap();
+
+        assert!(handle("/list-dir", "", &paths, &mut session).await.unwrap());
+        assert!(handle("/list-dir", "unexpected", &paths, &mut session)
+            .await
+            .is_err());
+
+        handle("/add-dir", extra.to_str().unwrap(), &paths, &mut session)
+            .await
+            .unwrap();
+        assert!(handle("/list-dir", "", &paths, &mut session).await.unwrap());
+        assert!(handle("/add-dir", "", &paths, &mut session).await.unwrap());
+        assert!(deepseek_code_core::cli_commands::is_reserved("list-dir"));
+    }
+
+    #[test]
     fn auxiliary_model_requests_contribute_usage_without_spending_primary_turn_budget() {
         let snapshots = vec![
             serde_json::json!({"id":"main-1","source":"native_engine","status":"running"}),
@@ -1309,7 +1505,9 @@ mod tests {
             serde_json::json!({"id":"main-2","source":"native_engine","totalTokens":null}),
         ];
         let mut requests = GoalRequests::default();
-        for snapshot in &snapshots { requests.observe(snapshot); }
+        for snapshot in &snapshots {
+            requests.observe(snapshot);
+        }
         assert_eq!(requests.usage(), (65, 2, 1));
     }
 

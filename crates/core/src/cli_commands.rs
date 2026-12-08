@@ -10,6 +10,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("/powerup", "Explore feature lessons and track completion: [TOPIC|done TOPIC]"),
     ("/alias", "Manage this project's aliases; run them as /NAME or /FIRST && /SECOND"),
     ("/add-dir", "Add an additional working directory: PATH"),
+    ("/list-dir", "List this session's working and added directories"),
     ("/cd", "Change this session's working directory: PATH"),
     ("/effort", "Set thinking effort for this and new sessions: default|off|low|medium|high|xhigh|max"),
     ("/role", "Show or set this session's Super Agent role: agent|router"),
