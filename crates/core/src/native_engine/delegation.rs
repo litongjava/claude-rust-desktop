@@ -1082,6 +1082,7 @@ impl ToolLoopExecutor {
                 id,
                 &crate::prompt::inline_skill_blocks_for_workspace(&skills, Some(&workspace)),
             ),
+            session_origin: None,
             standalone_frontend: self.standalone_frontend,
             skills: crate::services::turn_context::invoked_skills_reminder(
                 &self.turn_context,

@@ -7,6 +7,27 @@ import { useWorkspaceModeStore, conversationWorkspaceMode } from './stores/useWo
 import { splitModelKey } from './utils/modelConfig';
 import { getErrorMessage } from './utils/errorHelpers';
 import { getSecure, setSecure, removeSecure } from './services/secureStorage';
+
+function resolveFrontendSessionOrigin(): { surface: string; sender_name?: string } {
+  const isTauri =
+    typeof window !== 'undefined' &&
+    ('__TAURI_INTERNALS__' in window || '__TAURI__' in window);
+  let senderName: string | undefined;
+  try {
+    const raw = localStorage.getItem('user_profile') || localStorage.getItem('user');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const candidate = parsed?.name || parsed?.username || parsed?.display_name;
+      if (typeof candidate === 'string' && candidate.trim()) {
+        senderName = candidate.trim();
+      }
+    }
+  } catch {}
+  return {
+    surface: isTauri ? 'desktop' : 'web',
+    ...(senderName ? { sender_name: senderName } : {}),
+  };
+}
 import {
   getLocalConversations,
   localConversationModelKey,
@@ -1805,6 +1826,7 @@ export async function sendMessageNative(
         user_mode: getUserModeForConversation(conversationId),
         permission_mode: permissionMode,
         effort: ['off', 'low', 'high', 'max'].includes(reasoningMode || '') ? reasoningMode : 'off',
+        session_origin: resolveFrontendSessionOrigin(),
       }),
     });
 
@@ -2042,6 +2064,7 @@ export async function sendMessage(
           user_mode: getUserModeForConversation(conversationId),
           permission_mode: permissionMode,
           effort: ['off', 'low', 'high', 'max'].includes(reasoningMode || '') ? reasoningMode : 'off',
+          session_origin: resolveFrontendSessionOrigin(),
           user_profile: (() => {
             try {
               const p = JSON.parse(localStorage.getItem('user_profile') || localStorage.getItem('user') || '{}');

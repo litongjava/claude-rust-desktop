@@ -13,7 +13,9 @@
 //! - `/compact`           Compact context of the bound session
 
 use crate::i18n::t;
-use crate::agent_port::{AgentPort, ModelSelection, PromptMode, SessionSummary};
+use crate::agent_port::{
+    AgentPort, ImRestartRequest, ModelSelection, PromptMode, RestartSupport, SessionSummary,
+};
 use crate::channel::ChatTarget;
 use crate::state::{ImStateStore, SessionBinding};
 use crate::{ImError, ImResult};
@@ -94,6 +96,11 @@ impl SessionRouter {
                         self.cmd_switch(&conv_key, &owner_scope, arg).await?,
                     ));
                 }
+                "/resume" => {
+                    return Ok(RouteOutcome::Reply(
+                        self.cmd_resume(&conv_key, &owner_scope, arg).await?,
+                    ));
+                }
                 "/model" => {
                     return Ok(RouteOutcome::Reply(
                         self.cmd_model(&conv_key, &owner_scope, arg).await?,
@@ -117,6 +124,11 @@ impl SessionRouter {
                 "/compact" => {
                     return Ok(RouteOutcome::Reply(
                         self.cmd_compact(&conv_key).await?,
+                    ));
+                }
+                "/restart" => {
+                    return Ok(RouteOutcome::Reply(
+                        self.cmd_restart(target, &conv_key, arg).await?,
                     ));
                 }
                 _ => {
@@ -392,6 +404,188 @@ impl SessionRouter {
         ))
     }
 
+    async fn cmd_resume(&self, conv_key: &str, owner_scope: &str, arg: &str) -> ImResult<String> {
+        let trimmed = arg.trim();
+        let binding = self.state.get_binding(conv_key).await;
+        let strict = self
+            .state
+            .read(|s| s.settings.strict_account_isolation)
+            .await;
+        let owners = self
+            .state
+            .read(|s| s.session_owners.clone())
+            .await;
+        let can_access = |sid: &str| -> bool {
+            if !strict {
+                return true;
+            }
+            match owners.get(sid) {
+                None => true,
+                Some(owner) => owner == owner_scope,
+            }
+        };
+
+        // No argument (or `all` / `--all`): list resumable sessions like `dcl /resume`.
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("all") || trimmed == "--all" {
+            let show_all = trimmed.eq_ignore_ascii_case("all") || trimmed == "--all";
+            let ws = if show_all {
+                None
+            } else {
+                binding.as_ref().and_then(|b| b.workspace_path.as_deref())
+            };
+            let mut sessions = self.agent.list_sessions(ws).await?;
+            sessions.retain(|s| !s.archived && can_access(&s.session_id));
+            if sessions.is_empty() && ws.is_some() {
+                sessions = self.agent.list_sessions(None).await?;
+                sessions.retain(|s| !s.archived && can_access(&s.session_id));
+            }
+            sessions.sort_by(|a, b| {
+                b.updated_at
+                    .cmp(&a.updated_at)
+                    .then_with(|| a.session_id.cmp(&b.session_id))
+            });
+            sessions.truncate(15);
+
+            if sessions.is_empty() {
+                return Ok(t(
+                    "No resumable sessions found; use /new to create one.",
+                    "暂无可恢复的会话，使用 /new 创建新会话。",
+                )
+                .to_string());
+            }
+
+            let current_id = binding.as_ref().map(|b| b.session_id.as_str());
+            let mut out = String::from(t(
+                "Resumable sessions (reply `/resume NUMBER` or `/resume ID`, `/resume all` for all workspaces):\n",
+                "可恢复会话（回复 `/resume 编号` 或 `/resume 会话ID` 恢复，`/resume all` 查看全部工作区）：\n",
+            ));
+            for (i, s) in sessions.iter().enumerate() {
+                let mark = if Some(s.session_id.as_str()) == current_id {
+                    " *"
+                } else {
+                    ""
+                };
+                let ws_suffix = s
+                    .workspace_path
+                    .as_ref()
+                    .and_then(|p| p.file_name())
+                    .and_then(|n| n.to_str())
+                    .map(|n| format!(" · {n}"))
+                    .unwrap_or_default();
+                out.push_str(&format!(
+                    "\n{}. {} [{}]{}{}",
+                    i + 1,
+                    s.title,
+                    short_id(&s.session_id),
+                    ws_suffix,
+                    mark
+                ));
+            }
+
+            self.cache
+                .lock()
+                .await
+                .sessions
+                .insert(conv_key.to_string(), sessions);
+            return Ok(out);
+        }
+
+        let cached = self
+            .cache
+            .lock()
+            .await
+            .sessions
+            .get(conv_key)
+            .cloned()
+            .unwrap_or_default();
+
+        let target: Option<SessionSummary> = if let Ok(idx) = trimmed.parse::<usize>() {
+            if idx >= 1 && idx <= cached.len() {
+                Some(cached[idx - 1].clone())
+            } else {
+                None
+            }
+        } else {
+            let mut pool = self.agent.list_sessions(None).await?;
+            pool.retain(|s| !s.archived);
+            // Exact ID match first (even before prefix/title matching).
+            if let Some(exact) = pool.iter().find(|s| s.session_id == trimmed).cloned() {
+                Some(exact)
+            } else {
+                let visible: Vec<_> = pool
+                    .into_iter()
+                    .filter(|s| can_access(&s.session_id))
+                    .collect();
+                let prefix_matches: Vec<_> = visible
+                    .iter()
+                    .filter(|s| s.session_id.starts_with(trimmed))
+                    .cloned()
+                    .collect();
+                if prefix_matches.len() == 1 {
+                    prefix_matches.into_iter().next()
+                } else if prefix_matches.len() > 1 {
+                    return Ok(crate::tf!(
+                        "{} sessions match `{}`; enter a more specific number or session ID.",
+                        "匹配到 {} 个以 `{}` 开头的会话，请输入更具体的编号或会话 ID。",
+                        prefix_matches.len(),
+                        trimmed
+                    ));
+                } else {
+                    let title_matches: Vec<_> = visible
+                        .into_iter()
+                        .filter(|s| s.title.contains(trimmed))
+                        .collect();
+                    if title_matches.len() > 1 {
+                        return Ok(crate::tf!(
+                            "{} sessions match `{}`; enter a more specific number or session ID.",
+                            "匹配到 {} 个包含 `{}` 的会话，请输入更具体的编号或会话 ID。",
+                            title_matches.len(),
+                            trimmed
+                        ));
+                    }
+                    title_matches.into_iter().next()
+                }
+            }
+        };
+
+        let Some(chosen) = target else {
+            return Ok(crate::tf!(
+                "Session `{trimmed}` not found; send /resume to see resumable sessions.",
+                "未找到会话 `{trimmed}`，请先发送 /resume 查看可恢复会话列表。"
+            ));
+        };
+
+        if !can_access(&chosen.session_id) {
+            return Ok(t(
+                "⛔ You cannot resume another account's session.",
+                "⛔ 无权恢复其他账号的会话。",
+            )
+            .to_string());
+        }
+
+        let ws_display = chosen
+            .workspace_path
+            .as_ref()
+            .map(|p| p.display().to_string());
+        let binding = SessionBinding {
+            conversation_key: conv_key.to_string(),
+            session_id: chosen.session_id.clone(),
+            workspace_path: chosen.workspace_path,
+            updated_at: Utc::now(),
+        };
+        self.state.set_binding(binding).await?;
+        let mut reply = crate::tf!(
+            "✅ Resumed session: {} ({}) — waiting for input.",
+            "✅ 已恢复会话：{}（{}），等待输入。",
+            chosen.title,
+            chosen.session_id
+        );
+        if let Some(ws) = ws_display {
+            reply.push_str(&format!("\nWorkspace: {ws}"));
+        }
+        Ok(reply)
+    }
+
     async fn cmd_model(&self, conv_key: &str, owner_scope: &str, arg: &str) -> ImResult<String> {
         let (binding, _) = self.ensure_binding(conv_key, owner_scope).await?;
         let catalog = self.agent.list_models(Some(&binding.session_id)).await?;
@@ -616,6 +810,50 @@ impl SessionRouter {
         let summary = self.agent.compact(&binding.session_id).await?;
         Ok(crate::tf!("🗜️ Context compacted: {summary}", "🗜️ 上下文压缩完成：{summary}"))
     }
+
+    async fn cmd_restart(
+        &self,
+        target: &ChatTarget,
+        conv_key: &str,
+        arg: &str,
+    ) -> ImResult<String> {
+        let trimmed = arg.trim();
+        let auto_continue = match trimmed {
+            "" => false,
+            "--continue" | "continue" => true,
+            _ => {
+                return Ok(t(
+                    "Usage: /restart [--continue]",
+                    "用法：/restart [--continue]",
+                )
+                .to_string());
+            }
+        };
+        let binding = self.state.get_binding(conv_key).await;
+        let req = ImRestartRequest {
+            target: target.clone(),
+            session_id: binding.as_ref().map(|b| b.session_id.clone()),
+            workspace_path: binding.and_then(|b| b.workspace_path),
+            auto_continue,
+            reason: None,
+        };
+        match self.agent.request_restart(req).await? {
+            RestartSupport::Scheduled => Ok(if auto_continue {
+                t(
+                    "🔄 Restarting `dcl im run`… will automatically continue this session once back online.",
+                    "🔄 正在重启 `dcl im run`，重启完成后将自动继续当前会话…",
+                )
+                .to_string()
+            } else {
+                t(
+                    "🔄 Restarting `dcl im run`…",
+                    "🔄 正在重启 `dcl im run`…",
+                )
+                .to_string()
+            }),
+            RestartSupport::Unsupported(msg) => Ok(msg),
+        }
+    }
 }
 
 /// Validate a workspace path: must be absolute, exist, be a directory, and not root.
@@ -657,11 +895,13 @@ fn help_text_in(chinese: bool) -> String {
             "/new [title]       New session",
             "/list              List sessions",
             "/switch <number>   Switch session",
+            "/resume [id]       List or resume a saved session",
             "/model [number]    Show or switch model",
             "/effort [level]    Show or set reasoning effort",
             "/workspace <path>  Switch workspace",
             "/current           Show current session",
             "/compact           Compact context",
+            "/restart [--continue] Restart `dcl im run` (optional auto-continue)",
             "/cancel            Stop the current reply",
             "/help              Show this help",
         ]
@@ -672,11 +912,13 @@ fn help_text_in(chinese: bool) -> String {
         "/new [标题]      新建会话",
         "/list            查看会话列表",
         "/switch <编号>   切换会话",
+        "/resume [ID]     查看或恢复历史会话",
         "/model [编号]    查看或切换模型",
         "/effort [强度]   查看或设置推理强度",
         "/workspace <路径> 切换工作区",
         "/current         查看当前会话",
         "/compact         压缩上下文",
+        "/restart [--continue] 重启 `dcl im run`（可自动继续当前会话）",
         "/cancel          停止当前生成",
         "/help            显示帮助",
     ]
@@ -914,5 +1156,105 @@ mod tests {
         assert!(reset.contains("default"), "{reset}");
         let sel = agent.selected.lock().await.get("sess-0001").cloned().unwrap();
         assert_eq!(sel.reasoning_effort, None);
+    }
+
+    #[tokio::test]
+    async fn resume_lists_and_restores_local_sessions_while_enforcing_account_isolation() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(ImStateStore::open(dir.path().join("state.json")).unwrap());
+        let agent = Arc::new(MockAgent::default());
+        // Seed a local CLI/Desktop session (not owned by any IM account).
+        agent.sessions.lock().await.push(SessionSummary {
+            session_id: "cli-session-9999".into(),
+            title: "Local CLI Task".into(),
+            workspace_path: Some(PathBuf::from("/tmp/repo-a")),
+            updated_at: Utc::now(),
+            archived: false,
+        });
+        let router = SessionRouter::new(agent.clone(), state.clone());
+
+        let acct_a = ChatTarget {
+            channel_id: "wechat".into(),
+            account_id: "bot-a".into(),
+            chat_id: "user-a".into(),
+            thread_id: None,
+        };
+        let acct_b = ChatTarget {
+            channel_id: "wechat".into(),
+            account_id: "bot-b".into(),
+            chat_id: "user-b".into(),
+            thread_id: None,
+        };
+
+        // Account A creates a private IM session.
+        let RouteOutcome::Reply(_) = router.route(&acct_a, "/new Secret A", false).await.unwrap() else {
+            panic!("expected reply");
+        };
+
+        // Account B runs `/resume` with no args: sees local CLI session, does NOT see Account A's session.
+        let RouteOutcome::Reply(list_b) = router.route(&acct_b, "/resume", false).await.unwrap() else {
+            panic!("expected reply");
+        };
+        assert!(list_b.contains("Local CLI Task"), "{list_b}");
+        assert!(!list_b.contains("Secret A"), "{list_b}");
+
+        // Account B cannot resume Account A's session by exact ID.
+        let RouteOutcome::Reply(denied) = router.route(&acct_b, "/resume sess-0002", false).await.unwrap() else {
+            panic!("expected reply");
+        };
+        assert!(denied.contains("⛔"), "{denied}");
+
+        // Account B resumes the local CLI session by number from the `/resume` list.
+        let RouteOutcome::Reply(resumed_idx) = router.route(&acct_b, "/resume 1", false).await.unwrap() else {
+            panic!("expected reply");
+        };
+        assert!(resumed_idx.contains("cli-session-9999"), "{resumed_idx}");
+
+        // Account B resumes the local CLI session by ID prefix.
+        let RouteOutcome::Reply(resumed) = router.route(&acct_b, "/resume cli-session", false).await.unwrap() else {
+            panic!("expected reply");
+        };
+        assert!(resumed.contains("cli-session-9999"), "{resumed}");
+        assert!(resumed.contains("Local CLI Task"), "{resumed}");
+
+        // Subsequent prompts from Account B now route to the resumed CLI session.
+        let RouteOutcome::Prompt { session_id, workspace_path, .. } =
+            router.route(&acct_b, "continue please", false).await.unwrap()
+        else {
+            panic!("expected prompt outcome");
+        };
+        assert_eq!(session_id, "cli-session-9999");
+        assert_eq!(workspace_path, Some(PathBuf::from("/tmp/repo-a")));
+    }
+
+    #[tokio::test]
+    async fn restart_command_reports_unsupported_on_non_im_run_hosts_and_validates_args() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(ImStateStore::open(dir.path().join("state.json")).unwrap());
+        let agent = Arc::new(MockAgent::default());
+        let router = SessionRouter::new(agent, state);
+        let user = ChatTarget {
+            channel_id: "wechat".into(),
+            account_id: "bot-a".into(),
+            chat_id: "user-a".into(),
+            thread_id: None,
+        };
+
+        // Invalid argument shows usage.
+        let RouteOutcome::Reply(usage) = router.route(&user, "/restart --bogus", false).await.unwrap() else {
+            panic!("expected reply");
+        };
+        assert!(usage.contains("/restart [--continue]"), "{usage}");
+
+        // Default AgentPort implementation (Desktop/server/non-`dcl im run`) returns Unsupported.
+        let RouteOutcome::Reply(unsupported) = router.route(&user, "/restart", false).await.unwrap() else {
+            panic!("expected reply");
+        };
+        assert!(unsupported.contains("dcl im run"), "{unsupported}");
+
+        let RouteOutcome::Reply(unsupported_cont) = router.route(&user, "/restart --continue", false).await.unwrap() else {
+            panic!("expected reply");
+        };
+        assert!(unsupported_cont.contains("dcl im run"), "{unsupported_cont}");
     }
 }

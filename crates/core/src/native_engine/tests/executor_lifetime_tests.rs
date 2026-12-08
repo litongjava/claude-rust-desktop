@@ -105,6 +105,7 @@ impl Fixture {
             temperature: None,
             top_p: None,
             reasoning_mode: None,
+            session_origin: None,
         }
     }
 

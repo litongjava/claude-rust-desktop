@@ -114,6 +114,9 @@ impl ToolLoopExecutor {
                     content,
                 });
             }
+            for reminder in std::mem::take(&mut self.pending_tool_load_reminders) {
+                append_anthropic_user_reminder(&mut conversation_messages, reminder);
+            }
             if let Some(reminder) = self.sync_mcp_tools_if_changed().await? {
                 conversation_messages.push(AnthropicMessage {
                     role: "user".into(),

@@ -297,7 +297,7 @@ async fn skill_execute(
         standalone_frontend: false,
         workspace_path: req.workspace_path,
         effort: None, max_tokens: None, temperature: None, top_p: None, reasoning_mode: None,
-        max_turns: None, response_schema: None,
+        max_turns: None, response_schema: None, session_origin: None,
     })).await.into_response()
 }
 

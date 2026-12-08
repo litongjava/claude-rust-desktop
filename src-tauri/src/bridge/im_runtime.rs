@@ -320,6 +320,21 @@ impl AgentPort for NativeAgentPort {
             messages
         };
 
+        let session_origin = Some(match input.origin {
+            Some(origin) => deepseek_code_core::prompt::SessionOrigin {
+                surface: "im".to_string(),
+                channel: Some(origin.channel_id),
+                chat_type: Some(if origin.is_group { "group" } else { "direct" }.to_string()),
+                account_id: (!origin.account_id.is_empty()).then_some(origin.account_id),
+                sender_id: (!origin.sender_id.is_empty()).then_some(origin.sender_id),
+                sender_name: origin.sender_name,
+            },
+            None => deepseek_code_core::prompt::SessionOrigin {
+                surface: "im".to_string(),
+                ..Default::default()
+            },
+        });
+
         let chat_req = ChatRequest {
             max_turns: None,
             response_schema: None,
@@ -339,6 +354,7 @@ impl AgentPort for NativeAgentPort {
             temperature: None,
             top_p: None,
             reasoning_mode: None,
+            session_origin,
         };
 
         let mut engine_rx = {

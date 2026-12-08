@@ -310,6 +310,12 @@ fn main() {
                             temperature: None,
                             top_p: None,
                             reasoning_mode: None,
+                            session_origin: Some(deepseek_code_core::prompt::SessionOrigin {
+                                surface: "im".to_string(),
+                                channel: Some("feishu".to_string()),
+                                sender_id: (!msg.user_id.is_empty()).then(|| msg.user_id.clone()),
+                                ..Default::default()
+                            }),
                         };
 
                         // Send initial "thinking" card

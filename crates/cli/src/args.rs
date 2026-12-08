@@ -711,6 +711,18 @@ pub enum ImCommands {
         #[arg(long)]
         model: Option<String>,
     },
+    /// Stop any running `dcl im run` daemon and start a new one.
+    Restart {
+        /// Default workspace directory for new IM sessions (defaults to previous daemon's workspace or current directory).
+        #[arg(long)]
+        workspace: Option<PathBuf>,
+        /// Override default model ID for IM sessions (defaults to previous daemon's model).
+        #[arg(long)]
+        model: Option<String>,
+        /// Start the new `dcl im run` daemon in the background and return immediately.
+        #[arg(short = 'd', long)]
+        detach: bool,
+    },
     /// Show configured built-in IM channels and connection state (same as running `dcl im`).
     Status {
         #[arg(long)]

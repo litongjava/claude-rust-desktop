@@ -28,22 +28,23 @@ pub(crate) fn requested_paths(input: &Value) -> Vec<&str> {
     }
 }
 
+/// Appended to `Read`'s description only when the active model receives images
+/// visually (`ImageMode::Preserve`), so vision models inspect the already-upright
+/// cached OCR page PNG directly instead of re-rendering with Python or OcrImage.
+pub(crate) const VISION_PDF_VERIFY_HINT: &str = " When OCR text on a scanned PDF page looks garbled, incomplete, or obscured by a stamp, first call Read(file_path: \"<image_path>\") directly on the already-upright cached page PNG named in (OCR from <image_path>) to inspect it visually—you have direct image vision, so do not re-render, test rotations with Python, or re-run OcrImage unless you still need a higher-DPI crop after viewing it.";
+
 pub fn definition() -> super::ToolDefinition {
     super::ToolDefinition {
         summary: Some("Read one or more workspace files and return text with 1-based line numbers".into()),
         name: "Read".into(),
-        description: "Read one or more files and return text with 1-based line numbers. For one file, pass file_path (with optional offset, limit, pages, allow_large, raw). To read multiple text files in one call, pass files as an array of {file_path, offset?, limit?, allow_large?, raw?} entries (up to 20 files, do not combine with top-level file_path), e.g. {\"files\":[{\"file_path\":\"src/a.ts\"},{\"file_path\":\"src/b.ts\",\"offset\":1,\"limit\":120}]}. Text reads 2000 lines from line 1 by default; offset and limit select another range, and rendered output over 256 KiB is refused unless allow_large is true. Prefer Read over shell cat/sed/head/tail, batch related files in one Read call or in parallel in one turn, and read whole files or 200-400-line blocks at once instead of slicing 60-100-line chunks. PNG, JPEG, GIF and WebP images up to 5 MiB return as image content when read individually via file_path and the model accepts it; PDFs return page text for the pages range, with scanned pages recognized locally by OCR (marked (OCR); a batch limit defers extra scanned pages, so continue with the next pages range); .ipynb files return cells with outputs. Long base64 runs in text are replaced with a short placeholder; pass raw=true to read them unchanged. A missing path or directory is an error, and an empty file returns only a warning.".into(),
+        description: "Read one or more files and return text with 1-based line numbers. For one file, pass file_path (with optional offset, limit, pages, allow_large, raw). To read multiple text files in one call, pass files as an array of {file_path, offset?, limit?, allow_large?, raw?} entries (up to 20 files, do not combine with top-level file_path), e.g. {\"files\":[{\"file_path\":\"src/a.ts\"},{\"file_path\":\"src/b.ts\",\"offset\":1,\"limit\":120}]}. Text reads 2000 lines from line 1 by default; offset and limit select another range, and rendered output over 256 KiB is refused unless allow_large is true. Prefer Read over shell cat/sed/head/tail, batch related files in one Read call or in parallel in one turn, and read whole files or 200-400-line blocks at once instead of slicing 60-100-line chunks. PNG, JPEG, GIF and WebP images up to 5 MiB return as image content when read individually via file_path; PDFs return page text for the pages range, with scanned pages recognized locally by OCR (marked (OCR from <image_path>); layout analysis is enabled by default and automatically recognizes detected seals, tables, and formulas when those optional models are installed; a batch limit defers extra scanned pages, so continue with the next pages range); .ipynb files return cells with outputs. Long base64 runs in text are replaced with a short placeholder; pass raw=true to read them unchanged. A missing path or directory is an error, and an empty file returns only a warning.".into(),
         input_schema: json!({
             "type": "object",
             "properties": {
                 "file_path": {"description": "Path to a single file; relative paths resolve against the working directory.", "type": "string"},
                 "offset": {"description": "First line to return, 1-based (0 is treated as 1); defaults to 1.", "type": "integer", "minimum": 0},
                 "limit": {"description": "Maximum lines to return; defaults to 2000 and must be greater than 0.", "type": "integer", "exclusiveMinimum": 0},
-                "pages": {"description": "PDF page range such as \"2\" or \"3-7\", at most 20 pages, required when the PDF has more than 10 pages. Scanned pages are recognized locally and marked (OCR).", "type": "string"},
-                "use_layout": {"description": "For scanned PDF pages, run optional layout analysis (PP-DocLayoutV4) to reorder OCR lines by reading order and locate seal/table/formula regions (default true; pass false to disable). Silently skipped if not installed.", "type": "boolean", "default": true},
-                "use_seal": {"description": "For scanned PDF pages, run optional seal detection and curved-text unwrapping (PP-OCRv4 seal det) to recognize circular/curved stamps and append a [Seal] section. Silently skipped if not installed.", "type": "boolean"},
-                "use_table": {"description": "For scanned PDF pages, run optional table structure recognition (SLANet_plus) and append [Table] HTML blocks. Combine with use_layout: true for multi-region pages. Silently skipped if not installed.", "type": "boolean"},
-                "use_formula": {"description": "For scanned PDF pages, run optional mathematical formula recognition (PP-FormulaNet_plus-S) and append [Formula] LaTeX blocks. Combine with use_layout: true for multi-region pages. Silently skipped if not installed.", "type": "boolean"},
+                "pages": {"description": "PDF page range such as \"2\" or \"3-7\", at most 20 pages, required when the PDF has more than 10 pages. Scanned pages are recognized locally with layout analysis (auto seal/table/formula when installed) and marked (OCR from <image_path>).", "type": "string"},
                 "allow_large": {"description": "Allow text output over the 256 KiB limit; use only when the whole file is really needed.", "type": "boolean"},
                 "raw": {"description": "Return the file text without collapsing long base64 data.", "type": "boolean"},
                 "files": {
@@ -200,12 +201,21 @@ fn resolve_read_target(input: &Value, cwd: &str) -> Result<ResolvedTarget> {
     let path = if super::screenshot_file::readable(Path::new(file_path))
         || is_readable_upload_pdf(Path::new(file_path))
         || is_user_selected_file(Path::new(file_path))
+        || is_readable_ocr_cache_image(Path::new(file_path))
     {
         Path::new(file_path).canonicalize()?
     } else {
         PathBuf::from(super::resolve_read_path(file_path, cwd)?)
     };
     Ok(ResolvedTarget::File(path))
+}
+
+fn is_readable_ocr_cache_image(path: &Path) -> bool {
+    let ext = extension_of(path);
+    if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif") {
+        return false;
+    }
+    crate::ocr::service().is_some_and(|service| service.is_source_cache_path(path))
 }
 
 fn user_selected_files() -> &'static std::sync::Mutex<std::collections::HashSet<PathBuf>> {
@@ -308,9 +318,9 @@ struct PreparedPdf {
     bytes: Vec<u8>,
     pages: Option<String>,
     use_layout: bool,
-    use_seal: bool,
-    use_table: bool,
-    use_formula: bool,
+    use_seal: Option<bool>,
+    use_table: Option<bool>,
+    use_formula: Option<bool>,
     stamp: Option<FileReadStamp>,
 }
 
@@ -344,10 +354,6 @@ fn prepare_read_single(input: Value, cwd: &str, session: Option<&SessionDb>) -> 
     if extension == "pdf" {
         // Validate the optional argument before the expensive read.
         let pages = optional_pages(&input)?.map(str::to_owned);
-        let use_layout = input["use_layout"].as_bool().unwrap_or(true);
-        let use_seal = input["use_seal"].as_bool() == Some(true);
-        let use_table = input["use_table"].as_bool() == Some(true);
-        let use_formula = input["use_formula"].as_bool() == Some(true);
         let (bytes, stamp) = match session {
             Some(session) => {
                 let (bytes, stamp) = session.capture_tracked_file(&path)?;
@@ -359,10 +365,10 @@ fn prepare_read_single(input: Value, cwd: &str, session: Option<&SessionDb>) -> 
             display_path: path,
             bytes,
             pages,
-            use_layout,
-            use_seal,
-            use_table,
-            use_formula,
+            use_layout: true,
+            use_seal: None,
+            use_table: None,
+            use_formula: None,
             stamp,
         }));
     }
@@ -1054,6 +1060,7 @@ mod tests {
                     seal_lines: Vec::new(),
                     tables: Vec::new(),
                     formulas: Vec::new(),
+                    saved_image_path: None,
                 })
             })
         }
@@ -1116,11 +1123,12 @@ mod tests {
                 seal_lines: Vec::new(),
                 tables: Vec::new(),
                 formulas: Vec::new(),
+                image_path: None,
             },
             true,
-            false,
-            false,
-            false,
+            None,
+            None,
+            None,
         )
         .unwrap();
         std::fs::write(directory.path().join("scan.pdf"), &bytes).unwrap();

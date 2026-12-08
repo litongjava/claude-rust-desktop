@@ -93,6 +93,10 @@ pub struct Request {
     /// worker clamps it to `72..=300` and may downscale oversized pages.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dpi: Option<u16>,
+    /// Optional PNG path where the worker saves the upright rendered page image
+    /// (best-effort) so callers can reference or inspect it later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub save_image_path: Option<String>,
 }
 
 /// An axis-aligned crop in source-image pixels.
@@ -167,6 +171,9 @@ pub struct Response {
     /// Optional recognized mathematical formulas (`PP-FormulaNet_plus-S.onnx`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub formulas: Vec<FormulaResult>,
+    /// Path where the upright rendered page image was saved, when requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_image_path: Option<String>,
 }
 
 /// One recognized table region with its HTML representation and 4-point
@@ -283,6 +290,7 @@ impl Response {
             seal_lines: Vec::new(),
             tables: Vec::new(),
             formulas: Vec::new(),
+            saved_image_path: None,
         }
     }
 }
@@ -379,6 +387,7 @@ mod tests {
             pdf_path: Some(r"C:\文档\河南省自然资源厅\报告.pdf".into()),
             page: Some(27),
             dpi: Some(150),
+            save_image_path: None,
         };
         let json = serde_json::to_string(&request).unwrap();
         assert!(json.contains("\"op\":\"ocr_pdf_page\""), "{json}");
@@ -423,6 +432,7 @@ mod tests {
             pdf_path: None,
             page: None,
             dpi: None,
+            save_image_path: None,
         };
         let json = serde_json::to_string(&request).unwrap();
         assert!(json.contains("\"rotate\":90"));

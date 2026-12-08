@@ -320,10 +320,17 @@ fn resolve_mac_window(app: &str, window_id: Option<&str>) -> CuaResult<MacWindow
             .trim()
             .parse::<u32>()
             .map_err(|_| CuaError::InvalidArgument(format!("invalid macOS window_id '{wid}'")))?;
-        return windows
-            .into_iter()
-            .find(|w| w.window_id == id)
-            .ok_or_else(|| CuaError::NotFound(format!("window_id {id} not found")));
+        if let Some(found) = windows.iter().find(|w| w.window_id == id) {
+            return Ok(found.clone());
+        }
+        // If the cached window closed or was replaced (e.g. Finder opening a
+        // new search window), fall back to the app's current visible window.
+        if !app.trim().is_empty() {
+            if let Some(fallback) = find_mac_window_in_list(&windows, app) {
+                return Ok(fallback);
+            }
+        }
+        return Err(CuaError::NotFound(format!("window_id {id} not found")));
     }
     if let Some(w) = find_mac_window_in_list(&windows, app) {
         return Ok(w);

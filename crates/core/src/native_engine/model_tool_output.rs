@@ -501,6 +501,14 @@ fn render_with_spans(
             }
         }
         fields.remove("truncated");
+        let pages = fields.remove("pages").and_then(|v| v.as_u64());
+        let ocr_pages = fields.remove("ocr_pages").and_then(|v| v.as_u64());
+        match (pages, ocr_pages) {
+            (Some(p), Some(o)) => parts.push(format!("pages: {p}, ocr_pages: {o}")),
+            (Some(p), None) => parts.push(format!("pages: {p}")),
+            (None, Some(o)) => parts.push(format!("ocr_pages: {o}")),
+            (None, None) => {}
+        }
         bodies.push(content);
     } else {
         if !fields.contains_key("stdout")

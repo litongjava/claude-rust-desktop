@@ -77,7 +77,7 @@ const CUA_PRELUDE_JS: &str = r#"
         return await this.getState({ ...opts, includeAX: true, includeScreenshot: true });
       },
       async findElements(query, opts = {}) {
-        const snap = await this.getAXState(opts);
+        const snap = await this.getAXState({ ...opts, disableDiffing: true });
         const tree = typeof snap.rendered_tree === 'string' ? snap.rendered_tree : '';
         const q = String(query || '').trim().toLowerCase();
         const matches = [];
@@ -181,7 +181,17 @@ const CUA_PRELUDE_JS: &str = r#"
     emitImage,
   });
 
+  globalThis.setTimeout = function setTimeout(fn, ms = 0, ...args) {
+    call('__sleep', { ms: Number(ms) || 0 }).then(() => {
+      if (typeof fn === 'function') fn(...args);
+    });
+    return 0;
+  };
+
   globalThis.cua = Object.freeze({
+    async sleep(ms = 0) {
+      return await call('__sleep', { ms: Number(ms) || 0 });
+    },
     async diagnostics() {
       return await call('diagnostics', {});
     },
@@ -246,6 +256,17 @@ impl ToolCallHandler for CuaToolHandler {
         request: ToolCallRequest,
         _cancellation: Cancellation,
     ) -> std::result::Result<Value, ToolCallError> {
+        if request.name == "__sleep" {
+            let ms = request
+                .args
+                .get("ms")
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+                .min(30_000);
+            tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+            return Ok(json!({ "slept_ms": ms }));
+        }
+
         if request.name == "__assert_app_allowed" {
             let app = request
                 .args
@@ -404,7 +425,7 @@ pub fn definitions() -> Vec<ToolDefinition> {
             name: CUA_JS_NAME.to_string(),
             description: "Run stateful JavaScript inside an embedded QuickJS REPL bound to native cross-platform Computer Use (`cua.*`).\n\
 Plain JavaScript (ES2020+, top-level await, JSON/Math/RegExp/data processing) also runs directly inside this isolated sandbox (no filesystem, network, or process access).\n\
-Use `cua.diagnostics()` (check OS permissions & screen lock), `cua.listApps()`, `cua.listWindows(app)`, `var app = await cua.getApp(name, { windowId? })`, `await app.listWindows()`, `await app.getAXState()` (fast, no screenshot), `await app.findElements(query)`, `await app.getScreenshot()` (attaches image automatically; returned snapshot has `window_id`, `window_bounds`, `screenshot_size`, `notes`), `await app.click(elementIndex)`, `await app.setValue(elementIndex, text)`, `await app.typeText(text)`, `await app.pressKey(key)`, `await app.scroll(dir)`, `await app.drag(...)`, and `await app.waitForSettledState()`.\n\
+Use `cua.diagnostics()` (check OS permissions & screen lock), `cua.listApps()` (returns `{ apps: [...] }`), `cua.listWindows(app)` (returns `{ windows: [...] }`), `cua.sleep(ms)` (or `setTimeout`), `var app = await cua.getApp(name, { windowId? })`, `await app.listWindows()`, `await app.getAXState()` (fast, no screenshot), `await app.findElements(query)`, `await app.getScreenshot()` (attaches image automatically without clearing AX indexes; returned snapshot has `window_id`, `window_bounds`, `screenshot_size`, `notes`), `await app.click(elementIndex)`, `await app.setValue(elementIndex, text)`, `await app.typeText(text)`, `await app.pressKey(key)`, `await app.scroll(dir)`, `await app.drag(...)`, and `await app.waitForSettledState()`.\n\
 On Windows, you can isolate GUI work off-screen without disturbing the user's primary desktop via `await cua.createDesktop()`, `await cua.launchInDesktop('mspaint.exe')`, and `await cua.closeDesktop()`.\n\
 Top-level `var` bindings and Accessibility `element_index` snapshots persist across calls until `cua_js_reset`. Use `nodeRepl.write(value)` for concise output. Screenshots captured during execution are automatically attached as image content.".to_string(),
             input_schema: json!({
@@ -788,6 +809,22 @@ mod tests {
         assert_eq!(found["success"], true, "{found}");
         assert_eq!(found["value"][0]["index"], 0);
         assert_eq!(found["value"][0]["role"], "button");
+
+        // Second findElements call must still return full matches despite AX diffing,
+        // getScreenshot() must not invalidate cached AX indexes, and sleep/setTimeout must work.
+        let again = rt
+            .eval(
+                "await app.getScreenshot();\n\
+                 await app.click(0);\n\
+                 await cua.sleep(5);\n\
+                 await new Promise(r => setTimeout(r, 5));\n\
+                 return await app.findElements('ok');",
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(again["success"], true, "{again}");
+        assert_eq!(again["value"][0]["index"], 0);
     }
 
     #[test]

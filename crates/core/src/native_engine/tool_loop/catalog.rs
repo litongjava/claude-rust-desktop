@@ -670,6 +670,15 @@ impl ToolLoopExecutor {
                 already_available.join(", ")
             ));
         }
+        if names.contains(&crate::tools::cua_repl::CUA_JS_NAME) {
+            content.push(
+                "<system-reminder>Before writing `cua_js` code, call `Skill({\"skill\": \"computer-use\"})` to load the `computer-use` skill for exact API return shapes, AX-first workflows, and confirmation boundaries.</system-reminder>".to_owned(),
+            );
+        }
+        if names.contains(&"OcrImage") {
+            self.pending_tool_load_reminders
+                .push(crate::tools::ocr::build_ocr_tool_load_reminder());
+        }
         let result = json!({
             "success": true,
             "loaded_tools": names,
@@ -904,6 +913,20 @@ impl ToolLoopExecutor {
                 && !(t.name == "CrpSubmit"
                     && self.super_agent_member == Some(crate::super_agent::MemberRole::Tester))
         });
+        if crate::ocr::policy::image_mode(&self.provider.model)
+            == crate::ocr::policy::ImageMode::Preserve
+        {
+            if let Some(read_tool) = tools.iter_mut().find(|t| t.name == "Read") {
+                if !read_tool
+                    .description
+                    .contains(crate::tools::read::VISION_PDF_VERIFY_HINT)
+                {
+                    read_tool
+                        .description
+                        .push_str(crate::tools::read::VISION_PDF_VERIFY_HINT);
+                }
+            }
+        }
         if self.super_agent.is_some() {
             let names: std::collections::HashSet<String> =
                 tools.iter().map(|tool| tool.name.clone()).collect();

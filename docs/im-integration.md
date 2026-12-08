@@ -44,6 +44,12 @@ dcl im login wechat
 dcl im run
 dcl im run --workspace /path/to/project --model deepseek-chat
 
+# 停止当前正在运行的 `dcl im run` 并重新启动（支持 `--detach` 后台拉起，未传参时沿用旧进程的工作区与模型）
+dcl im restart
+dcl im restart --detach
+# 在微信/IM 对话内也可直接发送 `/restart` 或 `/restart --continue`（或由模型调用 `Restart` 工具），
+# 仅在 `dcl im run` 宿主下生效；非 `dcl im run`（如 Desktop / `dcd-server`）会返回不支持提示而不中断宿主。
+
 # 查看内置渠道状态
 dcl im status
 dcl im status --json
@@ -62,6 +68,10 @@ dcl im disconnect wechat --account <account_id>
 - **多账号并发轮询**：支持多个微信用户分别执行 `dcl im login wechat` 扫码绑定，`WeChatChannel` 为每个已登录账号独立运行长轮询、独立维护 `get_updates_buf` 游标与 `-14` 冷却，出站发送和输入态严格按 `target.account_id` 路由。
 - **默认严格会话隔离（`strict_account_isolation = true`）**：每个 `(channel_id, account_id)` 创建的会话会记录归属；`/list` 与 `/switch` 仅允许查看和切换本账号拥有的会话，两个微信用户之间无法看到或切入彼此的会话。
 - **账号级工作区策略**：可在 `state.json` 的 `settings.account_policies["wechat:<account_id>"]` 中为每个账号单独指定 `default_workspace` 与 `allowed_workspace_roots`。
+
+### 3.1.2 会话来源提醒（`# Session origin`）
+- 所有入口（`cli`、`desktop`、`web`、`h5`、`im`、`dsh-im`）在首条用户消息的 `<system-reminder>` 中会注入 `# Session origin`（位于 `# gitStatus` 之后、`skills` 之前），告知模型会话来源、渠道（如 `wechat`）、会话类型（`direct`/`group`）、账号与发起人（不可信显示名会做单行清洗与长度截断）。
+- 来源信息在首轮持久化冻结至 `session.db`，后续轮次或跨端 `--resume` 不会改写首条消息前缀，保证 Prompt Cache 稳定。
 
 ### 3.2 Desktop / `dcd-server` HTTP 接口
 

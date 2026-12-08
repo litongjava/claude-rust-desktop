@@ -67,6 +67,8 @@ pub struct OcrOutput {
     pub tables: Vec<TableResult>,
     /// Optional recognized mathematical formulas (`PP-FormulaNet_plus-S.onnx`).
     pub formulas: Vec<FormulaResult>,
+    /// Path where the upright working page image was saved, if requested.
+    pub saved_image_path: Option<String>,
 }
 
 /// Per-request pipeline switches. Absolute values are validated by the caller.
@@ -80,9 +82,17 @@ pub struct RecognizeOptions {
     pub use_cls: bool,
     pub use_unwarp: bool,
     pub use_layout: bool,
-    pub use_seal: bool,
-    pub use_table: bool,
-    pub use_formula: bool,
+    /// `None` = auto when `use_layout` detects `seal` regions; `Some(true)` =
+    /// always run; `Some(false)` = never run.
+    pub use_seal: Option<bool>,
+    /// `None` = auto when `use_layout` detects `table` regions; `Some(true)` =
+    /// always run; `Some(false)` = never run.
+    pub use_table: Option<bool>,
+    /// `None` = auto when `use_layout` detects formula regions; `Some(true)` =
+    /// always run; `Some(false)` = never run.
+    pub use_formula: Option<bool>,
+    /// Optional PNG output path for the upright working image.
+    pub save_image_path: Option<String>,
 }
 
 #[derive(Debug)]
@@ -223,6 +233,10 @@ impl Pipeline {
         // Ratios and quads below are relative to the working page; the final
         // map undoes the rotation back to the caller's pixels.
         let (rotated_width, rotated_height) = (image.width, image.height);
+        let saved_image_path = options
+            .save_image_path
+            .as_deref()
+            .and_then(|path| save_bgr_png(&image, Path::new(path)).then(|| path.to_owned()));
         let mut layout_regions: Vec<LayoutRegion> = Vec::new();
         if options.use_layout {
             if let Some(analyzer) = self.layout.as_mut() {
@@ -237,7 +251,13 @@ impl Pipeline {
             }
         }
         let mut seal_lines: Vec<SealLine> = Vec::new();
-        if options.use_seal {
+        let seal_regions_exist = layout_regions.iter().any(|r| r.label == "seal");
+        let run_seal = match options.use_seal {
+            Some(true) => true,
+            Some(false) => false,
+            None => seal_regions_exist,
+        };
+        if run_seal {
             if let Some(detector) = self.seal.as_mut() {
                 stages.push("seal".to_owned());
                 progress("seal", 0, 0);
@@ -340,7 +360,13 @@ impl Pipeline {
             }
         }
         let mut raw_tables: Vec<RawTable> = Vec::new();
-        if options.use_table {
+        let table_regions_exist = layout_regions.iter().any(|r| r.label == "table");
+        let run_table = match options.use_table {
+            Some(true) => true,
+            Some(false) => false,
+            None => table_regions_exist,
+        };
+        if run_table {
             if let Some(recognizer) = self.table.as_mut() {
                 stages.push("table".to_owned());
                 progress("table", 0, 0);
@@ -390,7 +416,15 @@ impl Pipeline {
             }
         }
         let mut formulas: Vec<FormulaResult> = Vec::new();
-        if options.use_formula {
+        let formula_regions_exist = layout_regions
+            .iter()
+            .any(|r| r.label == "display_formula" || r.label == "inline_formula");
+        let run_formula = match options.use_formula {
+            Some(true) => true,
+            Some(false) => false,
+            None => formula_regions_exist,
+        };
+        if run_formula {
             if let Some(recognizer) = self.formula.as_mut() {
                 stages.push("formula".to_owned());
                 progress("formula", 0, 0);
@@ -663,7 +697,39 @@ impl Pipeline {
             seal_lines,
             tables,
             formulas,
+            saved_image_path,
         })
+    }
+}
+
+fn save_bgr_png(image: &BgrImage, path: &Path) -> bool {
+    if let Some(parent) = path.parent() {
+        if std::fs::create_dir_all(parent).is_err() {
+            return false;
+        }
+    }
+    let mut rgb = vec![0u8; image.width * image.height * 3];
+    for i in 0..(image.width * image.height) {
+        rgb[i * 3] = image.pixels[i * 3 + 2];
+        rgb[i * 3 + 1] = image.pixels[i * 3 + 1];
+        rgb[i * 3 + 2] = image.pixels[i * 3];
+    }
+    match image::save_buffer_with_format(
+        path,
+        &rgb,
+        image.width as u32,
+        image.height as u32,
+        image::ColorType::Rgb8,
+        image::ImageFormat::Png,
+    ) {
+        Ok(()) => true,
+        Err(error) => {
+            eprintln!(
+                "dc-ocr-worker: failed to save rendered image {}: {error}",
+                path.display()
+            );
+            false
+        }
     }
 }
 

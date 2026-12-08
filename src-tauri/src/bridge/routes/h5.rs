@@ -79,6 +79,10 @@ async fn h5_chat_handler(
         temperature: None,
         top_p: None,
         reasoning_mode: None,
+        session_origin: Some(deepseek_code_core::prompt::SessionOrigin {
+            surface: "h5".to_string(),
+            ..Default::default()
+        }),
     };
     super::chat::start_authorized_chat(state, request, None, Some(grant)).await
 }

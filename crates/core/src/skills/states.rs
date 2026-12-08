@@ -120,6 +120,7 @@ pub fn default_state(name: &str) -> SkillState {
 pub fn bundled_default_state(name: &str) -> SkillState {
     match name {
         "skill-creator"
+        | "computer-use"
         | "dc-docs"
         | "llm-proxy-data-troubleshooting"
         | "paddle-ocr-docs"

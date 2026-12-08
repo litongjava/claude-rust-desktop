@@ -1,4 +1,4 @@
-//! CLI commands for built-in IM channels (`dcl im login|run|status|disconnect`).
+//! CLI commands for built-in IM channels (`dcl im login|run|restart|status|disconnect`).
 //!
 //! Shares `<data_dir>/state/im/state.json` with Desktop (`dcd`) and `dcd-server`,
 //! so logging in via `dcl im login wechat` works seamlessly across all hosts.
@@ -18,8 +18,9 @@ use deepseek_code_core::permissions::{AuditLogger, PermissionManager, Permission
 use deepseek_code_core::runtime::{self, RuntimePaths};
 use deepseek_code_core::cache::FileCache;
 use deepseek_code_im::agent_port::{
-    AgentPort, AgentTurnEvent, ModelCatalog, ModelInfo, ModelSelection, PermissionDecision,
-    PromptInput, QuestionAnswer, QuestionOption, SessionSummary, WorkspaceInfo,
+    AgentPort, AgentTurnEvent, ImRestartRequest, ModelCatalog, ModelInfo, ModelSelection,
+    PermissionDecision, PromptInput, QuestionAnswer, QuestionOption, RestartSupport,
+    SessionSummary, WorkspaceInfo,
 };
 use deepseek_code_im::channel::{AuthState, ImChannel};
 use deepseek_code_im::channels::dingtalk::{DingTalkAccount, DingTalkChannel};
@@ -242,7 +243,23 @@ async fn run_command(paths: &RuntimePaths, action: &ImCommands) -> Result<()> {
             print_status(&state, &media_dir, false).await
         }
         ImCommands::Run { workspace, model } => {
-            run_daemon(paths, state, media_dir, workspace.clone(), model.clone()).await
+            run_daemon(paths, &im_dir, state, media_dir, workspace.clone(), model.clone()).await
+        }
+        ImCommands::Restart {
+            workspace,
+            model,
+            detach,
+        } => {
+            restart_daemon(
+                paths,
+                &im_dir,
+                state,
+                media_dir,
+                workspace.clone(),
+                model.clone(),
+                *detach,
+            )
+            .await
         }
         ImCommands::Status { json } => print_status(&state, &media_dir, *json).await,
         ImCommands::Disconnect { channel, account } => {
@@ -510,8 +527,314 @@ async fn login_qq(state: Arc<ImStateStore>, alias: Option<String>) -> Result<()>
     bail!("Login stream ended unexpectedly");
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct DaemonRecord {
+    pid: u32,
+    started_at: DateTime<Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    workspace: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
+    data_dir: PathBuf,
+}
+
+fn daemon_record_path(im_dir: &Path) -> PathBuf {
+    im_dir.join("daemon.json")
+}
+
+fn restart_continue_path(im_dir: &Path) -> PathBuf {
+    im_dir.join("restart_continue.json")
+}
+
+fn write_restart_continue(im_dir: &Path, req: &ImRestartRequest) -> Result<()> {
+    std::fs::create_dir_all(im_dir)?;
+    let path = restart_continue_path(im_dir);
+    let tmp = im_dir.join(format!("restart_continue.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, serde_json::to_vec_pretty(req)?)?;
+    std::fs::rename(&tmp, &path)?;
+    Ok(())
+}
+
+fn take_restart_continue(im_dir: &Path) -> Option<ImRestartRequest> {
+    let path = restart_continue_path(im_dir);
+    let raw = std::fs::read_to_string(&path).ok()?;
+    let _ = std::fs::remove_file(&path);
+    serde_json::from_str(&raw).ok()
+}
+
+fn read_daemon_record(im_dir: &Path) -> Option<DaemonRecord> {
+    let raw = std::fs::read_to_string(daemon_record_path(im_dir)).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+fn write_daemon_record(im_dir: &Path, record: &DaemonRecord) -> Result<()> {
+    std::fs::create_dir_all(im_dir)?;
+    let path = daemon_record_path(im_dir);
+    let tmp = im_dir.join(format!("daemon.{}.tmp", record.pid));
+    std::fs::write(&tmp, serde_json::to_vec_pretty(record)?)?;
+    std::fs::rename(&tmp, &path)?;
+    Ok(())
+}
+
+struct DaemonPidGuard {
+    path: PathBuf,
+    pid: u32,
+}
+
+impl Drop for DaemonPidGuard {
+    fn drop(&mut self) {
+        if let Ok(raw) = std::fs::read_to_string(&self.path) {
+            if let Ok(rec) = serde_json::from_str::<DaemonRecord>(&raw) {
+                if rec.pid == self.pid {
+                    let _ = std::fs::remove_file(&self.path);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn is_pid_alive(pid: u32) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+#[cfg(not(unix))]
+fn is_pid_alive(pid: u32) -> bool {
+    std::process::Command::new("tasklist")
+        .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(&pid.to_string()))
+}
+
+#[cfg(unix)]
+fn find_fallback_im_run_pids(self_pid: u32, data_dir: &Path) -> Vec<u32> {
+    let Ok(output) = std::process::Command::new("ps")
+        .args(["-ax", "-o", "pid=,command="])
+        .output()
+    else {
+        return Vec::new();
+    };
+    let default_dir = deepseek_code_core::runtime::resolve_default_data_dir().ok();
+    let is_default_dir = default_dir.as_deref() == Some(data_dir);
+    let data_dir_str = data_dir.to_string_lossy();
+    let mut pids = Vec::new();
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        let trimmed = line.trim();
+        let Some((pid_str, cmd)) = trimmed.split_once(char::is_whitespace) else {
+            continue;
+        };
+        let Ok(pid) = pid_str.trim().parse::<u32>() else {
+            continue;
+        };
+        if pid == self_pid {
+            continue;
+        }
+        let tokens: Vec<&str> = cmd.split_whitespace().collect();
+        let Some(first) = tokens.first() else {
+            continue;
+        };
+        let exe_name = Path::new(first)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("");
+        if !exe_name.starts_with("dcl") {
+            continue;
+        }
+        let has_im_run = tokens.windows(2).any(|w| w[0] == "im" && w[1] == "run");
+        if !has_im_run {
+            continue;
+        }
+        let mentions_data_dir = cmd.contains(data_dir_str.as_ref());
+        let has_explicit_data_dir = tokens.iter().any(|t| *t == "--data-dir" || t.starts_with("--data-dir="));
+        if mentions_data_dir || (is_default_dir && !has_explicit_data_dir) {
+            pids.push(pid);
+        }
+    }
+    pids
+}
+
+#[cfg(not(unix))]
+fn find_fallback_im_run_pids(_self_pid: u32, _data_dir: &Path) -> Vec<u32> {
+    Vec::new()
+}
+
+async fn stop_pid_gracefully(pid: u32) -> bool {
+    if !is_pid_alive(pid) {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        let _ = std::process::Command::new("kill")
+            .args(["-TERM", &pid.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        for _ in 0..50 {
+            if !is_pid_alive(pid) {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        let _ = std::process::Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        for _ in 0..10 {
+            if !is_pid_alive(pid) {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        !is_pid_alive(pid)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        for _ in 0..20 {
+            if !is_pid_alive(pid) {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        !is_pid_alive(pid)
+    }
+}
+
+async fn restart_daemon(
+    paths: &RuntimePaths,
+    im_dir: &Path,
+    state: Arc<ImStateStore>,
+    media_dir: PathBuf,
+    workspace: Option<PathBuf>,
+    model_override: Option<String>,
+    detach: bool,
+) -> Result<()> {
+    let self_pid = std::process::id();
+    let prev = read_daemon_record(im_dir);
+    let mut target_pids = Vec::new();
+    if let Some(ref rec) = prev {
+        if rec.pid != self_pid && is_pid_alive(rec.pid) {
+            target_pids.push(rec.pid);
+        }
+    }
+    for pid in find_fallback_im_run_pids(self_pid, &paths.data_dir) {
+        if !target_pids.contains(&pid) {
+            target_pids.push(pid);
+        }
+    }
+
+    if target_pids.is_empty() {
+        println!(
+            "{}",
+            t(
+                "No running `dcl im run` process found; starting a new one...",
+                "未发现正在运行的 `dcl im run` 进程，直接启动新实例…"
+            )
+        );
+    } else {
+        for pid in &target_pids {
+            if is_chinese() {
+                println!("🛑 正在停止旧的 `dcl im run` 进程 (PID {pid})…");
+            } else {
+                println!("🛑 Stopping existing `dcl im run` process (PID {pid})...");
+            }
+            if !stop_pid_gracefully(*pid).await {
+                bail!(
+                    "{}",
+                    if is_chinese() {
+                        format!("无法停止旧的 `dcl im run` 进程 (PID {pid})")
+                    } else {
+                        format!("Failed to stop existing `dcl im run` process (PID {pid})")
+                    }
+                );
+            }
+        }
+    }
+
+    let _ = std::fs::remove_file(daemon_record_path(im_dir));
+
+    let effective_workspace = workspace.or_else(|| prev.as_ref().and_then(|r| r.workspace.clone()));
+    let effective_model = model_override.or_else(|| prev.as_ref().and_then(|r| r.model.clone()));
+
+    if detach {
+        std::fs::create_dir_all(im_dir)?;
+        let log_path = im_dir.join("daemon.log");
+        let log_file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_path)?;
+        let err_file = log_file.try_clone()?;
+        let exe = std::env::current_exe().context("Failed to locate current dcl executable")?;
+        let mut cmd = std::process::Command::new(exe);
+        cmd.arg("--data-dir").arg(&paths.data_dir);
+        cmd.args(["im", "run"]);
+        if let Some(ref ws) = effective_workspace {
+            cmd.arg("--workspace").arg(ws);
+        }
+        if let Some(ref model) = effective_model {
+            cmd.arg("--model").arg(model);
+        }
+        cmd.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::from(log_file))
+            .stderr(std::process::Stdio::from(err_file));
+        let child = cmd.spawn().context("Failed to spawn new `dcl im run` daemon")?;
+        let new_pid = child.id();
+        if is_chinese() {
+            println!(
+                "🚀 已在后台启动新的 `dcl im run` 进程 (PID {new_pid})，日志：{}",
+                log_path.display()
+            );
+        } else {
+            println!(
+                "🚀 Started new `dcl im run` daemon in background (PID {new_pid}), log: {}",
+                log_path.display()
+            );
+        }
+        return Ok(());
+    }
+
+    run_daemon(
+        paths,
+        im_dir,
+        state,
+        media_dir,
+        effective_workspace,
+        effective_model,
+    )
+    .await
+}
+
+async fn wait_for_shutdown_signal() -> Result<()> {
+    #[cfg(unix)]
+    {
+        let mut sigterm =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+        tokio::select! {
+            res = tokio::signal::ctrl_c() => { res?; }
+            _ = sigterm.recv() => {}
+        }
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        tokio::signal::ctrl_c().await?;
+        Ok(())
+    }
+}
+
 async fn run_daemon(
     paths: &RuntimePaths,
+    im_dir: &Path,
     state: Arc<ImStateStore>,
     media_dir: PathBuf,
     workspace: Option<PathBuf>,
@@ -571,7 +894,20 @@ async fn run_daemon(
         Arc::new(FileCache::new()),
     );
 
-    let default_model = resolve_cli_default_model(paths, &app_config, model_override);
+    let default_model = resolve_cli_default_model(paths, &app_config, model_override.clone());
+    let daemon_record = DaemonRecord {
+        pid: std::process::id(),
+        started_at: Utc::now(),
+        workspace: default_ws.clone(),
+        model: model_override.clone(),
+        data_dir: paths.data_dir.clone(),
+    };
+    let _ = write_daemon_record(im_dir, &daemon_record);
+    let pid_guard = DaemonPidGuard {
+        path: daemon_record_path(im_dir),
+        pid: daemon_record.pid,
+    };
+    let (restart_tx, restart_rx) = tokio::sync::oneshot::channel::<ImRestartRequest>();
     let agent: Arc<dyn AgentPort> = Arc::new(CliAgentPort {
         paths: paths.clone(),
         db,
@@ -580,9 +916,10 @@ async fn run_daemon(
         default_model: default_model.clone(),
         pending_tools: Arc::new(Mutex::new(HashMap::new())),
         session_models: Arc::new(Mutex::new(HashMap::new())),
+        restart_tx: Arc::new(Mutex::new(Some(restart_tx))),
     });
 
-    let hub = ImHub::new(agent, state.clone(), media_dir.clone());
+    let hub = Arc::new(ImHub::new(agent, state.clone(), media_dir.clone()));
     hub.register_channel(Arc::new(WeChatChannel::new(state.clone(), media_dir.clone())?)).await;
     hub.register_channel(Arc::new(FeishuChannel::feishu(state.clone())?.with_long_connection())).await;
     hub.register_channel(Arc::new(FeishuChannel::lark(state.clone())?.with_long_connection())).await;
@@ -632,7 +969,46 @@ async fn run_daemon(
         println!("Hot-reloading WeChat, Telegram, Slack & QQ accounts... (press Ctrl+C to stop)");
     }
 
-    tokio::signal::ctrl_c().await?;
+    if let Some(pending_restart) = take_restart_continue(im_dir) {
+        let hub_c = hub.clone();
+        tokio::spawn(async move {
+            // Give channel pollers/sockets a brief moment to settle after startup.
+            tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+            if let Err(err) = hub_c.handle_post_restart(pending_restart).await {
+                eprintln!("[IM] Post-restart continuation failed: {err}");
+            }
+        });
+    }
+
+    let pending_self_restart = tokio::select! {
+        res = wait_for_shutdown_signal() => {
+            res?;
+            None
+        }
+        res = restart_rx => res.ok(),
+    };
+
+    if let Some(req) = pending_self_restart {
+        // Allow the "Restarting..." outbound message to flush before stopping channels.
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        if let Err(err) = write_restart_continue(im_dir, &req) {
+            eprintln!("[IM] Failed to persist restart continuation state: {err}");
+        }
+        println!(
+            "\n{}",
+            t(
+                "Restarting `dcl im run`...",
+                "正在重启 `dcl im run`…"
+            )
+        );
+        for ch_id in BUILTIN_CHANNELS {
+            hub.stop_channel(ch_id).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        drop(pid_guard);
+        return relaunch_im_run(paths, default_ws.as_deref(), model_override.as_deref());
+    }
+
     println!(
         "\n{}",
         t(
@@ -644,7 +1020,36 @@ async fn run_daemon(
         hub.stop_channel(ch_id).await;
     }
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    drop(pid_guard);
     Ok(())
+}
+
+fn relaunch_im_run(
+    paths: &RuntimePaths,
+    workspace: Option<&Path>,
+    model_override: Option<&str>,
+) -> Result<()> {
+    let exe = std::env::current_exe().context("Failed to locate current dcl executable")?;
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("--data-dir").arg(&paths.data_dir);
+    cmd.args(["im", "run"]);
+    if let Some(ws) = workspace {
+        cmd.arg("--workspace").arg(ws);
+    }
+    if let Some(model) = model_override {
+        cmd.arg("--model").arg(model);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let err = cmd.exec();
+        bail!("Failed to exec new `dcl im run`: {err}");
+    }
+    #[cfg(not(unix))]
+    {
+        cmd.spawn().context("Failed to spawn new `dcl im run`")?;
+        Ok(())
+    }
 }
 
 fn resolve_cli_default_model(
@@ -686,6 +1091,7 @@ struct CliAgentPort {
     default_model: (Option<String>, String),
     pending_tools: Arc<Mutex<HashMap<String, String>>>,
     session_models: Arc<Mutex<HashMap<String, ModelSelection>>>,
+    restart_tx: Arc<Mutex<Option<tokio::sync::oneshot::Sender<ImRestartRequest>>>>,
 }
 
 impl CliAgentPort {
@@ -989,6 +1395,21 @@ impl AgentPort for CliAgentPort {
             messages
         };
 
+        let session_origin = Some(match input.origin {
+            Some(origin) => deepseek_code_core::prompt::SessionOrigin {
+                surface: "im".to_string(),
+                channel: Some(origin.channel_id),
+                chat_type: Some(if origin.is_group { "group" } else { "direct" }.to_string()),
+                account_id: (!origin.account_id.is_empty()).then_some(origin.account_id),
+                sender_id: (!origin.sender_id.is_empty()).then_some(origin.sender_id),
+                sender_name: origin.sender_name,
+            },
+            None => deepseek_code_core::prompt::SessionOrigin {
+                surface: "im".to_string(),
+                ..Default::default()
+            },
+        });
+
         let chat_req = ChatRequest {
             max_turns: None,
             response_schema: None,
@@ -1008,6 +1429,7 @@ impl AgentPort for CliAgentPort {
             temperature: None,
             top_p: None,
             reasoning_mode: None,
+            session_origin,
         };
 
         // Pass `save_response = false` because we persist into the turn-linked `assistant_id`
@@ -1229,6 +1651,26 @@ impl AgentPort for CliAgentPort {
                         })
                         .await;
                         finished_turn = true;
+                        let restart_req = {
+                            let db_r = db_persist.clone();
+                            let sid_r = sid_log.clone();
+                            tokio::task::spawn_blocking(move || {
+                                deepseek_code_core::services::restart_requests::take(&db_r, &sid_r)
+                                    .ok()
+                                    .flatten()
+                            })
+                            .await
+                            .ok()
+                            .flatten()
+                        };
+                        if let Some(req) = restart_req {
+                            use deepseek_code_core::services::restart_requests::Request;
+                            let (auto_continue, reason) = match req {
+                                Request::Wait(reason) => (false, (!reason.is_empty()).then_some(reason)),
+                                Request::Continue { reason } => (true, (!reason.is_empty()).then_some(reason)),
+                            };
+                            yield AgentTurnEvent::RestartRequested { auto_continue, reason };
+                        }
                         yield AgentTurnEvent::TurnCompleted { full_text, stop_reason };
                         break;
                     }
@@ -1406,5 +1848,50 @@ impl AgentPort for CliAgentPort {
             .await
             .map_err(ImError::Other)?;
         Ok(())
+    }
+
+    async fn request_restart(&self, req: ImRestartRequest) -> ImResult<RestartSupport> {
+        if let Some(tx) = self.restart_tx.lock().await.take() {
+            let _ = tx.send(req);
+        }
+        Ok(RestartSupport::Scheduled)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn daemon_pid_guard_only_removes_matching_pid() {
+        let dir = tempfile::tempdir().unwrap();
+        let rec1 = DaemonRecord {
+            pid: 11111,
+            started_at: Utc::now(),
+            workspace: Some(PathBuf::from("/tmp/ws1")),
+            model: Some("deepseek-chat".into()),
+            data_dir: dir.path().to_path_buf(),
+        };
+        write_daemon_record(dir.path(), &rec1).unwrap();
+        let guard1 = DaemonPidGuard {
+            path: daemon_record_path(dir.path()),
+            pid: 11111,
+        };
+        // Overwrite with a newer daemon PID before the old guard drops.
+        let rec2 = DaemonRecord {
+            pid: 22222,
+            ..rec1.clone()
+        };
+        write_daemon_record(dir.path(), &rec2).unwrap();
+        drop(guard1);
+        let kept = read_daemon_record(dir.path()).expect("newer daemon.json should remain");
+        assert_eq!(kept.pid, 22222);
+
+        let guard2 = DaemonPidGuard {
+            path: daemon_record_path(dir.path()),
+            pid: 22222,
+        };
+        drop(guard2);
+        assert!(read_daemon_record(dir.path()).is_none());
     }
 }

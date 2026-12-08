@@ -240,6 +240,7 @@ async fn shared_engine_routes_opt_in_and_preserves_explicit_provider() {
                 temperature: None,
                 top_p: None,
                 reasoning_mode: None,
+                session_origin: None,
             })
             .await
             .unwrap();

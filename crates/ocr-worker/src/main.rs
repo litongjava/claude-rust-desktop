@@ -402,9 +402,10 @@ fn handle(
         use_cls: request.use_cls == Some(true),
         use_unwarp: request.use_unwarp == Some(true),
         use_layout: request.use_layout == Some(true),
-        use_seal: request.use_seal == Some(true),
-        use_table: request.use_table == Some(true),
-        use_formula: request.use_formula == Some(true),
+        use_seal: request.use_seal,
+        use_table: request.use_table,
+        use_formula: request.use_formula,
+        save_image_path: request.save_image_path.clone(),
     };
     let (source_width, source_height, effective_region, applied_scale, extra_stages, result) =
         match request.op.as_str() {
@@ -517,6 +518,7 @@ fn handle(
         seal_lines,
         tables,
         formulas,
+        saved_image_path: result.saved_image_path,
     })
 }
 
@@ -633,6 +635,7 @@ fn recognize(
                 use_seal: options.use_seal,
                 use_table: options.use_table,
                 use_formula: options.use_formula,
+                save_image_path: options.save_image_path.clone(),
             },
             progress,
         )
@@ -785,6 +788,7 @@ mod tests {
             pdf_path: path.map(|path| path.to_string_lossy().into_owned()),
             page,
             dpi: None,
+            save_image_path: None,
         };
 
         let error = pdf_target(&request(None, Some(1))).unwrap_err();
@@ -975,6 +979,7 @@ mod tests {
             pdf_path: Some("missing.pdf".into()),
             page: Some(1),
             dpi: Some(150),
+            save_image_path: None,
         };
         let mut progress_calls = 0usize;
         let mut render_calls = 0usize;
