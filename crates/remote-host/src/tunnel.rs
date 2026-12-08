@@ -200,9 +200,10 @@ async fn ensure_credentials(
         .await
         .context("POST /api/v1/auth/login")?;
     if !login_resp.status().is_success() {
+        let status = login_resp.status();
+        let body = login_resp.text().await.unwrap_or_default();
         return Err(anyhow!(
-            "remote server login failed: HTTP {}",
-            login_resp.status()
+            "remote server login failed: HTTP {status} ({body})"
         ));
     }
     let login_json: Value = login_resp.json().await?;
@@ -650,7 +651,6 @@ pub fn spawn_remote_host(cfg: RemoteHostConfig) -> tokio::task::JoinHandle<()> {
                 }
             };
 
-            backoff = Duration::from_secs(2);
             let local_cookie_cache = Mutex::new(acquire_local_cookie(&http, &cfg).await);
             let (mut write, mut read) = ws_stream.split();
             let (ws_out_tx, mut ws_out_rx) = mpsc::unbounded_channel::<String>();
@@ -686,34 +686,135 @@ pub fn spawn_remote_host(cfg: RemoteHostConfig) -> tokio::task::JoinHandle<()> {
                 .decode(&persisted.private_key)
                 .unwrap_or_default();
 
-            while let Some(msg) = read.next().await {
-                let Ok(msg) = msg else { break };
-                let text = match msg {
-                    Message::Text(t) => t.to_string(),
-                    Message::Close(_) => break,
-                    _ => continue,
-                };
-                let Ok(frame) = serde_json::from_str::<Value>(&text) else {
-                    continue;
-                };
-                let ftype = frame.get("type").and_then(Value::as_str).unwrap_or("");
-                let fid = frame.get("id").and_then(Value::as_str);
-                let payload = frame.get("payload").cloned().unwrap_or_else(|| json!({}));
+            let mut authenticated = false;
+            let mut auth_rejected = false;
+            let close_reason;
+            let mut heartbeat_interval_secs: u64 = 25;
+            let mut heartbeat_tick =
+                tokio::time::interval(Duration::from_secs(heartbeat_interval_secs));
+            heartbeat_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            // Consume the immediate first tick so we don't ping before hello.ack.
+            heartbeat_tick.tick().await;
+            let mut last_inbound = tokio::time::Instant::now();
+            let hello_deadline = tokio::time::Instant::now() + Duration::from_secs(15);
 
-                match ftype {
-                    "hello.ack" => {
-                        tracing::info!(
-                            device_id = %persisted.device_id,
-                            fingerprint = %persisted.fingerprint(),
-                            "[remote-host] online on {}",
-                            cfg.server_url
-                        );
+            loop {
+                tokio::select! {
+                    _ = tokio::time::sleep_until(hello_deadline), if !authenticated => {
+                        close_reason = "hello.ack timeout (15s)".to_string();
+                        tracing::warn!("[remote-host] {close_reason}; reconnecting");
+                        break;
                     }
-                    "ping" => {
-                        let pong = encode_control_frame("pong", payload, fid);
-                        let _ = ws_out_tx.send(pong);
+                    _ = heartbeat_tick.tick() => {
+                        let idle = last_inbound.elapsed();
+                        let timeout_secs = (heartbeat_interval_secs * 2).max(45);
+                        if idle > Duration::from_secs(timeout_secs) {
+                            close_reason = format!("heartbeat timeout (no frame for {}s)", idle.as_secs());
+                            tracing::warn!("[remote-host] {close_reason}; reconnecting");
+                            break;
+                        }
+                        if authenticated {
+                            let ping = encode_control_frame("ping", json!({ "ts": now_ms() }), None);
+                            if ws_out_tx.send(ping).is_err() {
+                                close_reason = "outbound channel closed during ping".to_string();
+                                break;
+                            }
+                        }
                     }
-                    "connect.incoming" => {
+                    maybe_msg = read.next() => {
+                        let Some(msg) = maybe_msg else {
+                            close_reason = "stream ended".to_string();
+                            break;
+                        };
+                        let msg = match msg {
+                            Ok(m) => m,
+                            Err(err) => {
+                                close_reason = format!("read error: {err}");
+                                break;
+                            }
+                        };
+                        last_inbound = tokio::time::Instant::now();
+                        let text = match msg {
+                            Message::Text(t) => t.to_string(),
+                            Message::Close(cf) => {
+                                if let Some(frame) = cf {
+                                    let code_num: u16 = frame.code.into();
+                                    close_reason = format!(
+                                        "server closed WS (code={code_num}, reason={:?})",
+                                        &*frame.reason
+                                    );
+                                    if code_num == 4001 {
+                                        auth_rejected = true;
+                                    }
+                                } else {
+                                    close_reason = "server closed WS (no close frame)".to_string();
+                                }
+                                break;
+                            }
+                            Message::Ping(_) | Message::Pong(_) => continue,
+                            _ => continue,
+                        };
+                        let Ok(frame) = serde_json::from_str::<Value>(&text) else {
+                            continue;
+                        };
+                        let ftype = frame.get("type").and_then(Value::as_str).unwrap_or("");
+                        let fid = frame.get("id").and_then(Value::as_str);
+                        let payload = frame.get("payload").cloned().unwrap_or_else(|| json!({}));
+
+                        match ftype {
+                            "hello.ack" => {
+                                authenticated = true;
+                                backoff = Duration::from_secs(2);
+                                if let Some(hb_ms) = payload.get("heartbeatIntervalMs").and_then(Value::as_u64) {
+                                    let secs = (hb_ms / 1000).clamp(10, 60);
+                                    if secs != heartbeat_interval_secs {
+                                        heartbeat_interval_secs = secs;
+                                        heartbeat_tick = tokio::time::interval(Duration::from_secs(secs));
+                                        heartbeat_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                                        heartbeat_tick.tick().await;
+                                    }
+                                }
+                                tracing::info!(
+                                    device_id = %persisted.device_id,
+                                    fingerprint = %persisted.fingerprint(),
+                                    heartbeat_secs = heartbeat_interval_secs,
+                                    "[remote-host] online on {}",
+                                    cfg.server_url
+                                );
+                            }
+                            "error" => {
+                                let code = payload
+                                    .get("code")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("UNKNOWN");
+                                let message = payload
+                                    .get("message")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("");
+                                tracing::warn!(
+                                    code = %code,
+                                    message = %message,
+                                    "[remote-host] server error frame received"
+                                );
+                                if matches!(
+                                    code,
+                                    "AUTH_INVALID"
+                                        | "TOKEN_EXPIRED"
+                                        | "DEVICE_REVOKED"
+                                        | "DEVICE_NOT_FOUND"
+                                        | "UNAUTHORIZED"
+                                ) {
+                                    auth_rejected = true;
+                                    close_reason = format!("server error {code}: {message}");
+                                    break;
+                                }
+                            }
+                            "ping" => {
+                                let pong = encode_control_frame("pong", payload, fid);
+                                let _ = ws_out_tx.send(pong);
+                            }
+                            "pong" => {}
+                            "connect.incoming" => {
                         let cid = payload
                             .get("connectionId")
                             .and_then(Value::as_str)
@@ -1004,7 +1105,9 @@ pub fn spawn_remote_host(cfg: RemoteHostConfig) -> tokio::task::JoinHandle<()> {
                     }
                     _ => {}
                 }
-            }
+                    } // end maybe_msg arm
+                } // end tokio::select!
+            } // end loop
 
             for (_, mut t) in tunnels.lock().await.drain() {
                 if let Some(h) = t.mux_task.take() {
@@ -1012,7 +1115,21 @@ pub fn spawn_remote_host(cfg: RemoteHostConfig) -> tokio::task::JoinHandle<()> {
                 }
             }
             ws_writer.abort();
-            tracing::warn!("[remote-host] control WebSocket closed; reconnecting in {backoff:?}");
+            if auth_rejected {
+                tracing::warn!(
+                    "[remote-host] clearing cached access token after auth rejection ({close_reason}); will re-authenticate on next retry"
+                );
+                persisted.access_token = None;
+                persisted.access_expires_at = 0;
+                let _ = save_state(&cfg.state_dir, &persisted);
+            }
+            if !authenticated {
+                backoff = (backoff * 2).min(Duration::from_secs(30));
+            }
+            tracing::warn!(
+                reason = %close_reason,
+                "[remote-host] control WebSocket closed; reconnecting in {backoff:?}"
+            );
             tokio::time::sleep(backoff).await;
         }
     })
