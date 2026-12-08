@@ -2382,6 +2382,7 @@ dependencies = [
  "cron",
  "deepseek-code-core",
  "deepseek-code-im",
+ "deepseek-code-remote-host",
  "diffy",
  "dirs 5.0.1",
  "ed25519-dalek",

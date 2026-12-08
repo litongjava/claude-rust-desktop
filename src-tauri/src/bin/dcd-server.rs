@@ -33,6 +33,10 @@ Serves the DeepSeek Code web UI and API.
   --mcp-public-url <url>     Public base URL for OAuth metadata (default: from the
                              X-Forwarded-Proto and Host headers)
   --print-mcp-client         Print the MCP OAuth Client ID and secret and exit
+  --remote-server <url>      Connect to a deepseek-remote-server URL (env: DS_REMOTE_SERVER)
+  --remote-email <email>     Account email for deepseek-remote-server (env: DS_REMOTE_EMAIL)
+  --remote-password <pass>   Account password for deepseek-remote-server (env: DS_REMOTE_PASSWORD)
+  --remote-name <name>       Host display name on deepseek-remote-server (env: DS_REMOTE_NAME)
   --dangerously-skip-permissions
                              Start in bypass mode
 
@@ -47,6 +51,10 @@ struct Args {
     print_token: bool,
     print_mcp_client: bool,
     permissions: Vec<String>,
+    remote_server: Option<String>,
+    remote_email: Option<String>,
+    remote_password: Option<String>,
+    remote_name: Option<String>,
 }
 
 fn parse_args(args: Vec<String>) -> anyhow::Result<Args> {
@@ -58,6 +66,10 @@ fn parse_args(args: Vec<String>) -> anyhow::Result<Args> {
         print_token: false,
         print_mcp_client: false,
         permissions: Vec::new(),
+        remote_server: std::env::var("DS_REMOTE_SERVER").ok(),
+        remote_email: std::env::var("DS_REMOTE_EMAIL").ok(),
+        remote_password: std::env::var("DS_REMOTE_PASSWORD").ok(),
+        remote_name: std::env::var("DS_REMOTE_NAME").ok(),
     };
     parsed.options.try_next_ports = false;
     // App origins cannot be produced by web pages, so mobile clients work by default.
@@ -92,6 +104,10 @@ fn parse_args(args: Vec<String>) -> anyhow::Result<Args> {
             "--enable-mcp-server" => parsed.options.enable_mcp_server = true,
             "--mcp-public-url" => parsed.options.mcp_public_url = Some(value("--mcp-public-url")?),
             "--print-mcp-client" => parsed.print_mcp_client = true,
+            "--remote-server" => parsed.remote_server = Some(value("--remote-server")?),
+            "--remote-email" => parsed.remote_email = Some(value("--remote-email")?),
+            "--remote-password" => parsed.remote_password = Some(value("--remote-password")?),
+            "--remote-name" => parsed.remote_name = Some(value("--remote-name")?),
             "--dangerously-skip-permissions" | "--allow-dangerously-skip-permissions" => {
                 parsed.permissions.push(arg)
             }
@@ -221,6 +237,36 @@ fn run(mut args: Args) -> anyhow::Result<()> {
             println!(
                 "Access token: {} (dcd-server --print-token)",
                 token_file.display()
+            );
+        }
+        let remote_state_dir = paths.layout().root().join("state");
+        if let Some(remote_server) = args.remote_server.clone().filter(|s| !s.trim().is_empty()) {
+            let device_name = args.remote_name.clone().unwrap_or_else(|| {
+                std::env::var("HOSTNAME")
+                    .or_else(|_| {
+                        std::fs::read_to_string("/etc/hostname").map(|s| s.trim().to_string())
+                    })
+                    .unwrap_or_else(|_| "dcd-server".to_string())
+            });
+            let local_host = if args.options.host.is_unspecified() {
+                "127.0.0.1".to_string()
+            } else {
+                args.options.host.to_string()
+            };
+            let local_authority = format!("{local_host}:{}", args.options.port);
+            println!(
+                "Remote Host: connecting to {remote_server} as `{device_name}` (local {local_authority})"
+            );
+            let _remote_handle = deepseek_code_remote_host::spawn_remote_host(
+                deepseek_code_remote_host::RemoteHostConfig {
+                    server_url: remote_server,
+                    email: args.remote_email.clone(),
+                    password: args.remote_password.clone(),
+                    device_name,
+                    state_dir: remote_state_dir,
+                    local_authority,
+                    launch_token: token.clone(),
+                },
             );
         }
         let bridge = BridgeServer::new(data_dir, db).with_launch_permissions(permissions);
