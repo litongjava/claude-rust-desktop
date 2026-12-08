@@ -120,6 +120,129 @@ fn save_state(state_dir: &PathBuf, state: &PersistedHostState) -> Result<()> {
     Ok(())
 }
 
+async fn oauth_qr_login(http: &reqwest::Client, base: &str) -> Result<String> {
+    let prov_resp = http
+        .get(format!("{base}/api/v1/auth/oauth/providers"))
+        .send()
+        .await
+        .context("GET /api/v1/auth/oauth/providers")?;
+    if !prov_resp.status().is_success() {
+        return Err(anyhow!(
+            "--remote-email and --remote-password are required (server does not advertise OAuth providers: HTTP {})",
+            prov_resp.status()
+        ));
+    }
+    let prov_json: Value = prov_resp.json().await?;
+    let items = prov_json
+        .get("items")
+        .and_then(Value::as_array)
+        .ok_or_else(|| anyhow!("invalid /api/v1/auth/oauth/providers response"))?;
+
+    let preferred = std::env::var("DS_REMOTE_PROVIDER").ok();
+    let chosen = items
+        .iter()
+        .find(|p| {
+            let has_qr = p.get("qrStartUrl").and_then(Value::as_str).is_some();
+            if !has_qr {
+                return false;
+            }
+            if let Some(pref) = preferred.as_deref().filter(|s| !s.is_empty()) {
+                p.get("id").and_then(Value::as_str) == Some(pref)
+            } else {
+                true
+            }
+        })
+        .ok_or_else(|| {
+            anyhow!(
+                "no QR/browser OAuth provider available on {base} (set --remote-email/--remote-password or DS_REMOTE_PROVIDER)"
+            )
+        })?;
+
+    let provider_name = chosen
+        .get("displayName")
+        .or_else(|| chosen.get("id"))
+        .and_then(Value::as_str)
+        .unwrap_or("OAuth");
+    let qr_start = chosen
+        .get("qrStartUrl")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow!("missing qrStartUrl"))?;
+    let start_url = if qr_start.starts_with("http://") || qr_start.starts_with("https://") {
+        qr_start.to_string()
+    } else {
+        format!("{base}{qr_start}")
+    };
+
+    let start_resp = http
+        .post(&start_url)
+        .json(&json!({}))
+        .send()
+        .await
+        .context("POST oauth qr start")?;
+    if !start_resp.status().is_success() {
+        let status = start_resp.status();
+        let body = start_resp.text().await.unwrap_or_default();
+        return Err(anyhow!("OAuth QR start failed: HTTP {status} ({body})"));
+    }
+    let start_json: Value = start_resp.json().await?;
+    let qr_id = start_json
+        .get("qrId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow!("missing qrId in OAuth QR start response"))?;
+    let scan_url = start_json
+        .get("scanUrl")
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow!("missing scanUrl in OAuth QR start response"))?;
+    let full_scan_url = if scan_url.starts_with("http://") || scan_url.starts_with("https://") {
+        scan_url.to_string()
+    } else {
+        format!("{base}{scan_url}")
+    };
+    let expires_in = start_json
+        .get("expiresIn")
+        .and_then(Value::as_u64)
+        .unwrap_or(300);
+
+    eprintln!(
+        "\n============================================================\n\
+         [remote-host] 请在浏览器中打开以下链接完成登录（{provider_name}）:\n\
+         {full_scan_url}\n\
+         (如需切换登录方式，可设置环境变量 DS_REMOTE_PROVIDER=github|google|qq|zhihu)\n\
+         ============================================================\n"
+    );
+    tracing::info!(
+        provider = %provider_name,
+        url = %full_scan_url,
+        "[remote-host] waiting for browser OAuth login"
+    );
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(expires_in);
+    let poll_url = format!("{base}/api/v1/auth/oauth/qr/{qr_id}");
+    while tokio::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let Ok(resp) = http.get(&poll_url).send().await else {
+            continue;
+        };
+        if !resp.status().is_success() {
+            continue;
+        }
+        let Ok(body) = resp.json::<Value>().await else {
+            continue;
+        };
+        match body.get("status").and_then(Value::as_str) {
+            Some("complete") => {
+                if let Some(token) = body.get("token").and_then(Value::as_str) {
+                    tracing::info!("[remote-host] browser OAuth login succeeded");
+                    return Ok(token.to_string());
+                }
+            }
+            Some("expired") => return Err(anyhow!("OAuth login session expired")),
+            _ => continue,
+        }
+    }
+    Err(anyhow!("OAuth login timed out after {expires_in}s"))
+}
+
 pub fn create_noise_prologue(
     connection_id: &str,
     host_device_id: &str,
@@ -181,36 +304,34 @@ async fn ensure_credentials(
         }
     }
 
-    // Otherwise login with email + password and register this Host device
-    let email = cfg
-        .email
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| anyhow!("--remote-email is required for first-time registration"))?;
-    let password = cfg
-        .password
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| anyhow!("--remote-password is required for first-time registration"))?;
+    // Otherwise obtain an account token via email+password (self-hosted) or OAuth QR/browser login (hosted e.g. dsh.r2049.cn)
+    let email = cfg.email.as_deref().filter(|s| !s.is_empty());
+    let password = cfg.password.as_deref().filter(|s| !s.is_empty());
 
-    let login_resp = http
-        .post(format!("{base}/api/v1/auth/login"))
-        .json(&json!({ "email": email, "password": password }))
-        .send()
-        .await
-        .context("POST /api/v1/auth/login")?;
-    if !login_resp.status().is_success() {
-        let status = login_resp.status();
-        let body = login_resp.text().await.unwrap_or_default();
-        return Err(anyhow!(
-            "remote server login failed: HTTP {status} ({body})"
-        ));
-    }
-    let login_json: Value = login_resp.json().await?;
-    let account_token = login_json
-        .get("token")
-        .and_then(Value::as_str)
-        .ok_or_else(|| anyhow!("missing token in /api/v1/auth/login response"))?;
+    let account_token: String = match (email, password) {
+        (Some(email), Some(password)) => {
+            let login_resp = http
+                .post(format!("{base}/api/v1/auth/login"))
+                .json(&json!({ "email": email, "password": password }))
+                .send()
+                .await
+                .context("POST /api/v1/auth/login")?;
+            if !login_resp.status().is_success() {
+                let status = login_resp.status();
+                let body = login_resp.text().await.unwrap_or_default();
+                return Err(anyhow!(
+                    "remote server login failed: HTTP {status} ({body})"
+                ));
+            }
+            let login_json: Value = login_resp.json().await?;
+            login_json
+                .get("token")
+                .and_then(Value::as_str)
+                .ok_or_else(|| anyhow!("missing token in /api/v1/auth/login response"))?
+                .to_string()
+        }
+        _ => oauth_qr_login(http, base).await?,
+    };
 
     let platform = match std::env::consts::OS {
         "macos" => "darwin",
