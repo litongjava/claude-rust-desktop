@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 #[derive(Deserialize)]
 struct Body {
-    request: crate::commands::peripheral::Request,
+    request: crate::peripheral::Request,
 }
 
 async fn peripheral(State(state): State<AppState>, Json(body): Json<Body>) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
@@ -21,7 +21,7 @@ async fn peripheral(State(state): State<AppState>, Json(body): Json<Body>) -> Re
         // Server deployments provide service credentials through the environment.
         credentials: Arc::new(EnvironmentCredentials),
     };
-    crate::commands::peripheral::run(context, &state.peripheral_host, body.request)
+    crate::peripheral::run(context, &state.peripheral_host, body.request)
         .await
         .map(Json)
         .map_err(|e| fail(e.to_string()))

@@ -13,7 +13,7 @@ fn failure(error: impl std::fmt::Display) -> (StatusCode, Json<Value>) {
 }
 
 async fn read() -> ApiResult {
-    let root = crate::commands::app_data_dir().map_err(failure)?;
+    let root = crate::app_data_dir().map_err(failure)?;
     inspect(&root)
 }
 
@@ -31,7 +31,7 @@ fn inspect(root: &std::path::Path) -> ApiResult {
 }
 
 async fn save(Json(settings): Json<shell_settings::ShellSettings>) -> ApiResult {
-    let root = crate::commands::app_data_dir().map_err(failure)?;
+    let root = crate::app_data_dir().map_err(failure)?;
     shell_settings::save(&root, &settings).map_err(failure)?;
     inspect(&root)
 }

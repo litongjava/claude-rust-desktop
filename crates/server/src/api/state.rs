@@ -62,7 +62,7 @@ pub struct AppState {
     pub permission_manager: Arc<PermissionManager>,
     pub generation_runs: Arc<crate::bridge::routes::generation_runs::GenerationRuns>,
     /// Background hosts started by peripheral requests (scheduled prompts, team sync).
-    pub peripheral_host: Arc<crate::commands::peripheral::PeripheralHost>,
+    pub peripheral_host: Arc<crate::peripheral::PeripheralHost>,
     /// Data directory this Bridge was created with.
     pub data_dir: Arc<std::path::PathBuf>,
     pub github: Arc<deepseek_code_core::services::github_connector::GithubConnector>,
@@ -112,12 +112,12 @@ impl AppState {
             },
             generation_runs: Arc::default(),
             peripheral_host: Arc::default(),
-            data_dir: Arc::new(crate::commands::app_data_dir().unwrap_or_default()),
+            data_dir: Arc::new(crate::app_data_dir().unwrap_or_default()),
             github: Arc::new(deepseek_code_core::services::github_connector::GithubConnector::new(
-                crate::commands::app_data_dir().unwrap_or_default(),
+                crate::app_data_dir().unwrap_or_default(),
             )),
             im_runtime: crate::bridge::im_runtime::ImRuntime::initialize(
-                &crate::commands::app_data_dir().unwrap_or_default(),
+                &crate::app_data_dir().unwrap_or_default(),
                 state.6.clone(),
                 state.14.clone(),
                 state.4.clone(),

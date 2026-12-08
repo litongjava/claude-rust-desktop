@@ -27,7 +27,7 @@ fn failure(status: StatusCode, error: impl std::fmt::Display) -> (StatusCode, Js
 }
 
 fn data_dir() -> Result<std::path::PathBuf, (StatusCode, Json<Value>)> {
-    crate::commands::app_data_dir()
+    crate::app_data_dir()
         .map(std::path::PathBuf::from)
         .map_err(|error| failure(StatusCode::INTERNAL_SERVER_ERROR, error))
 }

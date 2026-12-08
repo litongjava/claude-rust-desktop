@@ -1,7 +1,7 @@
 //! System status and workspace config endpoints — no auth required.
 
 use crate::api::state::AppState;
-use crate::commands::SystemStatus;
+use crate::SystemStatus;
 use axum::{Router, routing::get, response::IntoResponse, Json};
 use serde::Serialize;
 use serde_json::json;

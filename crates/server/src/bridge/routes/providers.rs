@@ -115,7 +115,7 @@ fn parse_provider(v: Value, old: Option<&ProviderConfig>) -> Result<ProviderConf
     for key in ["category", "builtinId"] { if let Some(value) = v.get(key) { p.settings.insert(key.into(), value.clone()); } }
     if p.provider_type == "harness" && p.settings.get("builtinId").and_then(Value::as_str).filter(|s| !s.is_empty()).is_none() { return Err("Built-in provider is required".into()); }
     if p.provider_type == "harness" {
-        let catalog: Value = serde_json::from_str(include_str!("../../../../src/data/providerCatalog.json")).map_err(|e| e.to_string())?;
+        let catalog: Value = serde_json::from_str(include_str!("../../../../../src/data/providerCatalog.json")).map_err(|e| e.to_string())?;
         if !catalog["providers"].as_array().is_some_and(|providers| providers.iter().any(|entry| entry["id"] == p.settings["builtinId"])) { return Err("Unknown built-in provider".into()); }
         p.settings.insert("category".into(), json!("builtin"));
     } else {

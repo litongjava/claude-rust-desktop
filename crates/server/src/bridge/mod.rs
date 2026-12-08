@@ -18,7 +18,7 @@ use crate::native_engine::provider_manager::ProviderManager;
 use crate::notification::NotificationManager;
 use crate::permissions::{AuditLogger, PermissionManager, PermissionMode};
 use crate::preview_engine::PreviewEngine;
-use crate::commands::SystemStatus;
+use crate::SystemStatus;
 use crate::process::ProcessManager;
 use crate::research::ResearchEvent;
 use crate::orchestration::{MultiAgentOrchestrator, OrchestratorConfigFile, AgentStreamEvent};
@@ -215,8 +215,7 @@ pub struct BridgeServer {
 }
 
 impl BridgeServer {
-    #[cfg(any(mobile, test))]
-    pub(crate) fn open_mobile(data_dir: PathBuf) -> Result<Self> {
+    pub fn open_mobile(data_dir: PathBuf) -> Result<Self> {
         let paths = deepseek_code_core::runtime::RuntimePaths::new(data_dir.clone())?;
         Ok(Self::new(data_dir, paths.open_database()?))
     }
@@ -943,7 +942,7 @@ fn get_upload_dir() -> PathBuf {
         return dir.clone();
     }
     drop(guard);
-    let default_dir = crate::commands::app_data_dir()
+    let default_dir = crate::app_data_dir()
         .map(PathBuf::from)
         .unwrap_or_else(|_| std::env::temp_dir().join("deepseek-code"));
     let default_dir =
@@ -1724,7 +1723,7 @@ fn terminal_errors_have_non_success_http_statuses() {
 
 async fn terminal_create(State(state): State<AppState>, Json(req): Json<TerminalCreateRequest>) -> impl IntoResponse {
     let manager = state.terminal_manager.lock().await.clone();
-    let root = match crate::commands::app_data_dir() {
+    let root = match crate::app_data_dir() {
         Ok(root) => root,
         Err(error) => return terminal_error(anyhow::anyhow!(error)),
     };
@@ -2570,7 +2569,7 @@ async fn workflow_stats(
 
 /// The orchestrator settings file in the data directory.
 fn orchestrator_config_path() -> Result<PathBuf, StatusCode> {
-    crate::commands::app_data_dir()
+    crate::app_data_dir()
         .map(|data_dir| OrchestratorConfigFile::path_in(&data_dir))
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }

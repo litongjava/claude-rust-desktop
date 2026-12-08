@@ -1,16 +1,7 @@
 pub mod knowledge;
 pub mod peripheral;
 pub mod workspace_files;
-/// Data directory shared with the CLI (`~/.deepseek-code`, or the legacy
-/// directory while it still holds the only database). Resolved once so the
-/// whole process keeps using one directory.
-pub fn app_data_dir() -> Result<std::path::PathBuf, String> {
-    static DIR: std::sync::OnceLock<Result<std::path::PathBuf, String>> = std::sync::OnceLock::new();
-    DIR.get_or_init(|| {
-        deepseek_code_core::runtime::RuntimePaths::default_data_dir().map_err(|e| e.to_string())
-    })
-    .clone()
-}
+pub use deepseek_code_server::{app_data_dir, SystemStatus};
 
 use deepseek_code_core::db::session_store::{HostAccess,SessionAccess};
 use deepseek_code_core::db::session_store::Schedules;
@@ -50,12 +41,6 @@ static SLASH_COMMAND_REGISTRY: std::sync::OnceLock<SlashCommandRegistry> = std::
 
 fn get_slash_command_registry() -> &'static SlashCommandRegistry {
     SLASH_COMMAND_REGISTRY.get_or_init(SlashCommandRegistry::new)
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SystemStatus {
-    pub platform: String,
-    pub version: String,
 }
 
 #[tauri::command]

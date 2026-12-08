@@ -5,9 +5,9 @@
 //! explicit `--allow-http`), and every
 //! API request needs the access token stored in `<data dir>/server-token`.
 
-use deepseek_desktop_tauri_lib::bridge::server_mode::{self, ServeOptions, TlsFiles};
-use deepseek_desktop_tauri_lib::bridge::BridgeServer;
-use deepseek_desktop_tauri_lib::launch_permissions::LaunchPermissions;
+use deepseek_code_server::bridge::server_mode::{self, ServeOptions, TlsFiles};
+use deepseek_code_server::bridge::BridgeServer;
+use deepseek_code_server::launch_permissions::LaunchPermissions;
 use std::path::PathBuf;
 
 const USAGE: &str = "Usage: dcd-server [options]
@@ -200,12 +200,12 @@ fn run(mut args: Args) -> anyhow::Result<()> {
 
     let db = paths.open_database()?;
 
-    let runtime = deepseek_desktop_tauri_lib::build_runtime()?;
+    let runtime = deepseek_code_server::build_runtime()?;
     runtime.block_on(async move {
         let scheduler_db = db.clone();
         let scheduler_dir = data_dir.clone();
         tokio::spawn(async move {
-            deepseek_desktop_tauri_lib::scheduler::ScheduledTaskScheduler::new(scheduler_db)
+            deepseek_code_server::scheduler::ScheduledTaskScheduler::new(scheduler_db)
                 .with_data_dir(scheduler_dir)
                 .start()
                 .await;
