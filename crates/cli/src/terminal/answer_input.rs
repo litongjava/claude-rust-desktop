@@ -96,7 +96,7 @@ fn read_terminal(prompt: &str, flag: &AtomicBool, secret: bool) -> io::Result<Op
         cancelled(flag)?;
         if super::shortcuts::requested(&event) {
             let (cols, rows) = crate::terminal::size();
-            let (_, y) = super::cursor_position()?;
+            let y = super::cursor_row_or(rows.saturating_sub(1));
             let mut background = super::scrollback::Scrollback::snapshot().screen(y, rows);
             let shown = if secret { "*".repeat(value.chars().count()) } else { value.clone() };
             if let Some(row) = background.get_mut(y as usize) {

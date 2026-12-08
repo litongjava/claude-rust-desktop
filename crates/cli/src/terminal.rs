@@ -80,6 +80,14 @@ pub(crate) fn cursor_position() -> std::io::Result<(u16, u16)> {
     cursor_position_when(raw)
 }
 
+/// The cursor row, or `fallback` when the terminal does not report it in
+/// time (a busy, remote or multiplexed terminal can answer late). Drawing goes
+/// on from the guess and the next full draw places the frame again, instead
+/// of the prompt failing and ending the session.
+pub(crate) fn cursor_row_or(fallback: u16) -> u16 {
+    cursor_position().map_or(fallback, |(_, row)| row)
+}
+
 fn cursor_position_when(raw: bool) -> std::io::Result<(u16, u16)> {
     if !raw {
         return Err(std::io::Error::new(
@@ -538,6 +546,15 @@ fn writeln_recorded(
 
 #[cfg(test)]
 mod cursor_tests {
+    /// An unreadable cursor row yields the caller's guess instead of an error
+    /// that would end the prompt (and the session) after a late terminal reply.
+    #[test]
+    fn unreadable_cursor_row_falls_back_to_the_guess() {
+        if !crossterm::terminal::is_raw_mode_enabled().unwrap_or(false) {
+            assert_eq!(super::cursor_row_or(7), 7);
+        }
+    }
+
     /// Tests never enable raw mode; a cursor query now fails instead of
     /// switching the controlling terminal into raw mode and stopping the
     /// process from a background process group with `SIGTTOU`.

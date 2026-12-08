@@ -777,7 +777,7 @@ impl Screen {
         }
     }
     pub(crate) fn resized(&mut self, rows: u16) -> io::Result<()> {
-        let (_, cursor_y) = crate::terminal::cursor_position()?;
+        let cursor_y = crate::terminal::cursor_row_or(self.cursor_row as u16);
         self.cursor_row = self.cursor_row.min(cursor_y as usize);
         self.height = self.height.min(rows.max(1) as usize);
         self.invalidated = true;
@@ -831,7 +831,8 @@ impl Screen {
         let rows = crate::terminal::size().1.max(1);
         let cursor_y = match self.top {
             Some(top) => top as usize,
-            None => crate::terminal::cursor_position()?.1 as usize,
+            // Unknown row: start at the bottom, where the prompt usually sits.
+            None => crate::terminal::cursor_row_or(rows.saturating_sub(1)) as usize,
         };
         self.cursor_col = col;
         let mut out = crate::terminal_output::stderr_locked();
@@ -3032,7 +3033,7 @@ impl PromptEditor {
                         }
                         continue;
                     }
-                    let (_, cursor_y) = crate::terminal::cursor_position()?;
+                    let cursor_y = crate::terminal::cursor_row_or(rows.saturating_sub(1));
                     let origin = cursor_y.saturating_sub(screen.cursor_row as u16);
                     let transcript_bottom = screen.transcript_end.unwrap_or(origin as usize) as u16;
                     let mut snapshot = above.screen(transcript_bottom, rows);
