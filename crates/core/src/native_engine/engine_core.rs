@@ -1004,6 +1004,10 @@ impl QueryEngine {
             .store(available, std::sync::atomic::Ordering::Relaxed);
     }
 
+    pub fn permission_manager(&self) -> &Arc<crate::permissions::PermissionManager> {
+        &self.permission_manager
+    }
+
     pub fn set_auto_manual_interactive(&self, interactive: bool) {
         self.auto_manual_interactive
             .store(interactive, std::sync::atomic::Ordering::Relaxed);

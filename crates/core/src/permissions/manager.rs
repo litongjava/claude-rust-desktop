@@ -30,10 +30,13 @@ impl PermissionMode {
     pub fn parse(s: &str) -> anyhow::Result<Self> {
         Ok(match s {
             "default" | "ask_permissions" | "ask" | "ask_permission" => Self::AskPermissions,
-            "acceptEdits" | "accept-edits" | "accept_edits" | "edits" => Self::AcceptEdits,
-            "plan_mode" | "plan" => Self::PlanMode,
+            "acceptEdits" | "accept-edits" | "accept_edits" | "edits" | "workspace-write"
+            | "workspace_write" => Self::AcceptEdits,
+            "plan_mode" | "plan" | "read-only" | "read_only" | "readonly" => Self::PlanMode,
             "bypassPermissions" | "bypass_permissions" | "bypass" | "always_allow"
-            | "alwaysallow" | "zh" => Self::BypassPermissions,
+            | "alwaysallow" | "zh" | "full-access" | "full_access" | "danger-full-access" => {
+                Self::BypassPermissions
+            }
             "dontAsk" | "dont-ask" | "dont_ask" => Self::DontAsk,
             "auto" => Self::Auto,
             _ => anyhow::bail!("Unknown permission mode: {s}"),
