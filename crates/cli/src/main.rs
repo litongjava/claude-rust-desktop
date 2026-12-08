@@ -862,7 +862,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
             )
             .await;
         }
-        Some(command @ (Commands::Acp | Commands::AppServer)) => {
+        Some(command @ (Commands::Acp | Commands::AppServer { .. })) => {
             use clap::ValueEnum;
             let mode = cli
                 .permission_mode_explicit

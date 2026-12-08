@@ -606,7 +606,11 @@ pub enum Commands {
     /// Serve the Agent Client Protocol (ACP) over stdio for editors and remote clients.
     Acp,
     /// Serve the Codex app-server protocol over stdio for clients built for `codex app-server`.
-    AppServer,
+    AppServer {
+        /// Accepted for Codex CLI compatibility (e.g. `-c thread_unload_delay_secs=0` from ds-harness-remote).
+        #[arg(short = 'c', long = "config", value_name = "KEY=VALUE")]
+        config_overrides: Vec<String>,
+    },
     /// Execute one coding task with the shared tool loop.
     Query {
         #[arg(short, long)]
