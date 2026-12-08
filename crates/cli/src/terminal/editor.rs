@@ -2035,6 +2035,8 @@ impl PromptEditor {
             ..Default::default()
         };
         let mut history_view = crate::terminal::transcript_pager::HistoryView::default();
+        // The turn that just ended may leave a scrolled-up place to keep.
+        let mut parked = crate::terminal::transcript_pager::HistoryView::take_parked();
         let mut selected = 0usize;
         let mut history_pos = self.history.len();
         let mut draft = String::new();
@@ -2586,6 +2588,16 @@ impl PromptEditor {
                 }
             }
             history_view.set_pinned(&pinned.text, width);
+            history_view.set_messages(above.message_count());
+            if let Some(position) = parked.take() {
+                history_view.refresh(
+                    &[],
+                    &self.observation_history_rows(&above, width),
+                    width,
+                    (rows as usize).saturating_sub(lines.len()),
+                );
+                history_view.open_parked(position, above.welcome_lines().len())?;
+            }
             if crate::terminal::scrollback::compact() && !history_view.active() {
                 command_overlay.clear_to(&mut crate::terminal_output::stderr_locked())?;
                 history_view.refresh(

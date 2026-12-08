@@ -84,12 +84,35 @@ pub(crate) fn refresh_transcript(session: &Session, layout_changed: bool) -> Res
         eprint!(
             "\x1b[2J\x1b[H{}\n{}\n",
             crate::terminal::banner(&session.binding_state().model, &session.workspace),
-            history.all().join("\n")
+            replay_rows(&history).join("\n")
         );
         history.save();
         return Ok(());
     }
     draw_history(session, true, false)
+}
+
+/// A replay writes about two screens; the history view (PageUp or the mouse
+/// wheel at the prompt) still scrolls back through every recorded row.
+fn replay_rows(recorded: &crate::terminal::scrollback::Scrollback) -> Vec<String> {
+    replay_rows_for(recorded, crate::terminal::size().1 as usize)
+}
+
+fn replay_rows_for(
+    recorded: &crate::terminal::scrollback::Scrollback,
+    height: usize,
+) -> Vec<String> {
+    let (hidden, mut rows) = recorded.replay_tail(height.saturating_mul(2).max(1));
+    if hidden > 0 {
+        rows.insert(
+            0,
+            format!(
+                "\x1b[{}m  ↑ PageUp or scroll up for earlier messages\x1b[0m",
+                crate::terminal::style::muted_ansi()
+            ),
+        );
+    }
+    rows
 }
 
 fn draw_history(session: &Session, clear: bool, restoring: bool) -> Result<()> {
@@ -146,7 +169,7 @@ fn draw_history(session: &Session, clear: bool, restoring: bool) -> Result<()> {
     if !restoring {
         recorded.restore_disclosures(&crate::terminal::scrollback::Scrollback::take());
     }
-    for row in recorded.all() {
+    for row in replay_rows(&recorded) {
         out.push_str(&row);
         out.push_str("\x1b[0m\n");
     }
@@ -870,6 +893,19 @@ pub fn prompt_history(session: &Session) -> Result<Vec<String>> {
         }
         Ok(prompts)
     })
+}
+
+#[test]
+fn replay_rows_add_one_hint_only_when_rows_are_hidden() {
+    let mut recorded = crate::terminal::scrollback::Scrollback::default();
+    for index in 0..10 {
+        recorded.push(format!("row {index}"), None);
+    }
+    assert_eq!(replay_rows_for(&recorded, 24), recorded.all());
+    let rows = replay_rows_for(&recorded, 3);
+    assert_eq!(rows.len(), 7);
+    assert!(rows[0].contains("PageUp or scroll up for earlier messages"));
+    assert_eq!(rows[1..], recorded.all()[4..]);
 }
 
 #[cfg(test)]

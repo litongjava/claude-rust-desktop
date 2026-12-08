@@ -643,3 +643,71 @@ fn shell_inspection_keeps_the_handoff_and_leaves_the_notification_available() {
         "inspection must leave the task notification available"
     );
 }
+
+fn turns(count: usize, answer_rows: usize) -> Scrollback {
+    let mut history = Scrollback::default();
+    for turn in 0..count {
+        history.record_prompt_at_width(&format!("prompt {turn}"), 80);
+        for row in 0..answer_rows {
+            history.push(format!("answer {turn}.{row}"), None);
+        }
+    }
+    history
+}
+
+#[test]
+fn replay_tail_keeps_a_short_history_whole() {
+    let history = turns(2, 3);
+    assert_eq!(history.replay_tail(100), (0, history.all()));
+}
+
+#[test]
+fn replay_tail_starts_at_a_turn_and_fits_the_budget() {
+    let history = turns(10, 5);
+    let all = history.all();
+    let (hidden, rows) = history.replay_tail(20);
+    assert!(hidden > 0 && rows.len() <= 20);
+    assert_eq!(&all[hidden..], &rows[..]);
+    // The kept rows open with the separator above a prompt, so whole turns show.
+    assert_eq!(rows[0], "");
+    assert!(history.starts_turn(hidden));
+    assert!(rows
+        .iter()
+        .take(4)
+        .any(|row| row.contains("prompt 7") || row.contains("prompt 8")));
+    assert!(rows.last().unwrap().contains("answer 9.4"));
+    // The turn before the cut would not have fitted.
+    let previous = (0..hidden)
+        .rev()
+        .find(|&index| history.starts_turn(index))
+        .unwrap();
+    assert!(all.len() - previous > 20);
+}
+
+#[test]
+fn replay_tail_cuts_inside_a_turn_taller_than_the_budget() {
+    let history = turns(2, 50);
+    let all = history.all();
+    let (hidden, rows) = history.replay_tail(10);
+    assert_eq!(rows.len(), 10);
+    assert_eq!(hidden, all.len() - 10);
+    assert_eq!(rows.last().unwrap(), "answer 1.49");
+}
+
+#[test]
+fn message_count_merges_answer_paragraphs_between_blocks() {
+    let mut history = Scrollback::default();
+    history.record_prompt_at_width("first", 80);
+    history.push("answer paragraph one".into(), None);
+    history.push(String::new(), None);
+    history.push("answer paragraph two".into(), None);
+    let (block, rows) = history.block(
+        vec![change_view::body("tool")],
+        vec![change_view::body("tool")],
+    );
+    for row in rows {
+        history.push(row, Some(block));
+    }
+    history.push("after the tool".into(), None);
+    assert_eq!(history.message_count(), 4);
+}

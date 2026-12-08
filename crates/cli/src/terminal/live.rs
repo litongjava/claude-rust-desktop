@@ -1988,6 +1988,7 @@ impl Frame {
         self.history_view.set_pinned(&self.pinned.text, width);
         let page = (height as usize).saturating_sub(self.composer_height);
         self.history_view.refresh(&[], &self.scrollback.presentation(), width, page);
+        self.history_view.set_messages(self.scrollback.message_count());
         if state.activity.starts_with("Running Bash") {
             self.history_view.append(&format!("\n{}", state.activity), width);
         }
@@ -2104,7 +2105,8 @@ impl Frame {
     /// transcript and the input box stays on its rows, so the prompt that
     /// follows takes over without the box moving or blinking.
     fn hand_off(&mut self) -> io::Result<()> {
-        self.history_view.close()?;
+        // A reader scrolled up keeps the place; the next prompt reopens it.
+        self.history_view.park()?;
         let rows = (crate::terminal::size().1 as usize).max(1);
         match self.hand_off_output(rows) {
             Some((out, row)) => {
@@ -3227,7 +3229,8 @@ fn run(
                         )?;
                     }
                     state.agent_detail = None;
-                    screen.history_view.close()?;
+                    // A reader scrolled up keeps the place; the next prompt reopens it.
+                    screen.history_view.park()?;
                     finish_text(state, screen);
                     for notice in std::mem::take(&mut state.notices) {
                         screen.separate_block();

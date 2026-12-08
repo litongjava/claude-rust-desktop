@@ -733,6 +733,69 @@ impl Scrollback {
     pub(crate) fn all(&self) -> Vec<String> {
         self.logged.iter().map(|line| line.text.clone()).collect()
     }
+    /// The rows a replay writes to the terminal: the newest turns that fit in
+    /// `max_rows` screen rows, cut where a prompt starts (or, when the last
+    /// turn alone is taller, at a line), and how many lines were left out.
+    /// Every line stays recorded, so the history view still scrolls to them.
+    pub(crate) fn replay_tail(&self, max_rows: usize) -> (usize, Vec<String>) {
+        let mut rows = 0;
+        let mut line_cut = self.logged.len();
+        let mut turn_cut = None;
+        for index in (0..self.logged.len()).rev() {
+            rows += self.logged[index].rows.max(1);
+            if rows > max_rows {
+                break;
+            }
+            line_cut = index;
+            if self.starts_turn(index) {
+                turn_cut = Some(index);
+            }
+        }
+        if line_cut == 0 {
+            return (0, self.all());
+        }
+        let cut = turn_cut.unwrap_or(line_cut);
+        let rows = self.logged.iter().skip(cut).map(|line| line.text.clone()).collect();
+        (cut, rows)
+    }
+    /// Messages recorded so far, for the history view's "N new messages":
+    /// each prompt or tool block is one, and so is the answer text between two
+    /// blocks, however many paragraphs it has.
+    pub(crate) fn message_count(&self) -> usize {
+        let mut count = 0;
+        let mut previous: Option<Option<usize>> = None;
+        for line in &self.logged {
+            if line.block.is_none() && line.text.trim().is_empty() {
+                continue;
+            }
+            match line.block {
+                Some(id) if previous != Some(Some(id)) => count += 1,
+                None if !matches!(previous, Some(None)) => count += 1,
+                _ => {}
+            }
+            previous = Some(line.block);
+        }
+        count
+    }
+    /// A prompt's first row, or the blank separator just above it.
+    fn starts_turn(&self, index: usize) -> bool {
+        let first_prompt_row = |index: usize| {
+            let Some(line) = self.logged.get(index) else {
+                return false;
+            };
+            line.block
+                .is_some_and(|id| self.blocks[id].prompt.is_some())
+                && (index == 0 || self.logged[index - 1].block != line.block)
+        };
+        let blank = |index: usize| {
+            let line = &self.logged[index];
+            line.block.is_none() && line.text.is_empty()
+        };
+        if blank(index) {
+            return first_prompt_row(index + 1);
+        }
+        first_prompt_row(index) && !(index > 0 && blank(index - 1))
+    }
     pub(crate) fn welcome_lines(&self) -> Vec<String> {
         self.welcome
             .as_deref()

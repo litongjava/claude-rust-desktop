@@ -185,7 +185,15 @@ pub(super) struct HistoryView {
     follow_tail: bool,
     /// The last content page, so appends can re-pin the tail without it.
     page: usize,
+    /// Messages in the rows now, and how many there were when the view
+    /// first left the bottom: the difference is "N new messages".
+    messages: usize,
+    seen: Option<usize>,
 }
+
+/// A scrolled-up position (top row, messages seen) a finished turn leaves
+/// for the prompt after it, so the end of a turn does not jump to the bottom.
+static PARKED: std::sync::Mutex<Option<(usize, Option<usize>)>> = std::sync::Mutex::new(None);
 
 fn enter_pager_screen() -> io::Result<()> {
     if !super::screen_mode::is_fullscreen() {
@@ -261,6 +269,14 @@ impl HistoryView {
         {
             result[index + header] = row.styled.clone();
         }
+        let content = page.saturating_sub(header);
+        if self
+            .top
+            .is_some_and(|top| top < self.all.len().saturating_sub(content))
+            && content >= 2
+        {
+            result[page - 1] = self.bottom_hint(std::env::var_os("NO_COLOR").is_none());
+        }
         for (index, row) in composer.iter().take(height).enumerate() {
             result[page + index] = row.clone();
         }
@@ -323,6 +339,58 @@ impl HistoryView {
     }
     pub(super) fn active(&self) -> bool {
         self.top.is_some()
+    }
+    /// Messages in the rows given to `refresh`; see `Scrollback::message_count`.
+    pub(super) fn set_messages(&mut self, count: usize) {
+        self.messages = count;
+    }
+    fn bottom_top(&self) -> usize {
+        self.all.len().saturating_sub(self.content_page(self.page))
+    }
+    /// Leaves the view at the end of a turn. A position above the bottom is
+    /// kept for the next prompt's view (`open_parked`); a closed view leaves
+    /// an earlier parked place as it is.
+    pub(super) fn park(&mut self) -> io::Result<()> {
+        if !self.active() {
+            return Ok(());
+        }
+        let end = self.bottom_top();
+        let parked = self
+            .top
+            .filter(|&top| top < end && !self.follow_tail)
+            .map(|top| (top, self.seen));
+        *PARKED.lock().unwrap_or_else(|e| e.into_inner()) = parked;
+        self.close()
+    }
+    pub(super) fn take_parked() -> Option<(usize, Option<usize>)> {
+        PARKED.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+    /// Reopens a parked position; `offset` is the rows this view has above
+    /// the turn's (the welcome banner).
+    pub(super) fn open_parked(
+        &mut self,
+        parked: (usize, Option<usize>),
+        offset: usize,
+    ) -> io::Result<()> {
+        self.open_at(parked.0 + offset)?;
+        self.seen = parked.1;
+        Ok(())
+    }
+    /// The gray line at the bottom while the view is above the newest row.
+    fn bottom_hint(&self, color: bool) -> String {
+        let new = self
+            .seen
+            .map_or(0, |seen| self.messages.saturating_sub(seen));
+        let text = match new {
+            0 => "  Jump to bottom (Ctrl+End) ↓".to_owned(),
+            1 => "  1 new message (Ctrl+End) ↓".to_owned(),
+            n => format!("  {n} new messages (Ctrl+End) ↓"),
+        };
+        if color {
+            format!("\x1b[0m\x1b[{}m{text}\x1b[0m", super::style::muted_ansi())
+        } else {
+            text
+        }
     }
 
     pub(super) fn refresh(&mut self, lines: &[Line], logged: &[String], width: usize, page: usize) {
@@ -390,6 +458,7 @@ impl HistoryView {
 
     pub(super) fn close(&mut self) -> io::Result<()> {
         self.follow_tail = false;
+        self.seen = None;
         if self.top.take().is_some() {
             leave_pager_screen()?;
         }
@@ -472,6 +541,14 @@ impl HistoryView {
             .unwrap_or(0)
             .min(self.all.len().saturating_sub(page - header));
         self.top = Some(top);
+        let end = self.all.len().saturating_sub(page - header);
+        let hint_row = if top < end && page.saturating_sub(header) >= 2 {
+            self.seen.get_or_insert(self.messages);
+            Some(page - 1)
+        } else {
+            self.seen = None;
+            None
+        };
         let overlay_bottom = (page + overlay_anchor.saturating_sub(dropped)).min(height);
         let shown = overlay.len().min(overlay_bottom);
         let overlay_top = overlay_bottom.saturating_sub(shown);
@@ -481,6 +558,11 @@ impl HistoryView {
                 out.write_all(overlay[row - overlay_top].as_bytes())?;
             } else if row < header {
                 out.write_all(self.pinned.as_bytes())?;
+            } else if Some(row) == hint_row {
+                out.write_all(
+                    self.bottom_hint(std::env::var_os("NO_COLOR").is_none())
+                        .as_bytes(),
+                )?;
             } else if row < page {
                 if let Some(line) = self.all.get(top + row - header) {
                     out.write_all(line.styled.as_bytes())?;
@@ -865,9 +947,15 @@ mod tests {
         let rows = terminal.screen().rows(0, 40).collect::<Vec<_>>();
         assert_eq!(rows[0], "❯ LATEST QUESTION 中文");
         assert_eq!(rows[1], "row 0");
-        assert_eq!(rows[5], "row 4");
+        assert_eq!(rows[4], "row 3");
+        assert_eq!(rows[5], "  Jump to bottom (Ctrl+End) ↓");
         assert_eq!(rows[7], "draft");
-        assert_eq!(history.screen_rows(10, &composer), rows);
+        let snapshot: Vec<String> = history
+            .screen_rows(10, &composer)
+            .iter()
+            .map(|row| super::super::tool_view::plain_terminal_text(row))
+            .collect();
+        assert_eq!(snapshot, rows);
         assert_eq!(history.row_index(0, 6), None);
         assert_eq!(history.row_index(1, 6), Some(0));
         assert_eq!(history.row_index(5, 6), Some(4));
@@ -893,6 +981,87 @@ mod tests {
         view.top = Some(1);
         view.wheel(true, 20).unwrap();
         assert_eq!(view.top, Some(0));
+    }
+
+    fn numbered(count: usize) -> Vec<String> {
+        (0..count).map(|index| format!("row {index}")).collect()
+    }
+
+    fn hint_frame(view: &mut HistoryView) -> String {
+        let mut out = Vec::new();
+        view.draw_to(&mut out, &["> ".into()], 0, 2, (80, 11))
+            .unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    #[test]
+    fn scrolled_up_view_shows_jump_to_bottom_then_counts_new_messages() {
+        let mut view = HistoryView::default();
+        view.refresh(&[], &numbered(50), 80, 10);
+        view.set_messages(5);
+        view.open_at(10).unwrap();
+        let first = hint_frame(&mut view);
+        assert!(first.contains("Jump to bottom (Ctrl+End) ↓"));
+        // The hint takes the page's last row; the rows above are unchanged.
+        assert!(first.contains("row 18") && !first.contains("row 19"));
+        view.set_messages(6);
+        assert!(hint_frame(&mut view).contains("1 new message (Ctrl+End) ↓"));
+        view.refresh(&[], &numbered(60), 80, 10);
+        view.set_messages(8);
+        let later = hint_frame(&mut view);
+        assert!(later.contains("3 new messages (Ctrl+End) ↓"));
+        assert!(
+            later.contains("row 10"),
+            "new rows must not move a scrolled-up view"
+        );
+    }
+
+    #[test]
+    fn view_at_the_bottom_shows_no_hint_and_forgets_the_count() {
+        let mut view = HistoryView::default();
+        view.refresh(&[], &numbered(50), 80, 10);
+        view.set_messages(5);
+        view.open_at(10).unwrap();
+        hint_frame(&mut view);
+        view.open_at(40).unwrap();
+        let bottom = hint_frame(&mut view);
+        assert!(!bottom.contains("Ctrl+End") && bottom.contains("row 49"));
+        view.set_messages(9);
+        view.open_at(10).unwrap();
+        assert!(hint_frame(&mut view).contains("Jump to bottom"));
+    }
+
+    #[test]
+    fn a_finished_turn_parks_only_a_scrolled_up_place() {
+        let mut view = HistoryView::default();
+        view.refresh(&[], &numbered(50), 80, 10);
+        view.set_messages(5);
+        view.open_at(12).unwrap();
+        hint_frame(&mut view);
+        view.park().unwrap();
+        assert!(!view.active());
+        let parked = HistoryView::take_parked().unwrap();
+        assert_eq!(parked, (12, Some(5)));
+        assert_eq!(HistoryView::take_parked(), None);
+
+        let mut next = HistoryView::default();
+        next.refresh(&[], &numbered(53), 80, 10);
+        next.set_messages(7);
+        next.open_parked(parked, 3).unwrap();
+        let reopened = hint_frame(&mut next);
+        assert!(reopened.contains("row 15") && reopened.contains("2 new messages"));
+
+        next.open_at(43).unwrap();
+        next.park().unwrap();
+        assert_eq!(HistoryView::take_parked(), None);
+
+        // The turn's end parks first; the hand-off that follows finds the view
+        // closed and must keep that place.
+        next.open_at(20).unwrap();
+        hint_frame(&mut next);
+        next.park().unwrap();
+        next.park().unwrap();
+        assert_eq!(HistoryView::take_parked(), Some((20, Some(7))));
     }
 
     #[test]
@@ -1056,8 +1225,9 @@ mod tests {
         history.draw_to(&mut output, &composer, 1, 5, (40, 10)).unwrap();
         let output = String::from_utf8(output).unwrap();
         assert!(output.contains("line 0"));
-        assert!(output.contains("line 5"));
-        assert!(!output.contains("line 6"));
+        assert!(output.contains("line 4"));
+        assert!(output.contains("Jump to bottom (Ctrl+End) ↓"));
+        assert!(!output.contains("line 5"));
         assert!(output.contains("\x1b[8;1Hprompt draft"));
         assert!(output.ends_with("\x1b[8;6H"));
         assert!(!output.contains('\n'));
