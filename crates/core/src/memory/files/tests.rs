@@ -245,6 +245,35 @@ fn corrupt_git_boundary_is_not_reclassified_as_non_git() {
     let root = tempfile::tempdir().unwrap();
     fs::write(root.path().join(".git"), "gitdir: does-not-exist\n").unwrap();
     assert!(MemoryScope::project(&[root.path().to_owned()], true).is_err());
+
+    let broken_dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(broken_dir.path().join(".git")).unwrap();
+    fs::write(
+        broken_dir.path().join(".git/HEAD"),
+        b"ref: refs/heads/main\n",
+    )
+    .unwrap();
+    assert!(MemoryScope::project(&[broken_dir.path().to_owned()], true).is_err());
+}
+
+#[test]
+fn non_git_dot_git_entries_do_not_create_a_git_boundary() {
+    let parent = tempfile::tempdir().unwrap();
+    fs::create_dir_all(parent.path().join(".git")).unwrap();
+    let child = parent.path().join("project");
+    fs::create_dir_all(&child).unwrap();
+    let scope = MemoryScope::project(&[child.clone()], true).unwrap();
+    assert_eq!(scope, MemoryScope::project(&[child], true).unwrap());
+
+    let file_parent = tempfile::tempdir().unwrap();
+    fs::write(file_parent.path().join(".git"), "not a gitdir pointer\n").unwrap();
+    let file_child = file_parent.path().join("project");
+    fs::create_dir_all(&file_child).unwrap();
+    let file_scope = MemoryScope::project(&[file_child.clone()], true).unwrap();
+    assert_eq!(
+        file_scope,
+        MemoryScope::project(&[file_child], true).unwrap()
+    );
 }
 
 #[cfg(unix)]

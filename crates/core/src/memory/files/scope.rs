@@ -103,9 +103,7 @@ fn root_identity(root: &Path) -> Result<Vec<u8>> {
     reject_network(&root)?;
     // An explicit .git boundary is also evidence that a failed Git query must
     // not silently turn a repository/worktree into an unrelated directory key.
-    let boundary = root
-        .ancestors()
-        .any(|p| p.join(".git").symlink_metadata().is_ok())
+    let boundary = root.ancestors().any(|p| is_git_boundary(&p.join(".git")))
         || (root.join("HEAD").is_file() && root.join("objects").is_dir());
     let path = if boundary {
         let mut command = Command::new("git");
@@ -159,6 +157,23 @@ fn root_identity(root: &Path) -> Result<Vec<u8>> {
     };
     append(&mut identity, &native_path(&path));
     Ok(identity)
+}
+
+fn is_git_boundary(path: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return false;
+    };
+    if meta.is_dir() {
+        return path.join("HEAD").is_file();
+    }
+    if meta.is_file() {
+        let Ok(mut file) = std::fs::File::open(path) else {
+            return false;
+        };
+        let mut header = [0u8; 7];
+        return std::io::Read::read_exact(&mut file, &mut header).is_ok() && &header == b"gitdir:";
+    }
+    false
 }
 
 pub(super) fn reject_network(path: &Path) -> Result<()> {
