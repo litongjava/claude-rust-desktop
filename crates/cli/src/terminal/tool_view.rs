@@ -401,6 +401,16 @@ pub fn named_result_text(name: &str, output: &str) -> String {
             }
         }
     }
+    if name == "OcrImage" {
+        let json = output.strip_prefix("Error: ").unwrap_or(output);
+        if let Ok(value) = serde_json::from_str::<Value>(json) {
+            if let Some(formatted) =
+                deepseek_code_core::tools::ocr::format_ocr_result_text(&value)
+            {
+                return plain_terminal_text(&formatted);
+            }
+        }
+    }
     if name == "git_add" {
         if let Ok(value) = serde_json::from_str::<Value>(output.strip_prefix("Error: ").unwrap_or(output)) {
             if value["success"] == true && value["is_error"] != true && value["error"].is_null() && !output.starts_with("Error: ") {
@@ -2175,5 +2185,27 @@ mod result_regressions {
             named_result_text("CronList", r#"{"count":0,"jobs":[]}"#),
             "No scheduled cron jobs"
         );
+    }
+
+    #[test]
+    fn ocr_image_renders_plain_text_in_terminal_ui() {
+        let output = serde_json::json!({
+            "success": true,
+            "source": "/tmp/receipt.png",
+            "text": "Total: $42.00",
+            "lines": [{"text": "Total: $42.00"}],
+            "pipeline_stages": ["det", "rec"],
+            "tables": [{"html": "<table><tr><td>Total</td><td>$42.00</td></tr></table>", "score": 0.95}],
+            "formulas": [{"kind": "inline", "latex": "a+b=c"}],
+            "note": "Verify numbers."
+        })
+        .to_string();
+        let text = named_result_text("OcrImage", &output);
+        assert!(text.contains("Source: /tmp/receipt.png"), "{text}");
+        assert!(text.contains("Total: $42.00"), "{text}");
+        assert!(text.contains("Tables (1):\n[Table #1]"), "{text}");
+        assert!(text.contains("Formulas (1):\n- [inline] a+b=c"), "{text}");
+        assert!(!text.contains("\"pipeline_stages\""), "{text}");
+        assert!(!text.contains("\"lines\""), "{text}");
     }
 }

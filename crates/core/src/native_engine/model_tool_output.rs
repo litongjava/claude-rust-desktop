@@ -958,49 +958,19 @@ fn web_fetch_model_content(output: &str) -> Option<String> {
     Some(finish_model_text(prefix, body, suffix))
 }
 
-/// `OcrImage` model-visible plain text: emit source, note, and recognized text
-/// without duplicating `lines` or verbose pipeline metadata.
+/// `OcrImage` model-visible plain text: emit source, note, recognized text, and
+/// optional layout/seal/table/formula sections without duplicating `lines` or
+/// verbose pipeline metadata.
 fn ocr_image_model_content(output: &str) -> Option<String> {
-    let (prefix, fields, suffix) = split_json_object_output(output)?;
-    let text = fields.get("text")?.as_str()?;
-    let mut headers = Vec::new();
-    if let Some(source) = fields
-        .get("source")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        headers.push(format!("Source: {source}"));
-    }
-    if let Some(rotation) = fields
-        .get("applied_rotation")
-        .and_then(Value::as_i64)
-        .filter(|deg| *deg != 0)
-    {
-        headers.push(format!("Applied rotation: {rotation}°"));
-    }
-    if fields.get("truncated") == Some(&Value::Bool(true)) {
-        headers.push("Truncated: true".to_owned());
-    }
-    if let Some(note) = fields
-        .get("note")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        headers.push(format!("Note: {note}"));
-    }
-    let body = if text.is_empty() {
-        if headers.is_empty() {
-            "(no text detected)".to_owned()
-        } else {
-            headers.join("\n")
-        }
-    } else if headers.is_empty() {
-        text.to_owned()
-    } else {
-        format!("{}\n\n{text}", headers.join("\n"))
+    let (prefix, json) = output
+        .strip_prefix("Error: ")
+        .map_or(("", output), |rest| ("Error: ", rest));
+    let mut stream = serde_json::Deserializer::from_str(json).into_iter::<Value>();
+    let Some(Ok(value)) = stream.next() else {
+        return None;
     };
+    let suffix = &json[stream.byte_offset()..];
+    let body = crate::tools::ocr::format_ocr_result_text(&value)?;
     Some(finish_model_text(prefix, body, suffix))
 }
 
@@ -3033,6 +3003,22 @@ mod tests {
             "Source: /tmp/screen.png\nNote: Verify exact paths.\n\nLine 1\nLine 2"
         );
         assert!(!rendered.contains("pipeline_stages"));
+
+        let structured = serde_json::json!({
+            "success": true,
+            "source": "/tmp/doc.png",
+            "text": "Invoice",
+            "layout_regions": [{"order": 1, "label": "title", "score": 0.98}],
+            "seal_lines": [{"text": "APPROVED", "confidence": 0.95}],
+            "tables": [{"html": "<table><tr><td>A</td></tr></table>", "score": 0.91}],
+            "formulas": [{"kind": "display", "latex": "E=mc^2"}]
+        })
+        .to_string();
+        let rendered_structured = render("OcrImage", &structured, None);
+        assert!(rendered_structured.contains("Layout regions (1):\n- #1 title (0.98)"), "{rendered_structured}");
+        assert!(rendered_structured.contains("Seal text (1):\n- APPROVED"), "{rendered_structured}");
+        assert!(rendered_structured.contains("Tables (1):\n[Table #1]\n<table><tr><td>A</td></tr></table>"), "{rendered_structured}");
+        assert!(rendered_structured.contains("Formulas (1):\n- [display] E=mc^2"), "{rendered_structured}");
     }
 
     #[test]

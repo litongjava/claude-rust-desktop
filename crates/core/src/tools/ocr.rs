@@ -262,6 +262,145 @@ detection input within its pixel budget."
     Ok(payload)
 }
 
+/// Formats an `OcrImage` JSON payload as concise plain text for both the model
+/// and terminal UI, omitting duplicate `lines` arrays and verbose pipeline
+/// metadata while preserving optional layout, seal, table, and formula outputs.
+pub fn format_ocr_result_text(value: &Value) -> Option<String> {
+    let fields = value.as_object()?;
+    let text = fields.get("text")?.as_str()?;
+    let mut headers = Vec::new();
+    if let Some(source) = fields
+        .get("source")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        headers.push(format!("Source: {source}"));
+    }
+    if let Some(rotation) = fields
+        .get("applied_rotation")
+        .and_then(Value::as_i64)
+        .filter(|deg| *deg != 0)
+    {
+        headers.push(format!("Applied rotation: {rotation}°"));
+    }
+    if fields.get("truncated") == Some(&Value::Bool(true)) {
+        headers.push("Truncated: true".to_owned());
+    }
+    if let Some(note) = fields
+        .get("note")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        headers.push(format!("Note: {note}"));
+    }
+
+    let mut sections = Vec::new();
+    if !headers.is_empty() {
+        sections.push(headers.join("\n"));
+    }
+    if !text.is_empty() {
+        sections.push(text.to_owned());
+    }
+    if let Some(regions) = fields
+        .get("layout_regions")
+        .and_then(Value::as_array)
+        .filter(|arr| !arr.is_empty())
+    {
+        let mut lines = vec![format!("Layout regions ({}):", regions.len())];
+        for region in regions {
+            let order = region.get("order").and_then(Value::as_u64).unwrap_or(0);
+            let label = region
+                .get("label")
+                .and_then(Value::as_str)
+                .unwrap_or("region");
+            let score = region.get("score").and_then(Value::as_f64);
+            match score {
+                Some(s) => lines.push(format!("- #{order} {label} ({s:.2})")),
+                None => lines.push(format!("- #{order} {label}")),
+            }
+        }
+        sections.push(lines.join("\n"));
+    }
+    if let Some(seals) = fields
+        .get("seal_lines")
+        .and_then(Value::as_array)
+        .filter(|arr| !arr.is_empty())
+    {
+        let mut lines = vec![format!("Seal text ({}):", seals.len())];
+        for seal in seals {
+            let seal_text = seal
+                .get("text")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if !seal_text.is_empty() {
+                lines.push(format!("- {seal_text}"));
+            }
+        }
+        if lines.len() > 1 {
+            sections.push(lines.join("\n"));
+        }
+    }
+    if let Some(tables) = fields
+        .get("tables")
+        .and_then(Value::as_array)
+        .filter(|arr| !arr.is_empty())
+    {
+        let mut lines = vec![format!("Tables ({}):", tables.len())];
+        for (idx, table) in tables.iter().enumerate() {
+            let html = table
+                .get("html")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if !html.is_empty() {
+                lines.push(format!("[Table #{}]\n{html}", idx + 1));
+            }
+        }
+        if lines.len() > 1 {
+            sections.push(lines.join("\n"));
+        }
+    }
+    if let Some(formulas) = fields
+        .get("formulas")
+        .and_then(Value::as_array)
+        .filter(|arr| !arr.is_empty())
+    {
+        let mut lines = vec![format!("Formulas ({}):", formulas.len())];
+        for formula in formulas {
+            let latex = formula
+                .get("latex")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if latex.is_empty() {
+                continue;
+            }
+            let kind = formula
+                .get("kind")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if kind.is_empty() {
+                lines.push(format!("- {latex}"));
+            } else {
+                lines.push(format!("- [{kind}] {latex}"));
+            }
+        }
+        if lines.len() > 1 {
+            sections.push(lines.join("\n"));
+        }
+    }
+
+    if sections.is_empty() {
+        Some("(no text detected)".to_owned())
+    } else {
+        Some(sections.join("\n\n"))
+    }
+}
+
 /// Builds an OS-aware `<system-reminder>` describing the local `dc-ocr-worker`
 /// binary, installed ONNX models, and the `paddle-ocr-docs` skill.
 /// Injected as a `user`-role message after the model loads `OcrImage`.
