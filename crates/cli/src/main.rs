@@ -2293,7 +2293,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
                     }
                     // Nothing else is waiting: compact in the background while
                     // the prompt stays responsive, before the prompt cache expires.
-                    if last_occupancy_error.is_empty() && !observing && !session.waiting_for_continue() && !composer.is_pending() {
+                    if automatic_work && last_occupancy_error.is_empty() && !observing && !session.waiting_for_continue() && !composer.is_pending() {
                         match idle_compaction.due(&session).await {
                             Ok(Some(request)) => {
                                 match idle_compaction.start(request, &session) {

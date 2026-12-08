@@ -1,6 +1,7 @@
 //! A waiting prompt compacts its conversation before the prompt cache expires.
 use super::*;
 use deepseek_code_core::db::session_store::Stores;
+use std::sync::atomic::AtomicBool;
 
 #[path = "../../../../core/tests/support/session_sql.rs"]
 mod fixture_sql;
@@ -10,6 +11,8 @@ use fixture_sql::FixtureSql;
 struct Model {
     summaries: Arc<AtomicUsize>,
     release: Arc<Notify>,
+    hold_first_turn: Arc<AtomicBool>,
+    first_turn_started: Arc<Notify>,
 }
 
 async fn reply(State(model): State<Model>, Json(body): Json<Value>) -> axum::response::Response {
@@ -17,6 +20,10 @@ async fn reply(State(model): State<Model>, Json(body): Json<Value>) -> axum::res
         .as_array()
         .and_then(|rows| rows.last())
         .is_some_and(|row| row["content"].to_string().contains("Summarize"));
+    if !summary && model.hold_first_turn.swap(false, Ordering::SeqCst) {
+        model.first_turn_started.notify_one();
+        std::future::pending::<()>().await;
+    }
     let text = if summary {
         model.summaries.fetch_add(1, Ordering::SeqCst);
         model.release.notified().await;
@@ -154,6 +161,147 @@ async fn a_waiting_prompt_compacts_once_and_keeps_text_typed_meanwhile() {
     )
     .await;
     pump_for(&mut pty, Duration::from_secs(7)).await;
+    assert_eq!(model.summaries.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn idle_compaction_succeeds_after_ctrl_c_advances_foreground_scope() {
+    let model = Model {
+        hold_first_turn: Arc::new(AtomicBool::new(true)),
+        ..Model::default()
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let app = Router::new()
+        .route("/v1/chat/completions", post(reply))
+        .with_state(model.clone());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let root = tempfile::tempdir().unwrap();
+    let (workspace, data) = (root.path().join("workspace"), root.path().join("data"));
+    std::fs::create_dir_all(&workspace).unwrap();
+    write_fixture_config(&data, &workspace, &endpoint);
+    deepseek_code_core::data_layout::write_config_file(
+        deepseek_code_core::data_layout::DataLayout::from_root(&data).config_file("settings.json"),
+        json!({"promptSuggestionEnabled": false, "idleCompaction": true}).to_string(),
+    )
+    .unwrap();
+    let mut pty = PtySession::spawn(
+        &workspace,
+        &data,
+        &[("DEEPSEEK_CODE_IDLE_COMPACT_MIN_TOKENS", "1")],
+    );
+    let prompt_row = |rows: &[String]| {
+        rows.iter()
+            .rposition(|row| row.contains('❯'))
+            .filter(|&idx| idx > 0 && is_horizontal_rule(&rows[idx - 1]))
+    };
+    let idle = |rows: &[String]| prompt_row(rows).is_some();
+    pty.wait_for(Duration::from_secs(20), "idle prompt", idle, |_| {})
+        .await;
+
+    // Start a turn and interrupt it with Ctrl+C so the next explicit turn
+    // advances the foreground admission scope above 0.
+    pty.send(b"interrupt me");
+    pty.wait_for(
+        Duration::from_secs(5),
+        "interrupt draft",
+        |rows| prompt_row(rows).is_some_and(|idx| rows[idx].contains("interrupt me")),
+        |_| {},
+    )
+    .await;
+    pty.send(b"\r");
+    tokio::time::timeout(Duration::from_secs(15), model.first_turn_started.notified())
+        .await
+        .expect("first turn never reached mock provider");
+    pty.send(b"\x03");
+    pty.wait_for(
+        Duration::from_secs(20),
+        "idle prompt after Ctrl+C",
+        |rows| idle(rows) && !rows.iter().any(|row| row.contains("… (")),
+        |_| {},
+    )
+    .await;
+
+    // Submit a new explicit turn under the incremented foreground scope.
+    pty.send(b"hello");
+    pty.wait_for(
+        Duration::from_secs(5),
+        "second draft",
+        |rows| prompt_row(rows).is_some_and(|idx| rows[idx].contains("hello")),
+        |_| {},
+    )
+    .await;
+    pty.send(b"\r");
+    pty.wait_for(
+        Duration::from_secs(30),
+        "finished second turn",
+        |rows| {
+            idle(rows)
+                && rows.iter().any(|row| row.contains("FIRST_REPLY_OK"))
+                && !rows.iter().any(|row| row.contains("… ("))
+        },
+        |_| {},
+    )
+    .await;
+
+    let stores = Stores::open(&data).unwrap();
+    let id = deepseek_code_core::runtime::RuntimePaths::new(data.clone())
+        .unwrap()
+        .list_published_sessions()
+        .unwrap()[0]
+        .id
+        .clone();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while stores
+        .shard_sql(&id, |db| {
+            db.execute(
+                "UPDATE deepseek_code_model_requests SET started_at_ms=started_at_ms-?1
+                 WHERE status='completed' AND cache_read_tokens=900",
+                [Duration::from_secs(240).as_millis() as i64],
+            )
+        })
+        .unwrap()
+        .unwrap()
+        == 0
+    {
+        assert!(Instant::now() < deadline, "no completed request was stored");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(25);
+    while model.summaries.load(Ordering::SeqCst) == 0 {
+        let screen = format_screen(&pty.screen_rows());
+        assert!(
+            !screen.contains("Foreground admission is closed"),
+            "idle compaction hit closed foreground admission:\n{screen}"
+        );
+        assert!(
+            Instant::now() < deadline,
+            "no idle compaction after scope advance:\n{screen}"
+        );
+        pump_for(&mut pty, Duration::from_millis(50)).await;
+    }
+    model.release.notify_one();
+    pty.wait_for(
+        Duration::from_secs(20),
+        "idle compaction completed after Ctrl+C",
+        |rows| {
+            let screen = rows
+                .iter()
+                .map(|row| row.trim())
+                .collect::<Vec<_>>()
+                .join(" ");
+            screen.contains("Idle conversation compacted")
+                && rows.iter().any(|row| row.contains("IDLE_SUMMARY"))
+        },
+        |_| {},
+    )
+    .await;
+    let screen = format_screen(&pty.screen_rows());
+    assert!(
+        !screen.contains("Foreground admission is closed"),
+        "unexpected foreground admission error:\n{screen}"
+    );
     assert_eq!(model.summaries.load(Ordering::SeqCst), 1);
 }
 

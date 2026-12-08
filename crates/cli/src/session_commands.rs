@@ -1235,7 +1235,7 @@ async fn compact_automatic(
     };
     let (report, cancelled) = match result {
         Some(Err(error)) => {
-            if error.is::<GenerationFailure>() { gate.record_failure(error.to_string()); }
+            if error.is::<GenerationFailure>() { gate.record_failure(format!("{error:#}")); }
             return Err(error);
         }
         Some(Ok(report)) => (report, false),

@@ -19,7 +19,7 @@ pub(crate) mod window_summary;
 /// Generation stopped before the boundary transaction. Hosts may continue
 /// an automatic turn if the existing request still fits.
 #[derive(Debug, thiserror::Error)]
-#[error("Compaction failed: {0:#}")]
+#[error("Compaction failed")]
 pub struct GenerationFailure(#[source] anyhow::Error);
 
 /// Per-turn failure cooldown shared by CLI admission and both provider loops.
@@ -169,6 +169,18 @@ fn provider_overflow_remembers_the_exhausted_budget_after_cooldown() {
     gate.defer_threshold();
     assert!(!gate.may_start());
     assert!(gate.blocking_failure().is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn generation_failure_formats_cause_once_and_preserves_source_chain() {
+    let root = anyhow::anyhow!("gateway unavailable").context("Native compaction gateway request failed");
+    let wrapped = anyhow::Error::new(GenerationFailure(root));
+    assert!(wrapped.is::<GenerationFailure>());
+    assert_eq!(
+        format!("{wrapped:#}"),
+        "Compaction failed: Native compaction gateway request failed: gateway unavailable"
+    );
 }
 
 #[cfg(test)]

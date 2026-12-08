@@ -97,6 +97,9 @@ impl IdleCompaction {
             return Ok(None);
         }
         self.checked = Some(Instant::now());
+        if deepseek_code_core::foreground::check().is_err() {
+            return Ok(None);
+        }
         if !enabled(&session.paths) || crate::session_commands::autocompact_label(session)? == "off"
         {
             return Ok(None);
@@ -147,7 +150,7 @@ impl IdleCompaction {
         let (cancel_tx, mut cancel_rx) = tokio::sync::watch::channel(false);
         let (res_tx, res_rx) = tokio::sync::oneshot::channel();
         let task_session_id = session_id.clone();
-        let handle = tokio::spawn(async move {
+        let handle = tokio::spawn(deepseek_code_core::foreground::inherit(async move {
             let tracker = CompactionTracker::default();
             let future = deepseek_code_core::services::compaction::compact_with_hooks_tracked(
                 &engine,
@@ -176,7 +179,7 @@ impl IdleCompaction {
                     let _ = res_tx.send(outcome);
                 }
             }
-        });
+        }));
 
         self.in_flight = Some(InFlight {
             session_id,
@@ -276,6 +279,9 @@ impl IdleCompaction {
                 }
             }
             Err(error) => {
+                if deepseek_code_core::foreground::refused(&error) {
+                    return;
+                }
                 let text = format!("{error:#}");
                 // Concurrent user activity already superseded this idle pass.
                 if text.contains("Session changed during compaction") {
