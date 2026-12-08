@@ -670,6 +670,11 @@ pub(crate) fn tool_preview_in_workspace(name: &str, input: &Value, workspace: Op
         input["query"].as_str().map(|query| format!("\"{}\"", single_line(query)))
     } else if name == "Python" {
         python_preview(input)
+    } else if name == "CompactContext" {
+        input["keep"]
+            .as_str()
+            .map(single_line)
+            .filter(|keep| !keep.is_empty())
     } else if name == "cua_js" {
         input["code"]
             .as_str()
@@ -1120,6 +1125,21 @@ mod tests {
                 &serde_json::json!({"prompt": "private task", "agent_type": "general"})
             ),
             "Agent: general"
+        );
+        assert_eq!(
+            tool_preview(
+                "CompactContext",
+                &serde_json::json!({"keep": "Keep pending migration\nand tests"})
+            ),
+            "CompactContext: Keep pending migration and tests"
+        );
+        assert_eq!(
+            super::super::tool_view::label(
+                "CompactContext",
+                &serde_json::json!({"keep": "Keep pending migration\nand tests"}),
+                None,
+            ),
+            "CompactContext(Keep pending migration and tests)"
         );
         assert_eq!(
             tool_preview(

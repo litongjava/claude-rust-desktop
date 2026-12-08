@@ -472,6 +472,9 @@ impl ToolLoopExecutor {
                 )
             })();
             let failed = result.is_err();
+            if !failed {
+                self.compaction_queued = true;
+            }
             return CallStep::Finished((
                 tool_input.clone(),
                 result.unwrap_or_else(|error| format!("{error:#}")),

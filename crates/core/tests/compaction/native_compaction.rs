@@ -787,6 +787,19 @@ async fn running_responses_turn_uses_native_compaction_before_local_truncation()
         committed.context_tokens_after,
         rest.estimated_input_tokens.map(|n| n + 77)
     );
+    let main_overhead = rest
+        .instructions
+        .estimated_tokens
+        .saturating_add(rest.tools.estimated_tokens)
+        .saturating_add(rest.output_schema.estimated_tokens);
+    assert!(
+        main_overhead > 0
+            && committed
+                .context_tokens_before
+                .is_some_and(|before| before >= main_overhead),
+        "native compaction before ({:?}) should include main-turn overhead ({main_overhead})",
+        committed.context_tokens_before
+    );
     assert_eq!(
         notices
             .iter()

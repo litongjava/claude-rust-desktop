@@ -14,8 +14,6 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("/cd", "Change this session's working directory: PATH"),
     ("/effort", "Set thinking effort for this and new sessions: default|off|low|medium|high|xhigh|max"),
     ("/role", "Show or set this session's Super Agent role: agent|router"),
-    ("/autocompact", "Set automatic context compaction: default|off|10..95%"),
-    ("/compact-reminder", "Set the CompactContext reminder: default|30..95%"),
     ("/recap", "Generate a one-sentence summary of this session"),
     ("/goal", "Set, inspect, or clear a goal checked after each turn"),
     ("/fork", "Copy to a background session; optionally run a prompt"),

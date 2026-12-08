@@ -222,7 +222,11 @@ impl SessionWrite<'_> {
     }
 
     pub fn request_compaction(&self, keep: &str, used_tokens: u64, window: u64) -> Result<()> {
-        compaction_requests::validate(self.0, self.1, keep, used_tokens, window)?;
+        let min_percent = settings::PREFERENCES
+            .read(self.0)?
+            .unwrap_or_default()
+            .compact_min_percent();
+        compaction_requests::validate(keep, used_tokens, window, min_percent)?;
         self.0.execute(
             "INSERT INTO deepseek_code_compaction_request(singleton,id,keep,target_message) VALUES(1,?1,?2,(SELECT id FROM deepseek_code_messages ORDER BY sort_order DESC,rowid DESC LIMIT 1))
             ON CONFLICT(singleton) DO UPDATE SET id=excluded.id,keep=excluded.keep,target_message=excluded.target_message",
@@ -631,10 +635,16 @@ impl SessionRepository<'_> {
             owned::Backend::Admitted(s) => s.write_named("queue compaction", |w| {
                 w.request_compaction(keep, used, window)
             }),
-            owned::Backend::Shared(_, _) => self.write("queue compaction", |c, id| {
-                compaction_requests::validate(c, id, keep, used, window)?;
-                compaction_requests::save(c, id, keep)
-            }),
+            owned::Backend::Shared(_, _) => {
+                let min_percent = self
+                    .preference(settings::PREFERENCES)?
+                    .unwrap_or_default()
+                    .compact_min_percent();
+                self.write("queue compaction", |c, id| {
+                    compaction_requests::validate(keep, used, window, min_percent)?;
+                    compaction_requests::save(c, id, keep)
+                })
+            }
         }
     }
 

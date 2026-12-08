@@ -953,15 +953,52 @@ impl ToolLoopExecutor {
             }
             self.remove_compaction_indexes(&mut rows);
             let wire = self.build_history_wire(&rows, prepared, None)?;
-            let result = native::generate(
+            let compact_instructions = format!("{focus}\n\n{STATE_INSTRUCTIONS}");
+            let mut result = native::generate(
                 &rows,
                 shard.id(),
                 &self.provider,
-                &format!("{focus}\n\n{STATE_INSTRUCTIONS}"),
+                &compact_instructions,
                 Some(selected.data_dir()),
                 options.clone(),
             )
             .await;
+            if has_main_turn {
+                if let Ok(generated) = &mut result {
+                    // `/responses/compact` omits the main turn's system/developer
+                    // prompt, tools schema, and output schema, whereas
+                    // `retained_compaction_tokens` measures the full continuation
+                    // request. Reconcile `before` to the same full-request basis.
+                    let wire_usage =
+                        super::super::request_context::ContextUsage::with_native_window(
+                            &wire.api,
+                            &wire.body,
+                            self.provider.model.context_window,
+                            self.max_tokens,
+                            rows.iter()
+                                .filter_map(|row| row.get("provider_content"))
+                                .find(|native| native["compaction"] == true),
+                        );
+                    let main_overhead = wire_usage
+                        .instructions
+                        .estimated_tokens
+                        .saturating_add(wire_usage.tools.estimated_tokens)
+                        .saturating_add(wire_usage.output_schema.estimated_tokens);
+                    if let Some(measured) = generated.input.measured {
+                        let compact_prompt =
+                            super::super::token_counter::TokenCounter::estimate_text(
+                                &compact_instructions,
+                            );
+                        generated.input.measured = Some(
+                            measured
+                                .saturating_sub(compact_prompt)
+                                .saturating_add(main_overhead),
+                        );
+                    } else if wire_usage.estimated_input_tokens.is_some() {
+                        generated.input.estimated = wire_usage.estimated_input_tokens;
+                    }
+                }
+            }
             (rows, wire, Some(result))
         };
         let summary = async {
@@ -1034,13 +1071,17 @@ impl ToolLoopExecutor {
     }
 
     async fn publish_compaction_completion(
-        &self,
+        &mut self,
         shard: &crate::db::session_store::SessionDb,
         mut report: crate::services::compaction::CompactionResult,
         generated: &crate::services::compaction::GeneratedSummary,
         after: Option<u64>,
         started: std::time::Instant,
     ) {
+        if let (Some(after), Some((_, window))) = (after, self.context_usage) {
+            self.context_usage = Some((after, window));
+        }
+        self.compaction_queued = false;
         report.measure(generated, after);
         report.duration_ms = started.elapsed().as_millis() as u64;
         report.save_notice(&shard.repository());

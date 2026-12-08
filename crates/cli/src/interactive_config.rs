@@ -4746,6 +4746,7 @@ async fn settings_menu(
                 "effort",
                 "autocompact",
                 "compact-reminder",
+                "compact-min",
                 "search",
                 "fetch-proxy",
                 "shell",
@@ -4808,7 +4809,7 @@ async fn settings_menu(
             } else {
                 session.set_permission_mode(&value).await?;
             }
-        } else if matches!(setting, "effort" | "autocompact" | "compact-reminder") {
+        } else if matches!(setting, "effort" | "autocompact" | "compact-reminder" | "compact-min") {
             crate::session_commands::handle(&format!("/{setting}"), &value, paths, session).await?;
         } else {
             crate::display_commands::handle(&format!("/{setting}"), &value, paths, session).await?;

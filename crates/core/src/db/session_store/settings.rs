@@ -111,6 +111,25 @@ impl From<CompactPercent> for u8 {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "u8")]
+pub struct CompactMinPercent(u8);
+impl TryFrom<u8> for CompactMinPercent {
+    type Error = anyhow::Error;
+    fn try_from(percent: u8) -> Result<Self> {
+        ensure!(
+            (1..=95).contains(&percent),
+            "Compact minimum threshold must be between 1 and 95 percent"
+        );
+        Ok(Self(percent))
+    }
+}
+impl From<CompactMinPercent> for u8 {
+    fn from(value: CompactMinPercent) -> Self {
+        value.0
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CliGoal {
     pub text: String,
@@ -132,6 +151,8 @@ pub const LARGE_WINDOW_AUTOCOMPACT_PERCENT: u8 = 45;
 pub const DEFAULT_COMPACT_REMINDER_PERCENT: u8 = 60;
 /// Large windows remind the model at 40%, e.g. 400k of a 1M window.
 pub const LARGE_WINDOW_COMPACT_REMINDER_PERCENT: u8 = 40;
+/// Default minimum context percentage required for model-initiated `CompactContext`.
+pub const DEFAULT_COMPACT_MIN_PERCENT: u8 = 10;
 
 fn is_large_window(window: u64) -> bool {
     window >= LARGE_CONTEXT_WINDOW
@@ -167,6 +188,7 @@ pub struct Preferences {
     pub autocompact_percent: Option<CompactPercent>,
     pub autocompact_off: bool,
     pub compact_reminder_percent: Option<CompactPercent>,
+    pub compact_min_percent: Option<CompactMinPercent>,
     pub goal: Option<CliGoal>,
 }
 
@@ -188,6 +210,13 @@ impl Preferences {
         self.compact_reminder_percent
             .map(u8::from)
             .unwrap_or_else(|| default_compact_reminder_percent(window))
+    }
+
+    /// Minimum context percentage required for model-initiated CompactContext.
+    pub fn compact_min_percent(&self) -> u8 {
+        self.compact_min_percent
+            .map(u8::from)
+            .unwrap_or(DEFAULT_COMPACT_MIN_PERCENT)
     }
 }
 

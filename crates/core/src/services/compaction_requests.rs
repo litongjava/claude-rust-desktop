@@ -41,7 +41,7 @@ pub fn definition() -> ToolDefinition {
     ToolDefinition {
         summary: Some("Ask for the conversation to be compacted before the next user message".into()),
         name: "CompactContext".into(),
-        description: "Ask for the conversation to be compacted before the next user message, when the earlier session memory is no longer needed (for example a finished task before an unrelated one). `keep` says what the summary must preserve: open tasks, decisions, file paths, facts the user may refer to. It does not run now: the current turn continues with the full history. The compaction happens before your next user message and uses `keep` to summarize the earlier history. Refused when the context is still small (under 10% of the window). Do not call it in the middle of a task unless explicitly requested by a context-usage system reminder.".into(),
+        description: "Ask for the conversation to be compacted before the next user message, when the earlier session memory is no longer needed (for example a finished task before an unrelated one). `keep` says what the summary must preserve: open tasks, decisions, file paths, facts the user may refer to. It does not run now: the current turn continues with the full history. The compaction happens before your next user message and uses `keep` to summarize the earlier history. Refused when the context is below the configured minimum threshold (default 10% of the window). Do not call it in the middle of a task unless explicitly requested by a context-usage system reminder.".into(),
         input_schema: json!({"type":"object","properties":{"keep":{"type":"string","minLength":1,"maxLength":2000}},"required":["keep"],"additionalProperties":false}),
     }
 }
@@ -61,11 +61,10 @@ pub fn request(
 }
 
 pub(crate) fn validate(
-    _conn: &Connection,
-    _session: &str,
     keep: &str,
     used_tokens: u64,
     window: u64,
+    min_percent: u8,
 ) -> Result<()> {
     ensure!(
         !keep.trim().is_empty() && keep.chars().count() <= 2000,
@@ -77,8 +76,8 @@ pub(crate) fn validate(
         used_tokens.saturating_mul(100) / window
     };
     ensure!(
-        window > 0 && pct >= 10,
-        "Compaction not needed: the context is {pct}% of the window (at least 10% is required)."
+        window > 0 && pct >= u64::from(min_percent),
+        "Compaction not needed: the context is {pct}% of the window (at least {min_percent}% is required)."
     );
     Ok(())
 }

@@ -30,6 +30,9 @@ impl ToolLoopExecutor {
     /// context reminders open the first user message, and recorded turn
     /// context follows the message it was recorded for.
     fn context_usage_reminder(&self) -> Option<String> {
+        if self.compaction_queued {
+            return None;
+        }
         let (used, window) = self.context_usage?;
         if window == 0 || !self.compaction_requests_available() {
             return None;
@@ -56,26 +59,30 @@ impl ToolLoopExecutor {
 
     pub(super) fn message_additions(&self, messages: &[Value]) -> Vec<MessageAdditions> {
         let usage_reminder = self.context_usage_reminder();
-        let target = (!self.context_reminders.is_empty() || usage_reminder.is_some())
+        let target = (!self.context_reminders.is_empty())
             .then(|| {
                 messages
                     .iter()
                     .position(|msg| msg.get("role").and_then(Value::as_str) == Some("user"))
             })
             .flatten();
+        let usage_target = usage_reminder
+            .is_some()
+            .then(|| {
+                messages
+                    .iter()
+                    .rposition(|msg| msg.get("role").and_then(Value::as_str) == Some("user"))
+            })
+            .flatten();
         let mut additions: Vec<_> =
             crate::services::turn_context::resolve(&self.turn_context, messages)
                 .into_iter()
                 .enumerate()
-                .map(|(index, after)| {
+                .map(|(index, mut after)| {
                     (
                         {
                             let mut before = if Some(index) == target {
-                                let mut before = self.context_reminders.clone();
-                                if let Some(reminder) = &usage_reminder {
-                                    before.push(reminder.clone());
-                                }
-                                before
+                                self.context_reminders.clone()
                             } else {
                                 Vec::new()
                             };
@@ -87,7 +94,14 @@ impl ToolLoopExecutor {
                             }
                             before
                         },
-                        after,
+                        {
+                            if Some(index) == usage_target {
+                                if let Some(reminder) = &usage_reminder {
+                                    after.push(reminder.clone());
+                                }
+                            }
+                            after
+                        },
                     )
                 })
                 .collect();

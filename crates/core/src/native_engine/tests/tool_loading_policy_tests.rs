@@ -1216,14 +1216,21 @@ fn expected_context_usage_reminder(used: u64, threshold: u8) -> String {
 fn context_usage_reminder_starts_at_sixty_percent() {
     let root = tempfile::tempdir().unwrap();
     let mut executor = context_executor(root.path());
-    let messages = [json!({"role":"user","content":"continue"})];
+    let messages = [
+        json!({"role":"user","content":"first"}),
+        json!({"role":"assistant","content":"ok"}),
+        json!({"role":"user","content":"continue"}),
+    ];
     for used in [59, 60, 65] {
         executor.context_usage = Some((used, 100));
-        let before = &executor.message_additions(&messages)[0].0;
+        let additions = executor.message_additions(&messages);
+        // Never mutate the first user message so the historical prompt cache prefix stays intact.
+        assert!(additions[0].0.is_empty() && additions[0].1.is_empty());
+        let after = &additions[2].1;
         if used < 60 {
-            assert!(before.is_empty(), "{used}%: {before:?}");
+            assert!(after.is_empty(), "{used}%: {after:?}");
         } else {
-            assert_eq!(before, &vec![expected_context_usage_reminder(used, 60)]);
+            assert_eq!(after, &vec![expected_context_usage_reminder(used, 60)]);
         }
     }
 }
@@ -1240,13 +1247,13 @@ fn context_usage_reminder_starts_at_forty_percent_for_a_1m_window() {
         (600_000, 999_999, true),
     ] {
         executor.context_usage = Some((used, window));
-        let before = &executor.message_additions(&messages)[0].0;
-        assert_eq!(before.is_empty(), !fires, "{used}/{window}: {before:?}");
+        let after = &executor.message_additions(&messages)[0].1;
+        assert_eq!(after.is_empty(), !fires, "{used}/{window}: {after:?}");
         if fires {
             let threshold = if window >= 1_000_000 { 40 } else { 60 };
             assert!(
-                before[0].contains(&format!("reaching the {threshold}% compaction threshold")),
-                "{before:?}"
+                after[0].contains(&format!("reaching the {threshold}% compaction threshold")),
+                "{after:?}"
             );
         }
     }
@@ -1273,12 +1280,58 @@ fn context_usage_reminder_uses_the_configured_threshold() {
         })
         .unwrap();
     let messages = [json!({"role":"user","content":"continue"})];
-    assert!(executor.message_additions(&messages)[0].0.is_empty());
+    assert!(executor.message_additions(&messages)[0].1.is_empty());
     executor.context_usage = Some((70, 100));
     assert_eq!(
-        executor.message_additions(&messages)[0].0,
+        executor.message_additions(&messages)[0].1,
         vec![expected_context_usage_reminder(70, 70)]
     );
+}
+
+#[tokio::test]
+async fn compact_context_stops_repeating_reminder_and_respects_configured_min_percent() {
+    let root = tempfile::tempdir().unwrap();
+    let mut executor = context_executor(root.path()).with_context_usage(Some((25, 100)));
+    executor
+        .goal_db
+        .as_ref()
+        .unwrap()
+        .open_session("tool-loading-fixture")
+        .unwrap()
+        .write(|write| {
+            write.set_setting(
+                crate::db::session_store::settings::PREFERENCES,
+                &crate::db::session_store::settings::Preferences {
+                    compact_min_percent: Some(30.try_into().unwrap()),
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    let (_, output, failed) = executor
+        .execute_tool_call(
+            "CompactContext",
+            &json!({"keep":"Too early"}),
+            "compact-below-min",
+        )
+        .await;
+    assert!(failed, "{output}");
+    assert!(output.contains("at least 30% is required"), "{output}");
+    assert!(!executor.compaction_queued);
+
+    executor.context_usage = Some((60, 100));
+    let messages = [json!({"role":"user","content":"continue"})];
+    assert!(!executor.message_additions(&messages)[0].1.is_empty());
+    let (_, output, failed) = executor
+        .execute_tool_call(
+            "CompactContext",
+            &json!({"keep":"Preserve open work"}),
+            "compact-ok",
+        )
+        .await;
+    assert!(!failed, "{output}");
+    assert!(executor.compaction_queued);
+    assert!(executor.message_additions(&messages)[0].1.is_empty());
 }
 
 #[test]
@@ -1287,7 +1340,7 @@ fn context_usage_reminder_respects_disabled_tool_settings() {
     write_switches(root.path(), &[("CompactContext", false, false)]);
     let executor = context_executor(root.path()).with_context_usage(Some((60, 100)));
     let messages = [json!({"role":"user","content":"continue"})];
-    assert!(executor.message_additions(&messages)[0].0.is_empty());
+    assert!(executor.message_additions(&messages)[0].1.is_empty());
 }
 
 #[tokio::test]

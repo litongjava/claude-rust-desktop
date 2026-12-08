@@ -39,6 +39,7 @@ impl ToolLoopExecutor {
             toolscript_hosts: Vec::new(),
             local_goal_frontend: false,
             context_usage: None,
+            compaction_queued: false,
             suggestion: None,
             auto_history: messages.clone(),
             projected_results: Default::default(),

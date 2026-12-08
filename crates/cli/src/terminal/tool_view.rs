@@ -176,6 +176,15 @@ pub fn label(name: &str, input: &Value, workspace: Option<&std::path::Path>) -> 
             return format!("{}({})", printable(name), printable(action));
         }
     }
+    if name == "CompactContext" {
+        if let Some(keep) = input["keep"]
+            .as_str()
+            .map(super::progress::single_line)
+            .filter(|s| !s.is_empty())
+        {
+            return format!("CompactContext({})", printable(&keep));
+        }
+    }
     if name == "CronDelete" {
         if let Some(id) = input["id"].as_str().filter(|s| !s.trim().is_empty()) {
             return format!("CronDelete({})", printable(id.trim()));

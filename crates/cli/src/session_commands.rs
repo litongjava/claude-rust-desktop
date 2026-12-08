@@ -20,6 +20,7 @@ struct Settings {
     #[serde(default)]
     autocompact_off: bool,
     compact_reminder_percent: Option<u8>,
+    compact_min_percent: Option<u8>,
     #[serde(default)]
     goal: Option<Goal>,
 }
@@ -43,6 +44,11 @@ impl Settings {
                 settings::default_compact_reminder_percent,
             )
         })
+    }
+
+    fn compact_min_percent(&self) -> u8 {
+        self.compact_min_percent
+            .unwrap_or(settings::DEFAULT_COMPACT_MIN_PERCENT)
     }
 }
 
@@ -411,6 +417,13 @@ pub(crate) fn compact_reminder_label(session: &Session) -> Result<String> {
         .map_or_else(|| "default".into(), |percent| format!("{percent}%")))
 }
 
+/// The Config tab's minimum context threshold for model-requested compaction.
+pub(crate) fn compact_min_label(session: &Session) -> Result<String> {
+    Ok(load(&session.store.db, &session.id)?
+        .compact_min_percent
+        .map_or_else(|| "default".into(), |percent| format!("{percent}%")))
+}
+
 fn parse_effort(argument: &str) -> Result<Option<String>> {
     ensure!(
         EFFORTS.contains(&argument),
@@ -442,6 +455,18 @@ fn parse_compact_reminder_threshold(argument: &str) -> Result<u8> {
     ensure!(
         (30..=95).contains(&percent),
         "Compact reminder threshold must be between 30 and 95 percent"
+    );
+    Ok(percent)
+}
+
+fn parse_compact_min_threshold(argument: &str) -> Result<u8> {
+    let percent = argument
+        .trim_end_matches('%')
+        .parse::<u8>()
+        .context("Usage: /compact-min default|1..95[%]")?;
+    ensure!(
+        (1..=95).contains(&percent),
+        "Compact minimum threshold must be between 1 and 95 percent"
     );
     Ok(percent)
 }
@@ -601,6 +626,25 @@ pub async fn handle(
             };
             command_eprintln!(
                 "Compact reminder: {percent}% of the configured context window{default}"
+            );
+        }
+        "/compact-min" => {
+            let mut settings = load(&session.store.db, &session.id)?;
+            if argument == "default" {
+                settings.compact_min_percent = None;
+                save(&session.store.db, &session.id, &settings)?;
+            } else if !argument.is_empty() {
+                settings.compact_min_percent = Some(parse_compact_min_threshold(argument)?);
+                save(&session.store.db, &session.id, &settings)?;
+            }
+            let percent = settings.compact_min_percent();
+            let default = if settings.compact_min_percent.is_some() {
+                ""
+            } else {
+                " (default)"
+            };
+            command_eprintln!(
+                "Compact minimum: {percent}% of the configured context window{default}"
             );
         }
         "/recap" => {
@@ -1663,6 +1707,7 @@ mod tests {
                     autocompact_percent: Some(80),
                     autocompact_off: false,
                     compact_reminder_percent: Some(70),
+                    compact_min_percent: Some(25),
                     goal: None,
                 },
             )
@@ -1672,6 +1717,10 @@ mod tests {
         assert_eq!(load(&db, "a").unwrap().effort.as_deref(), Some("high"));
         assert_eq!(load(&db, "a").unwrap().autocompact_percent, Some(80));
         assert_eq!(load(&db, "a").unwrap().compact_reminder_percent, Some(70));
+        assert_eq!(load(&db, "a").unwrap().compact_min_percent, Some(25));
+        assert_eq!(parse_compact_min_threshold("25%").unwrap(), 25);
+        assert!(parse_compact_min_threshold("0%").is_err());
+        assert!(parse_compact_min_threshold("96%").is_err());
         assert!(load(&db, "b").unwrap().effort.is_none());
     }
 

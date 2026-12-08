@@ -184,6 +184,7 @@ async fn config(paths: &RuntimePaths, session: &mut Session, input: &mut Termina
     let effort = crate::session_commands::session_effort(session)?.unwrap_or_else(|| "default".into());
     let autocompact = crate::session_commands::autocompact_label(session)?;
     let compact_reminder = crate::session_commands::compact_reminder_label(session)?;
+    let compact_min = crate::session_commands::compact_min_label(session)?;
     let memory = deepseek_code_core::services::memory_files::config(&crate::services::context(paths)?)?;
     let on_off = |on| if on { "on" } else { "off" }.to_owned();
     let team_label = if memory.team_enabled && deepseek_code_core::services::teams::team_for_session(&paths.data_dir, &session.id)?.is_none() {
@@ -221,6 +222,7 @@ async fn config(paths: &RuntimePaths, session: &mut Session, input: &mut Termina
             on_off(crate::idle_compaction::enabled(paths)),
         ),
         ("compact-reminder", "Compact reminder", compact_reminder),
+        ("compact-min", "Compact minimum", compact_min),
         ("memory.global", "Global memory", on_off(memory.global_enabled)),
         ("memory.project", "Project memory", on_off(memory.project_enabled)),
         ("memory.team", team_label, on_off(memory.team_enabled)),
@@ -304,6 +306,7 @@ async fn config(paths: &RuntimePaths, session: &mut Session, input: &mut Termina
         "effort" => &crate::session_commands::EFFORTS,
         "autocompact" => &["default", "off", "70%", "80%", "90%"],
         "compact-reminder" => &["default", "30%", "40%", "50%", "60%", "70%", "80%", "90%"],
+        "compact-min" => &["default", "5%", "10%", "20%", "30%", "40%", "50%"],
         key if key.starts_with("memory.") => &["on", "off"],
         "experience" | "idle-compaction" => &["on", "off"],
         "theme" => &["dark", "light", "dark-daltonized", "light-daltonized", "dark-ansi", "light-ansi"],
@@ -380,7 +383,7 @@ async fn config(paths: &RuntimePaths, session: &mut Session, input: &mut Termina
                     &crate::services::context(paths)?,
                     choices[choice] == "on",
                 ),
-                "effort" | "autocompact" | "compact-reminder" => crate::session_commands::handle(&format!("/{key}"), choices[choice], paths, session).await.map(|_| ()),
+                "effort" | "autocompact" | "compact-reminder" | "compact-min" => crate::session_commands::handle(&format!("/{key}"), choices[choice], paths, session).await.map(|_| ()),
                 _ => crate::display_commands::handle(&format!("/{key}"), choices[choice], paths, session).await.map(|_| ()),
             },
             _ => Ok(()),
