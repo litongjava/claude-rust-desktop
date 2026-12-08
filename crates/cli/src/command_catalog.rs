@@ -71,6 +71,11 @@ fn native_dispatcher_words_are_reserved_for_project_aliases() {
         for line in source.lines().take_while(|line| {
             !line.starts_with("mod tests {") && !line.starts_with("mod exit_tests {")
         }) {
+            // Arguments for a child process (`tasklist /FI`, `taskkill /PID`)
+            // are Windows switches, not dcl command names.
+            if line.contains(".arg(") || line.contains(".args(") {
+                continue;
+            }
             for literal in line.split('"').skip(1).step_by(2) {
                 let Some(name) = literal
                     .split_whitespace()

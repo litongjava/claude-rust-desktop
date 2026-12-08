@@ -338,7 +338,7 @@ async fn install_macos_helper() -> Result<()> {
     let log_dir = socket_path
         .parent()
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/tmp"));
+        .unwrap_or_else(std::env::temp_dir);
     std::fs::create_dir_all(&log_dir)?;
     let log_file = log_dir.join("cua-helper.log");
 
