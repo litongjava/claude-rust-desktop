@@ -663,13 +663,11 @@ impl AgentPort for NativeAgentPort {
     }
 
     async fn compact(&self, session_id: &str) -> ImResult<String> {
-        let engine = {
-            let guard = self.engine.lock().await;
-            guard
-                .as_ref()
-                .cloned()
-                .ok_or_else(|| ImError::Protocol("NativeEngine 尚未初始化，请先在设置中配置模型".into()))?
-        };
+        // The engine is not Clone; hold the guard like send_message does.
+        let guard = self.engine.lock().await;
+        let engine = guard.as_ref().ok_or_else(|| {
+            ImError::Protocol("NativeEngine 尚未初始化，请先在设置中配置模型".into())
+        })?;
         let selection = self.resolve_model_selection(session_id).await;
         let model = selection.model_id;
         let provider_id = match selection.provider_id.filter(|s| !s.trim().is_empty()) {
@@ -691,7 +689,7 @@ impl AgentPort for NativeAgentPort {
         .map_err(ImError::Other)?;
 
         let result = deepseek_code_core::services::compaction::compact(
-            &engine,
+            engine,
             self.db.as_ref(),
             session_id,
             &provider_id,
