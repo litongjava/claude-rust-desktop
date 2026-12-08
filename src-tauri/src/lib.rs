@@ -46,7 +46,7 @@ pub fn start_resource_monitor(
 ///
 /// The app runs the engine in-process: the Bridge listens on loopback with a
 /// per-process key, exactly like Desktop, and stores data in the app's private
-/// directory. The login screen can instead connect the app to a dcd-server.
+/// directory. The login screen can instead connect the app to a dc-server.
 #[cfg(mobile)]
 #[tauri::mobile_entry_point]
 pub fn mobile_main() {

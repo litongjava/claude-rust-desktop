@@ -1,4 +1,4 @@
-//! Headless DeepSeek Code server (`dcd-server`) and shared Bridge backend.
+//! Headless DeepSeek Code server (`dc-server`) and shared Bridge backend.
 //!
 //! Zero dependency on Tauri / GTK / WebKit, so it compiles and runs cleanly on
 //! headless Linux servers and Docker containers while also being embedded by
@@ -38,7 +38,7 @@ pub struct SystemStatus {
 /// processes started through Cargo.
 pub const WORKER_STACK_SIZE: usize = 16 * 1024 * 1024;
 
-/// The multi-threaded runtime used by Desktop, the mobile app and dcd-server.
+/// The multi-threaded runtime used by Desktop, the mobile app and dc-server.
 pub fn build_runtime() -> std::io::Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -77,7 +77,7 @@ mod runtime_tests {
     #[test]
     fn worker_threads_have_room_for_deep_tool_futures() {
         let runtime = super::build_runtime().unwrap();
-        // Several MiB in debug builds: more than the 2 MiB tokio default that crashed dcd-server.
+        // Several MiB in debug builds: more than the 2 MiB tokio default that crashed dc-server.
         let value = runtime.block_on(async { tokio::spawn(async { deep(4 * 1024) }).await.unwrap() });
         assert!(value > 0);
         let blocking = runtime

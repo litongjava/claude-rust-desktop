@@ -877,7 +877,7 @@
     "description": "अपने DeepSeek Code सर्वर का एक्सेस टोकन दर्ज करें।",
     "serverUrl": "सर्वर पता",
     "token": "एक्सेस टोकन",
-    "tokenHint": "इसे देखने के लिए सर्वर पर dcd-server --print-token चलाएँ।",
+    "tokenHint": "इसे देखने के लिए सर्वर पर dc-server --print-token चलाएँ।",
     "submit": "साइन इन करें",
     "connecting": "कनेक्ट हो रहा है...",
     "otherServer": "दूसरा सर्वर इस्तेमाल करें",

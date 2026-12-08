@@ -877,7 +877,7 @@
     "description": "Nhập mã truy cập của máy chủ DeepSeek Code.",
     "serverUrl": "Địa chỉ máy chủ",
     "token": "Mã truy cập",
-    "tokenHint": "Chạy dcd-server --print-token trên máy chủ để xem mã.",
+    "tokenHint": "Chạy dc-server --print-token trên máy chủ để xem mã.",
     "submit": "Đăng nhập",
     "connecting": "Đang kết nối...",
     "otherServer": "Dùng máy chủ khác",

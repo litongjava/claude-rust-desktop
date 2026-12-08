@@ -6,7 +6,7 @@ import { API_BASE, hasBridge, hasNativeDesktop, useDevProxy, detectBridgePort, w
 export { detectBridgePort, resetBridgePort, waitForApiReady } from '../services/bridgeConnection';
 export { API_BASE } from '../services/bridgeConnection';
 // Historical name kept for the API modules: true whenever a Bridge serves this
-// page (Desktop, the development proxy, or a dcd-server in a browser or mobile app).
+// page (Desktop, the development proxy, or a dc-server in a browser or mobile app).
 export const isTauriApp = hasBridge;
 import { ACCOUNT_API, ACCOUNT_ROUTES, ACCOUNT_SERVICE_URL, accountUrl, isAccountRoute } from '../services/accountService';
 // Optional hosted account service; local features are all served by the Bridge.

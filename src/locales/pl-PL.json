@@ -877,7 +877,7 @@
     "description": "Wpisz token dostępu do serwera DeepSeek Code.",
     "serverUrl": "Adres serwera",
     "token": "Token dostępu",
-    "tokenHint": "Uruchom dcd-server --print-token na serwerze, aby go wyświetlić.",
+    "tokenHint": "Uruchom dc-server --print-token na serwerze, aby go wyświetlić.",
     "submit": "Zaloguj się",
     "connecting": "Łączenie...",
     "otherServer": "Użyj innego serwera",

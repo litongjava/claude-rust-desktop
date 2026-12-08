@@ -1,6 +1,6 @@
 //! CLI commands for built-in IM channels (`dcl im login|run|restart|status|disconnect`).
 //!
-//! Shares `<data_dir>/state/im/state.json` with Desktop (`dcd`) and `dcd-server`,
+//! Shares `<data_dir>/state/im/state.json` with Desktop (`dcd`) and `dc-server`,
 //! so logging in via `dcl im login wechat` works seamlessly across all hosts.
 
 use crate::args::ImCommands;

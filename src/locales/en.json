@@ -896,7 +896,7 @@
     "description": "Enter the access token of your DeepSeek Code server.",
     "serverUrl": "Server address",
     "token": "Access token",
-    "tokenHint": "Run dcd-server --print-token on the server to show it.",
+    "tokenHint": "Run dc-server --print-token on the server to show it.",
     "submit": "Sign in",
     "connecting": "Connecting...",
     "otherServer": "Use another server",

@@ -1,4 +1,4 @@
-//! dcd-server's remote MCP endpoint through a real Bridge: OAuth metadata, the
+//! dc-server's remote MCP endpoint through a real Bridge: OAuth metadata, the
 //! consent form, the code exchange with PKCE, mode-bound tokens, and MCP calls.
 
 use deepseek_desktop_tauri_lib::bridge::server_mode::ServeOptions;

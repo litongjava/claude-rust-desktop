@@ -376,7 +376,7 @@ impl BridgeServer {
     pub async fn serve(&self, mut options: server_mode::ServeOptions) -> Result<()> {
         options.validate()?;
         // `ServeOptions` starts with metrics off; the environment can opt in for
-        // Desktop and `dcd-server` alike without a code change.
+        // Desktop and `dc-server` alike without a code change.
         options.enable_metrics |= server_mode::metrics_enabled_from_env();
         if let Err(e) = self.mcp_server_manager.initialize().await {
             tracing::error!(module = "Bridge", "Failed to initialize MCP server manager: {}", e);

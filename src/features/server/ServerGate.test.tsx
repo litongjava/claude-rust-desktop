@@ -11,7 +11,7 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
-it('shows the token login for a dcd-server, then the app after a successful sign-in', async () => {
+it('shows the token login for a dc-server, then the app after a successful sign-in', async () => {
   let authenticated = false;
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url.endsWith('/health')) return json({ status: 'healthy', database: true });

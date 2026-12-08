@@ -1,4 +1,4 @@
-//! Remote MCP endpoint for `dcd-server --enable-mcp-server`.
+//! Remote MCP endpoint for `dc-server --enable-mcp-server`.
 //!
 //! `/api/mcp/{mode}/gemini` speaks MCP over Streamable HTTP (JSON responses only) and
 //! accepts only OAuth access tokens issued here, bound to that mode. The OAuth
@@ -344,7 +344,7 @@ async fn consent_page(
         };
     if client.client_id != query.client_id {
         return bad_request(
-            "Unknown client_id. Use the Client ID printed by dcd-server --print-mcp-client.",
+            "Unknown client_id. Use the Client ID printed by dc-server --print-mcp-client.",
         );
     }
     let mode = requested_mode(&query);
@@ -391,7 +391,7 @@ async fn consent_page(
         String::new()
     } else {
         "<label for=\"t\">Server access token</label><input id=\"t\" name=\"access_token\" type=\"password\" autocomplete=\"current-password\" required>\
-         <p><small>Shown by <code>dcd-server --print-token</code>.</small></p>"
+         <p><small>Shown by <code>dc-server --print-token</code>.</small></p>"
             .to_owned()
     };
     let body = format!(

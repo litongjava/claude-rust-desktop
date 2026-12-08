@@ -877,7 +877,7 @@
     "description": "أدخل رمز الوصول الخاص بخادم DeepSeek Code.",
     "serverUrl": "عنوان الخادم",
     "token": "رمز الوصول",
-    "tokenHint": "شغّل dcd-server --print-token على الخادم لعرضه.",
+    "tokenHint": "شغّل dc-server --print-token على الخادم لعرضه.",
     "submit": "تسجيل الدخول",
     "connecting": "جارٍ الاتصال...",
     "otherServer": "استخدام خادم آخر",

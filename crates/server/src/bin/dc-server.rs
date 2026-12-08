@@ -10,7 +10,7 @@ use deepseek_code_server::bridge::BridgeServer;
 use deepseek_code_server::launch_permissions::LaunchPermissions;
 use std::path::PathBuf;
 
-const USAGE: &str = "Usage: dcd-server [options]
+const USAGE: &str = "Usage: dc-server [options]
 
 Serves the DeepSeek Code web UI and API.
 
@@ -41,7 +41,7 @@ Serves the DeepSeek Code web UI and API.
                              Start in bypass mode
 
 Data is stored in DEEPSEEK_CODE_DATA_DIR or ~/.deepseek-code, shared with Desktop.
-Run only one of Desktop and dcd-server on the same data directory at a time.";
+Run only one of Desktop and dc-server on the same data directory at a time.";
 
 struct Args {
     options: ServeOptions,
@@ -151,11 +151,11 @@ fn main() {
         return;
     }
     let args = parse_args(args).unwrap_or_else(|error| {
-        eprintln!("{error}. Use dcd-server --help for supported options.");
+        eprintln!("{error}. Use dc-server --help for supported options.");
         std::process::exit(2)
     });
     if let Err(error) = run(args) {
-        eprintln!("dcd-server: {error}");
+        eprintln!("dc-server: {error}");
         std::process::exit(1);
     }
 }
@@ -235,7 +235,7 @@ fn run(mut args: Args) -> anyhow::Result<()> {
             println!("Access token (saved in {}): {token}", token_file.display());
         } else {
             println!(
-                "Access token: {} (dcd-server --print-token)",
+                "Access token: {} (dc-server --print-token)",
                 token_file.display()
             );
         }
@@ -246,7 +246,7 @@ fn run(mut args: Args) -> anyhow::Result<()> {
                     .or_else(|_| {
                         std::fs::read_to_string("/etc/hostname").map(|s| s.trim().to_string())
                     })
-                    .unwrap_or_else(|_| "dcd-server".to_string())
+                    .unwrap_or_else(|_| "dc-server".to_string())
             });
             let local_host = if args.options.host.is_unspecified() {
                 "127.0.0.1".to_string()

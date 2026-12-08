@@ -218,7 +218,7 @@ impl OrchestrationConfig {
     }
 
     /// Borrow the global config, loading it on first use so every embedder
-    /// (Desktop, dcd-server, tests) works without an explicit `init_global()`.
+    /// (Desktop, dc-server, tests) works without an explicit `init_global()`.
     /// An unreadable configuration file falls back to built-in defaults.
     pub fn get() -> &'static Self {
         CONFIG.get_or_init(|| {

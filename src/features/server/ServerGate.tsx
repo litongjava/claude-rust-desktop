@@ -11,7 +11,7 @@ type GateState =
   | { kind: 'login'; askServer: boolean; code: ServerLoginCode; detail?: string };
 
 /**
- * Connects to a dcd-server before showing the app in a browser or the mobile app.
+ * Connects to a dc-server before showing the app in a browser or the mobile app.
  * Desktop, the development proxy and the mobile app's own engine connect on their
  * own and pass straight through; the mobile app can still switch to a server.
  */

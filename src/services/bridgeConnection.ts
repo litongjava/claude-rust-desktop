@@ -15,7 +15,7 @@ export const useDevProxy = import.meta.env.DEV && !isTauriApp;
  * - desktop: the Bridge started by this Desktop process on loopback;
  * - local: the Bridge running inside the mobile app on this phone;
  * - dev-proxy: the Vite development server proxies `/api`;
- * - web: a dcd-server, either the origin that served this page or a saved server URL.
+ * - web: a dc-server, either the origin that served this page or a saved server URL.
  */
 export type ConnectionMode = 'desktop' | 'local' | 'dev-proxy' | 'web';
 
@@ -39,7 +39,7 @@ export const hasNativeDesktop = () => connectionMode() === 'desktop';
 
 /**
  * Whether a Bridge stores conversations and runs the engine for this page. Every
- * mode has one: Desktop's own, the development proxy, or a dcd-server.
+ * mode has one: Desktop's own, the development proxy, or a dc-server.
  */
 export const hasBridge = isTauriApp || useDevProxy || connectionMode() === 'web' || connectionMode() === 'local';
 
@@ -83,7 +83,7 @@ export class ServerLoginError extends Error {
   }
 }
 
-/** Raised when a dcd-server needs the access token (or the app needs a server URL). */
+/** Raised when a dc-server needs the access token (or the app needs a server URL). */
 export class LoginRequiredError extends ServerLoginError {
   constructor(public readonly needsServerUrl: boolean, code: ServerLoginCode, detail = '') {
     super(code, detail);
@@ -220,7 +220,7 @@ export async function detectBridgePort(): Promise<number> {
 }
 
 /**
- * Logs in to a dcd-server with its access token. An empty `serverUrl` means the
+ * Logs in to a dc-server with its access token. An empty `serverUrl` means the
  * server that served this page. The token is kept for Bearer requests, and the
  * server also sets an HttpOnly cookie for streams and media on the same origin.
  * Requests use the default `same-origin` credentials: cross-origin clients (the

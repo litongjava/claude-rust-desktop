@@ -877,7 +877,7 @@
     "description": "Masukkan token akses server DeepSeek Code Anda.",
     "serverUrl": "Alamat server",
     "token": "Token akses",
-    "tokenHint": "Jalankan dcd-server --print-token di server untuk menampilkannya.",
+    "tokenHint": "Jalankan dc-server --print-token di server untuk menampilkannya.",
     "submit": "Masuk",
     "connecting": "Menghubungkan...",
     "otherServer": "Gunakan server lain",

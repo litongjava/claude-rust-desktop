@@ -1,4 +1,4 @@
-//! OAuth 2.1 storage shared by the dcd-server MCP endpoint.
+//! OAuth 2.1 storage shared by the dc-server MCP endpoint.
 //!
 //! The HTTP layer owns routing and responses; this module only issues
 //! authorization codes and tokens, validates PKCE, and keeps token hashes on

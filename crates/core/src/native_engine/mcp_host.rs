@@ -1,4 +1,4 @@
-//! Built-in tools served to a remote MCP client (`dcd-server --enable-mcp-server`).
+//! Built-in tools served to a remote MCP client (`dc-server --enable-mcp-server`).
 //!
 //! The remote model plans; this host only executes. Every call goes through the
 //! same executor path as a model turn (hard denials, permission rules and mode,

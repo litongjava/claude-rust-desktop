@@ -17,7 +17,7 @@ async function postBridge(path: string, body: unknown): Promise<unknown> {
 }
 
 /**
- * Commands served without the Desktop window: Bridge routes on a dcd-server,
+ * Commands served without the Desktop window: Bridge routes on a dc-server,
  * or browser APIs. Keep each entry's result shape identical to the Tauri command.
  */
 const webFallbacks: Record<string, (args: Args) => Promise<unknown>> = {

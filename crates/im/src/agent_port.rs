@@ -1,6 +1,6 @@
 //! Abstract `AgentPort` trait decoupling `im-core` from any concrete agent host.
 //!
-//! - In Desktop (`dcd`) and headless server (`dcd-server`), `NativeAgentPort`
+//! - In Desktop (`dcd`) and headless server (`dc-server`), `NativeAgentPort`
 //!   implements this directly over `NativeEngine` + `Stores` + `PermissionManager`.
 //! - In CLI (`dcl`), a CLI adapter can implement this over `Session`.
 //! - In tests, a lightweight `MockAgentPort` drives the entire `ImHub` end-to-end.

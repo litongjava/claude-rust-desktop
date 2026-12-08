@@ -877,7 +877,7 @@
     "description": "DeepSeek Code サーバーのアクセストークンを入力してください。",
     "serverUrl": "サーバーアドレス",
     "token": "アクセストークン",
-    "tokenHint": "サーバーで dcd-server --print-token を実行すると表示されます。",
+    "tokenHint": "サーバーで dc-server --print-token を実行すると表示されます。",
     "submit": "サインイン",
     "connecting": "接続中...",
     "otherServer": "別のサーバーを使用",

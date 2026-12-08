@@ -1,4 +1,4 @@
-//! dcd-server behaviour through a real Bridge: the web UI is public, the API needs
+//! dc-server behaviour through a real Bridge: the web UI is public, the API needs
 //! the access token (header or login cookie), other origins are refused, and
 //! peripheral requests work without the Desktop window.
 

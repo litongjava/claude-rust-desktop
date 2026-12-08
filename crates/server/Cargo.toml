@@ -2,11 +2,11 @@
 name = "deepseek-code-server"
 version.workspace = true
 edition.workspace = true
-description = "Headless Bridge HTTP/WS server and Web UI host for DeepSeek Code (dcd-server)"
+description = "Headless Bridge HTTP/WS server and Web UI host for DeepSeek Code (dc-server)"
 
 [[bin]]
-name = "dcd-server"
-path = "src/bin/dcd-server.rs"
+name = "dc-server"
+path = "src/bin/dc-server.rs"
 
 [dependencies]
 deepseek-code-core = { path = "../core" }

@@ -1,4 +1,4 @@
-//! In-process `NativeAgentPort` and singleton `ImRuntime` for `dcd` & `dcd-server`.
+//! In-process `NativeAgentPort` and singleton `ImRuntime` for `dcd` & `dc-server`.
 //!
 //! Bridges `deepseek-code-im::hub::ImHub` directly to `NativeEngine` + `Stores`
 //! without any extra sidecar process or intermediate RPC protocol.
@@ -768,7 +768,7 @@ pub struct ActiveQrLogin {
     pub cancel: CancellationToken,
 }
 
-/// Singleton IM runtime shared across `AppState` (both Desktop `dcd` and `dcd-server`).
+/// Singleton IM runtime shared across `AppState` (both Desktop `dcd` and `dc-server`).
 pub struct ImRuntime {
     pub hub: Arc<ImHub>,
     active_logins: Mutex<HashMap<String, ActiveQrLogin>>,

@@ -877,7 +877,7 @@
     "description": "ป้อนโทเค็นการเข้าถึงของเซิร์ฟเวอร์ DeepSeek Code",
     "serverUrl": "ที่อยู่เซิร์ฟเวอร์",
     "token": "โทเค็นการเข้าถึง",
-    "tokenHint": "เรียกใช้ dcd-server --print-token บนเซิร์ฟเวอร์เพื่อดูโทเค็น",
+    "tokenHint": "เรียกใช้ dc-server --print-token บนเซิร์ฟเวอร์เพื่อดูโทเค็น",
     "submit": "เข้าสู่ระบบ",
     "connecting": "กำลังเชื่อมต่อ...",
     "otherServer": "ใช้เซิร์ฟเวอร์อื่น",

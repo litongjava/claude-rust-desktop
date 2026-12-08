@@ -877,7 +877,7 @@
     "description": "DeepSeek Code sunucunuzun erişim belirtecini girin.",
     "serverUrl": "Sunucu adresi",
     "token": "Erişim belirteci",
-    "tokenHint": "Görmek için sunucuda dcd-server --print-token komutunu çalıştırın.",
+    "tokenHint": "Görmek için sunucuda dc-server --print-token komutunu çalıştırın.",
     "submit": "Oturum aç",
     "connecting": "Bağlanıyor...",
     "otherServer": "Başka bir sunucu kullan",

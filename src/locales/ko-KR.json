@@ -877,7 +877,7 @@
     "description": "DeepSeek Code 서버의 액세스 토큰을 입력하세요.",
     "serverUrl": "서버 주소",
     "token": "액세스 토큰",
-    "tokenHint": "서버에서 dcd-server --print-token을 실행하면 표시됩니다.",
+    "tokenHint": "서버에서 dc-server --print-token을 실행하면 표시됩니다.",
     "submit": "로그인",
     "connecting": "연결 중...",
     "otherServer": "다른 서버 사용",

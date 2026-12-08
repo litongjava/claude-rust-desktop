@@ -83,7 +83,7 @@ describe('backend readiness', () => {
   });
 });
 
-describe('dcd-server connection', () => {
+describe('dc-server connection', () => {
   const json = (body: unknown, ok = true, status = 200) => ({ ok, status, json: async () => body });
 
   beforeEach(() => {

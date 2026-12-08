@@ -157,7 +157,7 @@ pub enum MagicRequest {
     Start { provider:String, model:String, interval:u64 },
     Stop { automatic:bool },
 }
-/// Runs a peripheral request without Tauri, so the Bridge (dcd-server) can serve it too.
+/// Runs a peripheral request without Tauri, so the Bridge (dc-server) can serve it too.
 pub async fn run(context: ServiceContext, host: &PeripheralHost, request: Request) -> Result<Value> {
         match request {
             Request::SkillImportLegacy {source,preview} => Ok(json!(deepseek_code_core::skills::import::import_legacy(&source,&context.paths.data_dir.join("skills"),preview)?)),

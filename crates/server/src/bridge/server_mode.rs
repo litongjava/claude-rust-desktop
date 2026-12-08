@@ -1,7 +1,7 @@
 //! Network serving options for the Bridge.
 //!
 //! Desktop binds the Bridge to loopback and authenticates with a per-process key.
-//! Server mode (`dcd-server`) can additionally listen on other addresses, serve the
+//! Server mode (`dc-server`) can additionally listen on other addresses, serve the
 //! built frontend, and accept a persistent access token from a browser login.
 
 use axum::http::{header, HeaderMap, Method, StatusCode};
@@ -55,7 +55,7 @@ pub fn parse_enable_flag(value: &str) -> bool {
 }
 
 /// `DEEPSEEK_CODE_ENABLE_METRICS` turns on `GET /metrics` for Desktop and
-/// `dcd-server` alike; `dcd-server --enable-metrics` sets the same option.
+/// `dc-server` alike; `dc-server --enable-metrics` sets the same option.
 pub fn metrics_enabled_from_env() -> bool {
     std::env::var("DEEPSEEK_CODE_ENABLE_METRICS")
         .map(|value| parse_enable_flag(&value))

@@ -896,7 +896,7 @@
     "description": "请输入 DeepSeek Code 服务器的访问令牌。",
     "serverUrl": "服务器地址",
     "token": "访问令牌",
-    "tokenHint": "在服务器上运行 dcd-server --print-token 查看。",
+    "tokenHint": "在服务器上运行 dc-server --print-token 查看。",
     "submit": "登录",
     "connecting": "正在连接...",
     "otherServer": "使用其他服务器",
