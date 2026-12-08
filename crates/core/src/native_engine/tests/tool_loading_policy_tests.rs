@@ -1018,10 +1018,10 @@ fn the_agent_tool_description_lists_the_agent_types() {
     }
 }
 
-/// WebFetch is on demand for the main session, while an agent granted it by its
-/// definition receives it in the first request without ToolLoad.
+/// WebFetch is enabled by default for the main session as well as for agents
+/// granted it by their definition.
 #[test]
-fn web_fetch_is_deferred_for_the_main_session_and_direct_for_its_agents() {
+fn web_fetch_is_direct_for_the_main_session_and_its_agents() {
     let root = tempfile::tempdir().unwrap();
     let names = |executor: &ToolLoopExecutor| {
         executor
@@ -1032,7 +1032,7 @@ fn web_fetch_is_deferred_for_the_main_session_and_direct_for_its_agents() {
             .collect::<Vec<_>>()
     };
     let main = names(&executor(root.path()));
-    assert!(!main.contains(&"WebFetch".to_owned()), "{main:?}");
+    assert!(main.contains(&"WebFetch".to_owned()), "{main:?}");
     assert!(main.contains(&"WebSearch".to_owned()), "{main:?}");
     for definition in crate::services::agents::builtins() {
         let Some(tools) = definition.tools else { continue };

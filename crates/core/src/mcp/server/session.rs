@@ -1135,23 +1135,23 @@ mod tests {
         assert!(!failed, "{text}");
         let (text, failed) = call(&first, "workspace_switch", json!({"workspace": "next"})).await;
         assert!(!failed, "{text}");
-        assert!(!tool_names(&first).await.contains(&"WebFetch".to_owned()));
-        let (text, failed) = call(&first, "ToolLoad", json!({"names": ["WebFetch"]})).await;
+        assert!(!tool_names(&first).await.contains(&"NotebookEdit".to_owned()));
+        let (text, failed) = call(&first, "ToolLoad", json!({"names": ["NotebookEdit"]})).await;
         assert!(!failed, "{text}");
         assert!(
-            tool_names(&first).await.contains(&"WebFetch".to_owned()),
+            tool_names(&first).await.contains(&"NotebookEdit".to_owned()),
             "loaded in this session"
         );
 
         let next = f.root.path().canonicalize().unwrap().join("next");
         let second = f.open(Some("client1"));
         assert_eq!(second.workspace().await, next);
-        assert!(tool_names(&second).await.contains(&"WebFetch".to_owned()));
+        assert!(tool_names(&second).await.contains(&"NotebookEdit".to_owned()));
 
         // Another client, and a session without one, start fresh.
         for other in [f.open(Some("client2")), f.open(None)] {
             assert_eq!(other.workspace().await.file_name().unwrap(), "start");
-            assert!(!tool_names(&other).await.contains(&"WebFetch".to_owned()));
+            assert!(!tool_names(&other).await.contains(&"NotebookEdit".to_owned()));
         }
 
         // A workspace that was archived since is not resumed.
