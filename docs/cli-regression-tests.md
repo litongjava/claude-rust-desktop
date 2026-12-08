@@ -167,6 +167,16 @@ cargo test --locked -p deepseek-code-cli --test worker_sessions session_worker::
 
 任务中心在命令菜单中只有 `/agents` 一个入口，没有单数别名。在 `/agents` 选中另一个项目的空闲子代理。空格必须只预览，Esc 返回同一行；再按 Enter 必须恢复其历史，不自动发起模型请求。发送唯一的后续消息，检查请求带入子代理历史，且消息只写入目标会话。用 `/subagents` 和独立 `dcl agents` 重复恢复；在另一个终端占用目标，再按 Enter 应只读，退出观察后原任务仍能完成。
 
+### 长会话恢复只输出尾部、历史视图底部提示
+
+用独立数据目录和本地模拟提供商（每次回复十余行、可设逐行延迟）在临时工作区里用 `-p --resume` 积累 15 轮以上，再在 120×32 的真实终端中 `dcl --resume ID`。检查：
+
+1. 恢复时写到终端的回复行只覆盖最近约两屏（终端高度 × 2），从某一轮开头的分隔空行开始，最上方有一行灰色 `↑ PageUp or scroll up for earlier messages`；短会话不出现这行。窗口布局切换触发的重绘同样只输出尾部，`/history` 仍输出全部。
+2. 按 `PageUp` 或向上滚轮进入历史视图，样式与主屏一致，能一直翻到会话第一轮；未停在底部时最后一行居中显示 `Jump to bottom (Ctrl+End) ↓`，`Ctrl+End` 回到底部。
+3. 让模拟回复逐行延迟，提交新提示后在回复期间按 `PageUp`：新的消息到达时提示变为 `1 new message (Ctrl+End) ↓` 或 `N new messages`；该轮结束时视图停在原位置、提示仍在，而不是跳回底部；`Ctrl+End` 后看到新回复的末行和页脚。
+
+自动检查：`cargo test --locked -p deepseek-code-cli --bin dcl -- replay_tail replay_rows message_count transcript_pager`。终端回复光标位置超时的回退由 `unreadable_cursor_row_falls_back_to_the_guess` 覆盖，真实的慢终端未在 PTY 中复现。2026-12-07 的 Linux PTY 记录在开发目录 `runs/resume-tail/`；macOS 与 Windows ConPTY 未运行。
+
 ### `/effort` 跨启动记忆
 
 用独立数据目录和本地模拟提供商启动 `dcl`。输入 `/effort high` 后退出，不带参数重开新会话：`/effort` 和状态栏都应显示 `high`，主请求也应携带该档位。另起 `dcl --effort low` 只覆盖本次；下一次普通启动仍为 `high`。用快捷键或 `/model` 调整强度后，新会话应沿用确认的档位。执行 `/effort default` 后再新开会话，应回到模型默认；恢复之前设为 `high` 的会话应仍是 `high`。
