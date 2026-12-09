@@ -138,6 +138,12 @@ fn main() {
     if let Some(code) = deepseek_code_core::tools::run_ssh_askpass_role() {
         std::process::exit(code);
     }
+    // Detached and sandboxed Bash calls re-enter this executable as `brush`
+    // (and its `tool`/`applet` helpers); those roles must run before startup.
+    if let Some(code) = deepseek_code_core::tools::brush_shell::run_internal_role_from_args() {
+        std::process::exit(code);
+    }
+    deepseek_code_core::tools::brush_shell::enable_bundled_coreutils();
     // Sandboxed commands re-enter this executable to carry the network proxy.
     if let Some(code) = deepseek_code_core::tools::sandbox::run_bridge_from_args() {
         std::process::exit(code);

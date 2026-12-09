@@ -46,6 +46,39 @@ pub fn internal_role_enabled() -> bool {
     BUNDLED_COREUTILS_ENABLED.load(Ordering::Acquire)
 }
 
+/// Runs `<exe> tool|brush|applet …` re-entries before the host binary starts up.
+///
+/// Brush runs as a child of the host executable for detached and sandboxed Bash
+/// calls, so every binary that hosts the engine (`dcl`, Desktop, `dc-server`)
+/// calls this first. Returns the exit code when the arguments named a role;
+/// `None` (including bare or `--help` forms) lets the host parse them itself.
+pub fn run_internal_role_from_args() -> Option<i32> {
+    let raw_args: Vec<OsString> = std::env::args_os().collect();
+    let sub = raw_args.get(1)?.to_str()?;
+    let rest = &raw_args[2..];
+    let bare_or_help = rest.is_empty()
+        || (rest.len() == 1
+            && rest[0]
+                .to_str()
+                .is_some_and(|arg| matches!(arg, "-h" | "--help")));
+    match sub {
+        "tool" => {
+            let tool = rest.first()?.to_str()?;
+            if !matches!(tool, "glob" | "grep" | "read") {
+                return None;
+            }
+            let forwarded: Vec<String> = rest[1..]
+                .iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            Some(run_dc_tool_from_env(tool, &forwarded))
+        }
+        "brush" if !bare_or_help => Some(run_brush_subcommand(rest)),
+        "applet" if !bare_or_help => Some(run_bundled_coreutil(rest)),
+        _ => None,
+    }
+}
+
 /// Entrypoint for the public `dcl brush [-o pipefail] -c <command>` subcommand.
 pub fn run_brush_subcommand(args: &[OsString]) -> i32 {
     enable_bundled_coreutils();

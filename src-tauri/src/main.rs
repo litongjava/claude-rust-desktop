@@ -94,6 +94,12 @@ fn main() {
             std::process::exit(1);
         }
     }
+    // Detached and sandboxed Bash calls re-enter this executable as `brush`
+    // (and its `tool`/`applet` helpers); those roles must run before startup.
+    if let Some(code) = deepseek_code_core::tools::brush_shell::run_internal_role_from_args() {
+        std::process::exit(code);
+    }
+    deepseek_code_core::tools::brush_shell::enable_bundled_coreutils();
     // Inside a sandbox with a domain allowlist: carry the proxy, then run the command.
     if let Some(code) = deepseek_code_core::tools::sandbox::run_bridge_from_args() {
         std::process::exit(code);

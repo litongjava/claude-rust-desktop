@@ -246,53 +246,8 @@ pub(crate) fn worker_executable() -> std::io::Result<std::path::PathBuf> {
     std::env::current_exe()
 }
 
-fn try_fast_public_subcommand() -> Option<i32> {
-    let raw_args: Vec<std::ffi::OsString> = std::env::args_os().collect();
-    let sub = raw_args.get(1)?.to_str()?;
-    match sub {
-        "tool" => {
-            let tool = raw_args.get(2)?.to_str()?;
-            if matches!(tool, "glob" | "grep" | "read") {
-                let forwarded: Vec<String> = raw_args[3..]
-                    .iter()
-                    .map(|a| a.to_string_lossy().into_owned())
-                    .collect();
-                return Some(deepseek_code_core::tools::brush_shell::run_dc_tool_from_env(
-                    tool, &forwarded,
-                ));
-            }
-            None
-        }
-        "brush" => {
-            let rest = &raw_args[2..];
-            if rest.is_empty()
-                || (rest.len() == 1
-                    && rest[0]
-                        .to_str()
-                        .is_some_and(|arg| matches!(arg, "-h" | "--help")))
-            {
-                return None;
-            }
-            Some(deepseek_code_core::tools::brush_shell::run_brush_subcommand(rest))
-        }
-        "applet" => {
-            let rest = &raw_args[2..];
-            if rest.is_empty()
-                || (rest.len() == 1
-                    && rest[0]
-                        .to_str()
-                        .is_some_and(|arg| matches!(arg, "-h" | "--help")))
-            {
-                return None;
-            }
-            Some(deepseek_code_core::tools::brush_shell::run_bundled_coreutil(rest))
-        }
-        _ => None,
-    }
-}
-
 fn cli_main(parse_cli: fn() -> Result<Cli, clap::Error>) -> std::process::ExitCode {
-    if let Some(code) = try_fast_public_subcommand() {
+    if let Some(code) = deepseek_code_core::tools::brush_shell::run_internal_role_from_args() {
         return std::process::ExitCode::from(code.clamp(0, 255) as u8);
     }
     deepseek_code_core::tools::brush_shell::enable_bundled_coreutils();
