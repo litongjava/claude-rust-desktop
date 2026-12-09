@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- DeepSeek Code app icon: the in-app logo (DeepSeekCodeLogo.tsx) in white on the accent blue. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#5D7BFF"/>
+      <stop offset="1" stop-color="#3B58EB"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="1024" height="1024" rx="230.4" fill="url(#bg)"/>
+  <g transform="translate(129.54 129.54) scale(7.6492)">
+    <g fill="#fff"><path d="M -6.8 -6 L -5.6 -37.5 L -4.7 -41.5 L 4.7 -41.5 L 5.6 -37.5 L 6.8 -6 Z" transform="translate(50 50) rotate(0)" stroke="#fff" stroke-width="1" stroke-linejoin="round"/><path d="M -6.8 -6 L -5.6 -37.5 L -4.7 -41.5 L 4.7 -41.5 L 5.6 -37.5 L 6.8 -6 Z" transform="translate(50 50) rotate(45)" stroke="#fff" stroke-width="1" stroke-linejoin="round"/><path d="M -6.8 -6 L -5.6 -37.5 L -4.7 -41.5 L 4.7 -41.5 L 5.6 -37.5 L 6.8 -6 Z" transform="translate(50 50) rotate(90)" stroke="#fff" stroke-width="1" stroke-linejoin="round"/><path d="M -6.8 -6 L -5.6 -37.5 L -4.7 -41.5 L 4.7 -41.5 L 5.6 -37.5 L 6.8 -6 Z" transform="translate(50 50) rotate(135)" stroke="#fff" stroke-width="1" stroke-linejoin="round"/><path d="M -6.8 -6 L -5.6 -37.5 L -4.7 -41.5 L 4.7 -41.5 L 5.6 -37.5 L 6.8 -6 Z" transform="translate(50 50) rotate(180)" stroke="#fff" stroke-width="1" stroke-linejoin="round"/><path d="M -6.8 -6 L -5.6 -37.5 L -4.7 -41.5 L 4.7 -41.5 L 5.6 -37.5 L 6.8 -6 Z" transform="translate(50 50) rotate(225)" stroke="#fff" stroke-width="1" stroke-linejoin="round"/><path d="M -6.8 -6 L -5.6 -37.5 L -4.7 -41.5 L 4.7 -41.5 L 5.6 -37.5 L 6.8 -6 Z" transform="translate(50 50) rotate(270)" stroke="#fff" stroke-width="1" stroke-linejoin="round"/><path d="M -6.8 -6 L -5.6 -37.5 L -4.7 -41.5 L 4.7 -41.5 L 5.6 -37.5 L 6.8 -6 Z" transform="translate(50 50) rotate(315)" stroke="#fff" stroke-width="1" stroke-linejoin="round"/><path d="M 72.63 59.38 L 59.38 72.63 L 40.62 72.63 L 27.37 59.38 L 27.37 40.62 L 40.62 27.37 L 59.38 27.37 L 72.63 40.62 Z" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/></g>
+    <path d="M 38.2 40 L 50 47.8 L 38.7 56.6" fill="none" stroke="#4A67F7" stroke-width="7.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="49.2" y="51.3" width="13.8" height="4.6" rx="2.3" fill="#4A67F7"/>
+  </g>
+</svg>
