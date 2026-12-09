@@ -1,4 +1,4 @@
-import { handleUnauthorized } from '../utils/login';
+import { authExpiredError, handleUnauthorized } from '../utils/login';
 import { API_BASE, getToken, detectBridgePort, request } from './client';
 import { bridgeOrigin } from '../services/bridgeConnection';
 
@@ -61,7 +61,7 @@ export async function uploadFile(
     xhr.addEventListener('load', () => {
       if (xhr.status === 401) {
         handleUnauthorized();
-        reject(new Error('认证失效'));
+        reject(authExpiredError());
         return;
       }
       const raw = xhr.responseText || '';

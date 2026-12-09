@@ -91,11 +91,12 @@ function ToolBlock({ conversationId, messageId, tool, level, live, id, onInspect
 }
 /** A reasoning step inside a group: one summary line, full text on demand. */
 function ThinkingRow({ step, last }: { step: ProcessStep; last: boolean }) {
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const panelId = useId();
   return <div className="min-w-0">
     <button type="button" aria-expanded={open} aria-controls={panelId} onClick={() => setOpen(!open)} className="flex w-full min-w-0 items-center gap-2 text-left text-[13px] leading-6 text-deepseek-textSecondary">
-      <Connector last={last} /><Brain size={13} className="shrink-0" /><span className="shrink-0 text-deepseek-text/80">Think</span><span className="min-w-0 truncate">· {(step.text || '').trim().split('\n')[0]}</span>
+      <Connector last={last} /><Brain size={13} className="shrink-0" /><span className="shrink-0 text-deepseek-text/80">{t('chat.think')}</span><span className="min-w-0 truncate">· {(step.text || '').trim().split('\n')[0]}</span>
     </button>
     <GridDisclosure open={open} id={panelId}><div className="ml-8 mt-1 max-h-96 overflow-auto whitespace-pre-wrap text-xs text-deepseek-textSecondary">{step.text}</div></GridDisclosure>
   </div>;
@@ -138,11 +139,12 @@ const ToolCallGroupView = memo(function ToolCallGroupView({ conversationId, grou
   </div>;
 });
 function ThinkingBlock({ step }: { step: ProcessStep }) {
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const panelId = useId();
   return <div className="my-3 text-sm text-deepseek-textSecondary">
     <button type="button" aria-expanded={open} aria-controls={panelId} onClick={() => setOpen(!open)} className="flex w-full min-w-0 items-center gap-2 text-left">
-      <Brain size={14} className="shrink-0" /><span>Think</span><span className="truncate">· {step.text}</span>
+      <Brain size={14} className="shrink-0" /><span>{t('chat.think')}</span><span className="truncate">· {step.text}</span>
     </button>
     <GridDisclosure open={open} id={panelId}><div className="mt-2 max-h-96 overflow-auto whitespace-pre-wrap pl-4">{step.text}</div></GridDisclosure>
   </div>;

@@ -1,3 +1,5 @@
+import { authExpiredError } from './utils/login';
+
 const API_BASE = '/api/admin';
 
 function getToken() {
@@ -18,7 +20,7 @@ async function adminRequest(path: string, options: RequestInit = {}) {
     localStorage.removeItem('auth_token');
     localStorage.removeItem('user');
     window.location.href = '/login';
-    throw new Error('认证失效');
+    throw authExpiredError();
   }
   if (res.status === 403) {
     const data = await res.json().catch(() => ({}));

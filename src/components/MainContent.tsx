@@ -1164,7 +1164,7 @@ const MainContent = ({ onNewChat, resetKey, onOpenDocument, onArtifactsUpdate, o
     const hasErrorFiles = files.some(f => f.status === 'error');
     if (!effectiveText.trim() && !hasFiles) {
       if (!loading && !effectiveText.trim() && !hasFiles && hasErrorFiles) {
-        alert('有文件上传失败，请先删除失败文件后再发送');
+        alert(t('chat.uploadFailedFiles'));
       }
       return;
     }
@@ -1174,7 +1174,7 @@ const MainContent = ({ onNewChat, resetKey, onOpenDocument, onArtifactsUpdate, o
     }
     const isUploading = files.some(f => f.status === 'uploading');
     if (isUploading) {
-      alert('文件仍在上传中，请稍等完成后再发送');
+      alert(t('chat.uploadInProgress'));
       return;
     }
 
@@ -1294,7 +1294,7 @@ const MainContent = ({ onNewChat, resetKey, onOpenDocument, onArtifactsUpdate, o
         if (f.dataUrl) {
           return { type: 'image_url' as const, image_url: { url: f.dataUrl } };
         }
-        const { url: dataUrl } = await readImageDataUrl(f.file, `无法读取图片：${f.fileName}`);
+        const { url: dataUrl } = await readImageDataUrl(f.file, t('chat.imageReadFailed', { name: f.fileName }));
         return { type: 'image_url' as const, image_url: { url: dataUrl } };
       }));
       if (userMessageText.trim()) {
@@ -1526,7 +1526,7 @@ const MainContent = ({ onNewChat, resetKey, onOpenDocument, onArtifactsUpdate, o
       // Keep the stream alive until the backend has saved its terminal timing.
       const result = await stopGeneration(conversationId);
       if (result.settled === false) {
-        alert('Stopping is still in progress. Please wait for the backend to finish.');
+        alert(t('chat.stopPending'));
         return false;
       }
       abortStreamSession(conversationId);
@@ -1540,7 +1540,7 @@ const MainContent = ({ onNewChat, resetKey, onOpenDocument, onArtifactsUpdate, o
       return true;
     } catch (error) {
       console.error('[Stop] error:', error);
-      alert('Unable to confirm that generation stopped. Please try again.');
+      alert(t('chat.stopUnconfirmed'));
       return false;
     }
   };
@@ -1858,7 +1858,7 @@ const MainContent = ({ onNewChat, resetKey, onOpenDocument, onArtifactsUpdate, o
     onToggleResearch: () => { toggleResearchMode(); setShowPlusMenu(false); },
     onWebSearch: () => {
       if (currentProviderSupportsWebSearch) { setShowPlusMenu(false); }
-      else { setWebSearchToast('当前模型的供应商不支持网页搜索'); setShowPlusMenu(false); }
+      else { setWebSearchToast(t('chat.webSearchUnsupported')); setShowPlusMenu(false); }
     },
   }), [handleAttachToProject, toggleResearchMode, currentProviderSupportsWebSearch]);
 
@@ -2377,7 +2377,7 @@ const MainContent = ({ onNewChat, resetKey, onOpenDocument, onArtifactsUpdate, o
                     <input
                       type="text"
                       className="w-full bg-deepseek-input border border-deepseek-border rounded-lg px-3 py-2 text-[13px] text-deepseek-text outline-none focus:border-deepseek-textSecondary/40 transition-colors"
-                      placeholder="Type your answer..."
+                      placeholder={t('chat.answerPlaceholder')}
                       value={askUserDialog.answers[q.question] || ''}
                       onChange={e => setAskUserDialog(prev => prev ? { ...prev, answers: { ...prev.answers, [q.question]: e.target.value } } : null)}
                       onKeyDown={e => {
@@ -2416,12 +2416,12 @@ const MainContent = ({ onNewChat, resetKey, onOpenDocument, onArtifactsUpdate, o
 
       {toolPermissionDialog && !permissionApproval && <ToolPermissionPrompt key={toolPermissionDialog.request_id} request={toolPermissionDialog} workspace={(() => { const project = projectList.find(project => project.id === (activeId ? currentProjectId : pendingProjectId)); return project?.workspace_path || project?.path; })()} onCancel={async () => {
         const current = toolPermissionDialog;
-        if (!await handleStop()) throw new Error('Turn cancellation could not be confirmed');
+        if (!await handleStop()) throw new Error(t('chat.cancelUnconfirmed'));
         setToolPermissionDialog(pending => pending?.request_id === current.request_id ? null : pending);
       }} onRespond={async choice => {
         const current = toolPermissionDialog;
         const target = current.session_id || activeId;
-        if (!target) throw new Error('Permission session unavailable');
+        if (!target) throw new Error(t('chat.permissionSessionMissing'));
         await respondToolPermission(target, current.request_id, current.tool_use_id, choice);
         setToolPermissionDialog(pending => pending?.request_id === current.request_id ? null : pending);
       }} />}

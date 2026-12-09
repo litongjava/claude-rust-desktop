@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
+import { useI18n } from '../hooks/useI18n';
 import { X, Code, Eye, Download, Copy, Check, ChevronDown, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
 import { oneLight, vscDarkPlus } from 'react-syntax-highlighter/dist/esm/styles/prism';
@@ -16,6 +17,7 @@ import { getErrorMessage } from '../utils/errorHelpers';
 
 /* ── Artifact Preview (sandboxed iframe) ── */
 const ArtifactPreview: React.FC<{ content: string; type: string }> = ({ content, type }) => {
+  const { t } = useI18n();
   const [blobUrl, setBlobUrl] = React.useState<string | null>(null);
   React.useEffect(() => {
     const html = buildArtifactHtml(content, type);
@@ -25,7 +27,7 @@ const ArtifactPreview: React.FC<{ content: string; type: string }> = ({ content,
     return () => URL.revokeObjectURL(url);
   }, [content, type]);
   if (!blobUrl) return null;
-  return <iframe src={blobUrl} className="w-full h-full border-0 bg-white" title="Artifact Preview" />;
+  return <iframe src={blobUrl} className="w-full h-full border-0 bg-white" title={t('codePanel.preview')} />;
 };
 
 /* ── Format helpers ── */
@@ -80,6 +82,7 @@ const listDir = async (path?: string, depth?: number): Promise<FsTreeResponse> =
 
 /* ── Tab content renderer ── */
 const TabContent: React.FC<{ doc: DocumentInfo; isDark: boolean }> = ({ doc, isDark }) => {
+  const { t } = useI18n();
   const { fmt, ext, isBinary, isMarkdown, isHtml, isReact, isCode } = detectFormat(doc);
   const isRenderable = isHtml || isReact;
   const hasContent = !!doc.content;
@@ -94,7 +97,7 @@ const TabContent: React.FC<{ doc: DocumentInfo; isDark: boolean }> = ({ doc, isD
   if (!hasContent) {
     return (
       <div className="flex items-center justify-center h-full text-neutral-500 text-[13px]">
-        <p>Loading file content...</p>
+        <p>{t('codePanel.loadingContent')}</p>
       </div>
     );
   }
@@ -148,6 +151,7 @@ interface CodePanelProps {
 }
 
 const CodePanel: React.FC<CodePanelProps> = ({ document: initialDoc, onClose }) => {
+  const { t } = useI18n();
   const [tabs, setTabs] = useState<DocumentInfo[]>([initialDoc]);
   const [activeTabId, setActiveTabId] = useState(initialDoc.id);
   const [showFileTree, setShowFileTree] = useState(false);
@@ -292,16 +296,16 @@ const CodePanel: React.FC<CodePanelProps> = ({ document: initialDoc, onClose }) 
     <div className="flex-1 h-full flex bg-deepseek-input border-l border-deepseek-border min-w-0">
       {/* File Tree Sidebar */}
       {showFileTree && (
-        <div role="region" aria-label="Document file tree" className="w-[220px] flex-shrink-0 border-r border-deepseek-border bg-deepseek-sidebar text-deepseek-text flex flex-col">
+        <div role="region" aria-label={t('codePanel.fileTree')} className="w-[220px] flex-shrink-0 border-r border-deepseek-border bg-deepseek-sidebar text-deepseek-text flex flex-col">
           <div className="flex items-center justify-between border-b border-deepseek-border px-3 py-2">
-            <span className="section-label">Explorer</span>
-            <button onClick={() => treeRoot ? tree.refresh() : void resolveRoot()} className="btn-ghost rounded px-2 py-0.5 text-[11px]">Refresh</button>
+            <span className="section-label">{t('codePanel.explorer')}</span>
+            <button onClick={() => treeRoot ? tree.refresh() : void resolveRoot()} className="btn-ghost rounded px-2 py-0.5 text-[11px]">{t('codePanel.refresh')}</button>
           </div>
           <div className="min-h-0 flex-1 overflow-auto py-1 text-[13px]">
             {rootError ? <p role="alert" className="px-3 py-4 text-[12px] text-danger">{rootError}</p>
-              : !treeRoot || !rootState || (rootState.status === 'loading' && !rootState.entries) ? <p role="status" className="py-8 text-center text-[12px] text-deepseek-textSecondary">Loading...</p>
+              : !treeRoot || !rootState || (rootState.status === 'loading' && !rootState.entries) ? <p role="status" className="py-8 text-center text-[12px] text-deepseek-textSecondary">{t('codePanel.loading')}</p>
               : rootState.status === 'error' ? <p role="alert" className="px-3 py-4 text-[12px] text-danger">{rootState.message}</p>
-              : rootState.entries?.length === 0 ? <p className="px-3 py-4 text-[12px] text-deepseek-textSecondary">No files loaded</p>
+              : rootState.entries?.length === 0 ? <p className="px-3 py-4 text-[12px] text-deepseek-textSecondary">{t('codePanel.noFiles')}</p>
               : <FileTree root={treeRoot} dirs={tree.dirs} expanded={tree.expanded} selectedPath={selectedPath} onToggle={tree.toggle} onSetExpanded={tree.setDirExpanded} onOpenFile={handleFileSelect} />}
           </div>
         </div>
@@ -345,18 +349,18 @@ const CodePanel: React.FC<CodePanelProps> = ({ document: initialDoc, onClose }) 
             <div className="relative flex items-center">
               <button onClick={handleCopyContent} className="h-7 flex items-center px-2 text-[12px] font-medium text-deepseek-text border border-deepseek-border border-r-0 rounded-l-lg hover:bg-deepseek-btnHover transition-colors">
                 {copied ? <Check size={14} className="mr-1" /> : <Copy size={14} className="mr-1" />}
-                {copied ? 'Copied' : 'Copy'}
+                {t(copied ? 'codePanel.copied' : 'codePanel.copy')}
               </button>
               <button ref={copyBtnRef} onClick={() => setShowCopyMenu(!showCopyMenu)} className="h-7 px-1.5 flex items-center justify-center border border-deepseek-border rounded-r-lg hover:bg-deepseek-btnHover transition-colors text-deepseek-text">
                 <ChevronDown size={14} />
               </button>
               {showCopyMenu && (
                 <div ref={copyMenuRef} className="absolute top-full right-0 mt-1 w-40 bg-white dark:bg-deepseek-input border border-deepseek-border rounded-lg shadow-lg py-1 z-50">
-                  <button onClick={handleDownload} className="w-full text-left px-4 py-2 text-[13px] text-deepseek-text hover:bg-deepseek-btnHover transition-colors">Download</button>
+                  <button onClick={handleDownload} className="w-full text-left px-4 py-2 text-[13px] text-deepseek-text hover:bg-deepseek-btnHover transition-colors">{t('codePanel.download')}</button>
                 </div>
               )}
             </div>
-            <button onClick={onClose} className="p-1.5 text-deepseek-textSecondary hover:text-deepseek-text hover:bg-deepseek-btnHover rounded-lg transition-colors" title="Close panel">
+            <button onClick={onClose} className="p-1.5 text-deepseek-textSecondary hover:text-deepseek-text hover:bg-deepseek-btnHover rounded-lg transition-colors" title={t('codePanel.closePanel')}>
               <X size={18} />
             </button>
           </div>

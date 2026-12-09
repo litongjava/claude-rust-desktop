@@ -489,7 +489,18 @@
     "readingMode": "Chế độ đọc",
     "editingMessageWarning": "Khi lưu, tin nhắn này và mọi nội dung sau nó sẽ được thay bằng một câu trả lời mới. Để giữ câu trả lời hiện tại, hãy tạo nhánh từ nó trước.",
     "maxConcurrent": "Chỉ có thể chạy tối đa 2 cuộc trò chuyện cùng lúc. Hãy đợi một cuộc khác hoàn tất.",
-    "imageUnavailable": "Hình ảnh không khả dụng. Hãy đính kèm ảnh gốc trước khi gửi lại."
+    "imageUnavailable": "Hình ảnh không khả dụng. Hãy đính kèm ảnh gốc trước khi gửi lại.",
+    "uploadFailedFiles": "Some files failed to upload. Remove them before sending.",
+    "uploadInProgress": "Files are still uploading. Send again when they finish.",
+    "imageReadFailed": "Could not read image: {name}",
+    "stopPending": "Stopping is still in progress. Please wait for the backend to finish.",
+    "stopUnconfirmed": "Unable to confirm that generation stopped. Please try again.",
+    "webSearchUnsupported": "This model’s provider does not support web search",
+    "answerPlaceholder": "Type your answer...",
+    "cancelUnconfirmed": "Turn cancellation could not be confirmed",
+    "permissionSessionMissing": "Permission session unavailable",
+    "think": "Think",
+    "authExpired": "Your sign-in has expired"
   },
   "header": {
     "newChat": "Cuộc trò chuyện mới",
@@ -1631,5 +1642,28 @@
     "snapshotAria": "Plan file under review",
     "snapshotTitle": "Plan file under review (read-only snapshot)",
     "close": "Close"
+  },
+  "diffView": {
+    "applied": "Applied",
+    "rejected": "Rejected",
+    "pending": "Pending",
+    "apply": "Apply",
+    "reject": "Reject",
+    "copyDiff": "Copy diff",
+    "original": "Original",
+    "modified": "Modified"
+  },
+  "codePanel": {
+    "preview": "Artifact Preview",
+    "loadingContent": "Loading file content...",
+    "fileTree": "Document file tree",
+    "explorer": "Explorer",
+    "refresh": "Refresh",
+    "loading": "Loading...",
+    "noFiles": "No files loaded",
+    "copied": "Copied",
+    "copy": "Copy",
+    "download": "Download",
+    "closePanel": "Close panel"
   }
 }

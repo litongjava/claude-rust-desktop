@@ -489,7 +489,18 @@
     "readingMode": "Okuma modu",
     "editingMessageWarning": "Kaydetmek bu mesajı ve sonrasındaki her şeyi yeni bir yanıtla değiştirir. Mevcut yanıtı korumak için önce ondan bir dal oluşturun.",
     "maxConcurrent": "Aynı anda en fazla 2 konuşma çalışabilir. Başka birinin bitmesini bekleyin.",
-    "imageUnavailable": "Görsel kullanılamıyor. Yeniden göndermeden önce orijinal görseli ekleyin."
+    "imageUnavailable": "Görsel kullanılamıyor. Yeniden göndermeden önce orijinal görseli ekleyin.",
+    "uploadFailedFiles": "Some files failed to upload. Remove them before sending.",
+    "uploadInProgress": "Files are still uploading. Send again when they finish.",
+    "imageReadFailed": "Could not read image: {name}",
+    "stopPending": "Stopping is still in progress. Please wait for the backend to finish.",
+    "stopUnconfirmed": "Unable to confirm that generation stopped. Please try again.",
+    "webSearchUnsupported": "This model’s provider does not support web search",
+    "answerPlaceholder": "Type your answer...",
+    "cancelUnconfirmed": "Turn cancellation could not be confirmed",
+    "permissionSessionMissing": "Permission session unavailable",
+    "think": "Think",
+    "authExpired": "Your sign-in has expired"
   },
   "header": {
     "newChat": "Yeni sohbet",
@@ -1631,5 +1642,28 @@
     "snapshotAria": "Plan file under review",
     "snapshotTitle": "Plan file under review (read-only snapshot)",
     "close": "Close"
+  },
+  "diffView": {
+    "applied": "Applied",
+    "rejected": "Rejected",
+    "pending": "Pending",
+    "apply": "Apply",
+    "reject": "Reject",
+    "copyDiff": "Copy diff",
+    "original": "Original",
+    "modified": "Modified"
+  },
+  "codePanel": {
+    "preview": "Artifact Preview",
+    "loadingContent": "Loading file content...",
+    "fileTree": "Document file tree",
+    "explorer": "Explorer",
+    "refresh": "Refresh",
+    "loading": "Loading...",
+    "noFiles": "No files loaded",
+    "copied": "Copied",
+    "copy": "Copy",
+    "download": "Download",
+    "closePanel": "Close panel"
   }
 }

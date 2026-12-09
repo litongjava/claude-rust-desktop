@@ -1,6 +1,6 @@
 import { expandSnapshotParts, SNAPSHOT_PARTS_QUERY } from '../utils/snapshotParts';
 import { shareInFlight } from '../utils/inflight';
-import { handleUnauthorized } from '../utils/login';
+import { authExpiredError, handleUnauthorized } from '../utils/login';
 import { formatChatStreamError } from '../utils/chatErrors';
 import { processMetadata, restoreProcessMetadata } from '../features/trajectory/model';
 import { useWorkspaceModeStore, conversationWorkspaceMode } from '../stores/useWorkspaceModeStore';
@@ -367,7 +367,7 @@ export async function exportConversation(id: string): Promise<void> {
   });
   if (res.status === 401) {
     handleUnauthorized();
-    throw new Error('认证失效');
+    throw authExpiredError();
   }
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));

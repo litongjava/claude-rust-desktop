@@ -1,4 +1,4 @@
-import { handleUnauthorized } from '../utils/login';
+import { authExpiredError, handleUnauthorized } from '../utils/login';
 import { getErrorMessage } from '../utils/errorHelpers';
 import { getSecure, setSecure, removeSecure } from '../services/secureStorage';
 
@@ -104,7 +104,7 @@ export async function request(path: string, options: RequestInit = {}) {
   const res = await fetch(url, { ...options, headers });
   if (res.status === 401) {
     handleUnauthorized();
-    throw new Error('认证失效');
+    throw authExpiredError();
   }
   if (!res.ok) {
     const errorData = await res.json().catch(() => ({}));

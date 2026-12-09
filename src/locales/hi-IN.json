@@ -489,7 +489,18 @@
     "readingMode": "पठन मोड",
     "editingMessageWarning": "सहेजने पर यह संदेश और इसके बाद का सब कुछ एक नए जवाब से बदल जाएगा। मौजूदा जवाब रखने के लिए, पहले उससे एक शाखा बनाएँ।",
     "maxConcurrent": "एक साथ अधिकतम 2 बातचीत चल सकती हैं। किसी दूसरी के पूरा होने तक प्रतीक्षा करें।",
-    "imageUnavailable": "छवि उपलब्ध नहीं है। दोबारा भेजने से पहले मूल छवि संलग्न करें।"
+    "imageUnavailable": "छवि उपलब्ध नहीं है। दोबारा भेजने से पहले मूल छवि संलग्न करें।",
+    "uploadFailedFiles": "Some files failed to upload. Remove them before sending.",
+    "uploadInProgress": "Files are still uploading. Send again when they finish.",
+    "imageReadFailed": "Could not read image: {name}",
+    "stopPending": "Stopping is still in progress. Please wait for the backend to finish.",
+    "stopUnconfirmed": "Unable to confirm that generation stopped. Please try again.",
+    "webSearchUnsupported": "This model’s provider does not support web search",
+    "answerPlaceholder": "Type your answer...",
+    "cancelUnconfirmed": "Turn cancellation could not be confirmed",
+    "permissionSessionMissing": "Permission session unavailable",
+    "think": "Think",
+    "authExpired": "Your sign-in has expired"
   },
   "header": {
     "newChat": "नई चैट",
@@ -1631,5 +1642,28 @@
     "snapshotAria": "Plan file under review",
     "snapshotTitle": "Plan file under review (read-only snapshot)",
     "close": "Close"
+  },
+  "diffView": {
+    "applied": "Applied",
+    "rejected": "Rejected",
+    "pending": "Pending",
+    "apply": "Apply",
+    "reject": "Reject",
+    "copyDiff": "Copy diff",
+    "original": "Original",
+    "modified": "Modified"
+  },
+  "codePanel": {
+    "preview": "Artifact Preview",
+    "loadingContent": "Loading file content...",
+    "fileTree": "Document file tree",
+    "explorer": "Explorer",
+    "refresh": "Refresh",
+    "loading": "Loading...",
+    "noFiles": "No files loaded",
+    "copied": "Copied",
+    "copy": "Copy",
+    "download": "Download",
+    "closePanel": "Close panel"
   }
 }

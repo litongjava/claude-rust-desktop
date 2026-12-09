@@ -528,7 +528,18 @@
     "export": "导出",
     "promptSuggestions": "提示建议",
     "maxConcurrent": "最多同时进行 2 个对话，请等待其他对话完成",
-    "imageUnavailable": "图片已不可用。请重新附上原图后再发送。"
+    "imageUnavailable": "图片已不可用。请重新附上原图后再发送。",
+    "uploadFailedFiles": "有文件上传失败，请先删除失败文件后再发送",
+    "uploadInProgress": "文件仍在上传中，请稍等完成后再发送",
+    "imageReadFailed": "无法读取图片：{name}",
+    "stopPending": "正在停止，请等待后端完成。",
+    "stopUnconfirmed": "无法确认已停止生成，请重试。",
+    "webSearchUnsupported": "当前模型的供应商不支持网页搜索",
+    "answerPlaceholder": "输入你的回答…",
+    "cancelUnconfirmed": "无法确认本轮已取消",
+    "permissionSessionMissing": "权限请求所属的会话不可用",
+    "think": "思考",
+    "authExpired": "登录已失效"
   },
   "header": {
     "newChat": "新建对话",
@@ -1631,5 +1642,28 @@
     "snapshotAria": "所审阅的计划文件",
     "snapshotTitle": "所审阅的计划文件（只读快照）",
     "close": "关闭"
+  },
+  "diffView": {
+    "applied": "已应用",
+    "rejected": "已拒绝",
+    "pending": "待处理",
+    "apply": "应用",
+    "reject": "拒绝",
+    "copyDiff": "复制差异",
+    "original": "原始",
+    "modified": "修改后"
+  },
+  "codePanel": {
+    "preview": "预览",
+    "loadingContent": "正在加载文件内容…",
+    "fileTree": "文档文件树",
+    "explorer": "资源管理器",
+    "refresh": "刷新",
+    "loading": "加载中…",
+    "noFiles": "没有已加载的文件",
+    "copied": "已复制",
+    "copy": "复制",
+    "download": "下载",
+    "closePanel": "关闭面板"
   }
 }

@@ -1,3 +1,4 @@
+import { useI18n } from '../hooks/useI18n';
 import React, { useState, useEffect, useMemo } from 'react';
 import { Copy, Check, ChevronDown, ChevronRight, FileCode, X, CheckCircle } from 'lucide-react';
 import { copyToClipboard } from '../utils/clipboard';
@@ -79,6 +80,7 @@ const DiffViewer: React.FC<DiffViewerProps> = ({
   onApply,
   onReject,
 }) => {
+  const { t } = useI18n();
   const [isDark, setIsDark] = useState(false);
   const [copied, setCopied] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
@@ -161,20 +163,20 @@ const DiffViewer: React.FC<DiffViewerProps> = ({
     if (status === 'applied') {
       return (
         <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-medium ${isDark ? 'bg-green-900/40 text-green-400 border border-green-700/50' : 'bg-green-100 text-green-700 border border-green-300'}`}>
-          Applied
+          {t('diffView.applied')}
         </span>
       );
     }
     if (status === 'rejected') {
       return (
         <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-medium ${isDark ? 'bg-red-900/40 text-red-400 border border-red-700/50' : 'bg-red-100 text-red-700 border border-red-300'}`}>
-          Rejected
+          {t('diffView.rejected')}
         </span>
       );
     }
     return (
       <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-medium ${isDark ? 'bg-yellow-900/40 text-yellow-400 border border-yellow-700/50' : 'bg-yellow-100 text-yellow-700 border border-yellow-300'}`}>
-        Pending
+        {t('diffView.pending')}
       </span>
     );
   };
@@ -207,33 +209,33 @@ const DiffViewer: React.FC<DiffViewerProps> = ({
                 className={`flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-sans font-medium transition-colors ${isDark ? 'bg-green-800/40 hover:bg-green-700/60 text-green-400' : 'bg-green-100 hover:bg-green-200 text-green-700'}`}
               >
                 <CheckCircle size={12} />
-                Apply
+                {t('diffView.apply')}
               </button>
               <button
                 onClick={(e) => { e.stopPropagation(); onReject?.(); }}
                 className={`flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-sans font-medium transition-colors ${isDark ? 'bg-red-800/40 hover:bg-red-700/60 text-red-400' : 'bg-red-100 hover:bg-red-200 text-red-700'}`}
               >
                 <X size={12} />
-                Reject
+                {t('diffView.reject')}
               </button>
             </>
           )}
           {status === 'applied' && (
             <span className={`text-[11px] font-sans ${isDark ? 'text-green-500' : 'text-green-600'}`}>
               <CheckCircle size={12} className="inline mr-1" />
-              Applied
+              {t('diffView.applied')}
             </span>
           )}
           {status === 'rejected' && (
             <span className={`text-[11px] font-sans ${isDark ? 'text-red-400' : 'text-red-500'}`}>
               <X size={12} className="inline mr-1" />
-              Rejected
+              {t('diffView.rejected')}
             </span>
           )}
           <button
             onClick={(e) => { e.stopPropagation(); handleCopy(); }}
             className={`p-1 rounded transition-colors ${isDark ? 'hover:bg-[#404040] text-[#999]' : 'hover:bg-[#e8e8e4] text-[#666]'}`}
-            title="Copy diff"
+            title={t('diffView.copyDiff')}
           >
             {copied ? <Check size={12} /> : <Copy size={12} />}
           </button>
@@ -245,8 +247,8 @@ const DiffViewer: React.FC<DiffViewerProps> = ({
         <div className="flex flex-col">
           {/* Column headers */}
           <div className={`flex text-[10px] font-sans font-medium ${isDark ? 'bg-[#252525] text-[#888] border-b border-[#333]' : 'bg-[#f0f0eb] text-[#777] border-b border-[#e0e0dd]'}`}>
-            <div className="flex-1 px-3 py-1 border-r border-inherit">Original</div>
-            <div className="flex-1 px-3 py-1">Modified</div>
+            <div className="flex-1 px-3 py-1 border-r border-inherit">{t('diffView.original')}</div>
+            <div className="flex-1 px-3 py-1">{t('diffView.modified')}</div>
           </div>
 
           {/* Dual pane scrollable area */}

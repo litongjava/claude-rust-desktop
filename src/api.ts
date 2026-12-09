@@ -1,5 +1,5 @@
 import { expandSnapshotParts, SNAPSHOT_PARTS_QUERY } from './utils/snapshotParts';
-import { handleUnauthorized } from './utils/login';
+import { authExpiredError, handleUnauthorized } from './utils/login';
 import { readChatResponseError, formatChatStreamError } from './utils/chatErrors';
 import { pendingMarkerLength } from './utils/streamMarkers';
 import { processMetadata, restoreProcessMetadata } from './features/trajectory/model';
@@ -151,7 +151,7 @@ async function request(path: string, options: RequestInit = {}) {
   const res = await fetch(url, { ...options, headers });
   if (res.status === 401) {
     handleUnauthorized();
-    throw new Error('认证失效');
+    throw authExpiredError();
   }
   if (!res.ok) {
     const errorData = await res.json().catch(() => ({}));
@@ -947,7 +947,7 @@ export async function exportConversation(id: string): Promise<void> {
   });
   if (res.status === 401) {
     handleUnauthorized();
-    throw new Error('认证失效');
+    throw authExpiredError();
   }
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
@@ -1451,7 +1451,7 @@ export async function uploadFile(
     xhr.addEventListener('load', () => {
       if (xhr.status === 401) {
         handleUnauthorized();
-        reject(new Error('认证失效'));
+        reject(authExpiredError());
         return;
       }
       const raw = xhr.responseText || '';
