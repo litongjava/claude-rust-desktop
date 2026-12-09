@@ -293,6 +293,8 @@ cargo test --locked -p deepseek-code-cli --test worker_sessions prompt_submit_st
 
 9. 两种工具布局中，成功发送的消息都显示 `● #N SendMessage(收件人,queued)`，收到的通知显示 `● Message from Agent (发件人) · queued`，两者在 `⎿` 后保留全文。没有发件人名称时显示会话 ID。在 compact 布局下，普通工具默认一行；Read 显示 `(click to preview)`，缩窄窗口时长路径按终端列宽缩成 `...)` 并保留提示。点击预览应读到最后一行，再次点击恢复原样。
 
+10. 两种布局中的 `McpInstall` 默认都只显示一行，例如 `McpInstall(mobile-mcp, Mobile MCP, stdio)`。点击标题，先看到本次实际传入的完整 JSON（`env` 和 `headers` 保留键名，值隐藏），再看到安装结果或错误。再次点击收起；用 `--resume` 打开同一记录后重复检查。
+
 在同一 Linux PTY 中验证详细记录的以下边界。用本地模型夹具将第二次响应暂停，分别在回合进行中和结束后按 `Ctrl+O`。
 
 - 让 TodoWrite 返回无效状态，再拒绝一次有效调用。点击和详细记录都显示各自的失败或审批决定。成功 Read 的文件中间即使有完整的拒绝提示语，仍能查看其前后两行。
@@ -524,9 +526,11 @@ cargo test --locked -p deepseek-code-cli --bin dcl -- monitor_events_are_queued_
 13. 文件语法错误时这一轮报错退出；删除文件后恢复默认。
 14. 按需加载后的权限：先加载一个需要审批的工具（例如 `Write`），拒绝审批时工具不执行、目标文件不产生，拒绝结果进入下一次请求；审批等待期间取消本轮，不执行工具也不再发起请求。
 15. 请求级一致性：加载后让某个请求先遇到一次可重试错误，同一次逻辑请求的各次 HTTP 尝试携带相同的工具列表；请求快照的工具条目应逐项包含实际发送的名称、说明和参数 schema，token 估算应由该请求体重算得到相同结果；只有下一逻辑请求才按最新加载集合生成新列表，且加载后 schema 字节数确实增长。覆盖 OpenAI 与 Anthropic，并确认 Responses 适配结果。
-16. 实际压缩：先成功加载一个按需工具，执行一次真实压缩后重开会话，首个请求不再带该工具（摘要不能授权），模型重新加载后下一请求恢复。
+16. 实际压缩：先成功加载一个按需工具，执行一次真实压缩后重开会话，首个请求仍带此前成功加载且当前允许的工具，模型可直接调用。摘要文本本身不能授权，新会话也不继承。
 17. Responses 真实进程重启：用隔离数据目录 `config.json` 配置 Responses 适配供应商（模型 `api` 为 `openai-responses`，内置供应商 ID 为 `openai`），真实 `dcl` 进程加载后退出，`--resume` 新进程的首个 Responses 请求应包含此前加载的工具。不要用 `--base-url` 覆盖，它会清除内置供应商 ID。
 18. 命令改开关：在隔离数据目录执行 `dcl config set tools.<name>.enabled|on_demand true|false`，`dcl config show` 的 `tools` 项与文件内容一致；下一次模型请求的工具集合按新开关变化（两个都关的工具不出现且不能加载，只开启用的工具直接出现在请求里）。同一次写入把 `disabled_tools` 里的内置名折算成开关，非内置名保留。交互终端执行 `/tools`，面板以 `Built-in / Skills / Mcp / Plugin` 四个标签打开：`Built-in` 用 `Space` 改“启用”、`Tab` 改“按需加载”，并按 `Files & workspace`、`Shell & system`、`Web & services`、`Agents & delegation`、`Tasks & plans`、`Automation`、`Context & interaction` 分组；未分类的新工具落入 `Other`，`every_builtin_tool_has_one_group` 会在新增工具未归类时失败；切换后只重绘标题行和被改的那一行，**列表其余内容必须仍然可见**（不能只剩标题和一行）；`Skills` 复用技能行；`Mcp` 复用服务器行（启动失败标记在行上，详情里给首行错误）；`Plugin` 只列插件包。关闭面板后文件与面板一致；非终端下 `/tools` 打印文本清单。`/skills` 打开同款整页面板（`Installed / Errors / Stats`，只含技能）；`/plugins` 打开同款面板但只列插件包；`/skills state`、`dcl config set tools...` 的脚本路径不变。`crates/cli/src/tool_settings.rs` 的单元测试覆盖只改一个开关、双关、迁移保留非内置名和非法输入；`plugins_panel::tests`（`cargo test --locked -p deepseek-code-cli --bin dcl plugins_panel::tests`）覆盖三种标题的标签栏、scope 过滤、插件统计和 MCP 失败标记。
+
+   在 `/tools` → `Built-in` → `MCP` 检查 `ListMcpResources`、`ReadMcpResource` 和 `McpInstall` 默认只开按需加载。在一个模式用 `McpInstall` 注册本地测试服务，确认本轮后续请求能调用它；切换模式应不可用，直到在该模式执行 `/mcp enable <id>`。
 
    在隔离的数据目录放一个无法读取的会话库（例如删掉其 `deepseek_code_manifest` 表），另用当前版本建会话。输入 `/tools` 后应立即显示 Built-in，可用上下键、Space、Tab，Esc 回到提示符。切到 Skills、Mcp 和 Plugin 时不报错：提示跳过的会话数，并保留可读会话的使用次数和最近使用时间。`usage_shard_tests::missing_manifest_retains_healthy_skill_usage` 与 `missing_manifest_retains_healthy_mcp_usage`（`cargo test --locked -p deepseek-code-core --lib usage_shard_tests`）覆盖技能和 MCP 两次扫描。
 

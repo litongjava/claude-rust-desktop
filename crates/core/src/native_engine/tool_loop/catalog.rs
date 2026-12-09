@@ -1,5 +1,6 @@
 //! Which tools a request offers, and how the model loads the others.
 use super::*;
+use crate::mcp::tool_executor::is_resource_tool;
 
 /// Tools the model loaded with ToolLoad, in the order they were first loaded.
 /// Membership is a set so a repeated load neither moves a tool nor advertises
@@ -97,6 +98,7 @@ pub(super) fn agent_type_listing(
 /// Every built-in tool as the Code profile presents it, for the tool settings.
 pub fn builtin_tool_catalog() -> Vec<crate::tools::ToolDefinition> {
     let mut tools = get_tool_definitions();
+    tools.extend(crate::mcp::McpToolRegistry::resource_definitions().into_iter().map(crate::tools::ToolDefinition::from));
     tools.extend(delegation::definitions());
     tools.push(script_workflow::definition());
     tools = adapt_tools(tools, crate::prompt::PromptProfile::Code);
@@ -172,12 +174,7 @@ pub(crate) async fn discover_mcp_tools(
                 "MCP tool conflicts with native tool: {}",
                 tool.name
             );
-            Ok(crate::tools::ToolDefinition {
-                summary: None,
-                name: tool.name,
-                description: tool.description,
-                input_schema: tool.input_schema,
-            })
+            Ok(tool.into())
         })
         .collect::<Result<Vec<_>>>()?;
     Ok((tools, read_only))
@@ -603,7 +600,7 @@ impl ToolLoopExecutor {
             }
         };
         let mut catalog = self.builtin_catalog();
-        catalog.extend(self.mcp_tools.iter().cloned());
+        catalog.extend(self.mcp_tools.iter().filter(|tool| !is_resource_tool(&tool.name)).cloned());
         let catalog = customization.described(catalog);
         let exposed = self.exposed_tools.clone().unwrap_or_default();
         let mut loaded = Vec::new();
@@ -715,6 +712,10 @@ impl ToolLoopExecutor {
     /// policy and before MCP or the user's own tools are added.
     pub(super) fn builtin_catalog(&self) -> Vec<crate::tools::ToolDefinition> {
         let mut tools = get_tool_definitions();
+        tools.extend(self.mcp_tools.iter().filter(|tool| is_resource_tool(&tool.name)).cloned());
+        if self.mcp_registry.is_none() || self.delegation_depth != 0 || self.mode_override.is_some() {
+            tools.retain(|tool| tool.name != "McpInstall");
+        }
         if !self.permission_host_available {
             // Asking the user needs a host that can answer. A non-interactive
             // run must not be offered a tool that can only time out.
@@ -879,6 +880,7 @@ impl ToolLoopExecutor {
         tools.extend(
             self.mcp_tools
                 .iter()
+                .filter(|tool| !is_resource_tool(&tool.name))
                 .filter(|tool| !customization.is_disabled(&tool.name))
                 .filter(|tool| match crate::mcp::states::server_of(&tool.name) {
                     None => true,
@@ -1063,6 +1065,7 @@ impl ToolLoopExecutor {
             .as_ref()
             .map_or(0, |registry| registry.generation());
         self.mcp_tools.clear();
+        self.builtin_names.take();
         self.mcp_read_only_tools.clear();
         if let Some(registry) = &self.mcp_registry {
             let (tools, read_only) = discover_mcp_tools(registry).await?;

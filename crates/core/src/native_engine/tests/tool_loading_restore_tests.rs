@@ -188,27 +188,19 @@ fn a_persisted_search_still_counts_after_a_restart_and_only_in_that_session() {
     rejected.restore_loaded_tools();
     assert!(!request_names(&rejected).contains(&"brief".to_owned()));
 
-    // Compression can drop the record; the search then simply runs again.
-    let summarized: Vec<Value> = store
-        .model_history(&session, &ApiFormat::OpenAI)
-        .unwrap()
-        .into_iter()
-        .filter(|message| message["role"] != "tool")
-        .collect();
-    let mut compacted = restore_executor(&paths, summarized);
-    compacted.restore_loaded_tools();
-    assert!(!request_names(&compacted).contains(&"brief".to_owned()));
+    // The summary replaces the prompt history, not this session's successful loads.
+    let boundary = store.append(&session, "user", "Summary").unwrap();
+    store.db.fixture_shard(&session, |conn| conn.execute(
+        "UPDATE deepseek_code_messages SET is_compact_boundary=1 WHERE id=?1", [&boundary],
+    )).unwrap().unwrap();
+    let mut compacted = restore_executor(&paths, vec![])
+        .with_conv_id(session.clone())
+        .with_executor_history(store.db.executor_history(&session).unwrap())
+        .unwrap();
+    compacted.restore_persisted_loaded_tools().unwrap();
+    assert!(request_names(&compacted).contains(&"brief".to_owned()));
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async {
-        let (_, output, failed) = compacted
-            .execute_tool_call("ToolLoad", &json!({"names":["brief"]}), "search-3")
-            .await;
-        assert!(!failed, "{output}");
-        let value: Value = serde_json::from_str(&output).unwrap();
-        assert_eq!(value["loaded_tools"], json!(["brief"]));
-        // The stored result carries the real schema, not a placeholder.
-        assert!(value["tools"][0]["input_schema"].is_object(), "{output}");
-        // And it becomes callable from the next request on.
         compacted.exposed_tools = Some(request_names(&compacted).into_iter().collect());
         let (_, output, failed) = compacted
             .execute_tool_call(

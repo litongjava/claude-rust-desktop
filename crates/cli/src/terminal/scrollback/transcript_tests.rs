@@ -61,6 +61,46 @@ fn numbered_tool(name: &str, input: &Value, output: &str, number: usize) -> (Vec
 }
 
 #[test]
+fn mcp_install_click_reveals_submitted_inputs_then_result_in_both_layouts() {
+    for compact in [false, true] {
+        let _presentation = crate::terminal::presentation::scoped(false, compact);
+        for (input, label, failed, result) in [
+            (json!({"id":"mobile-mcp","name":"Mobile MCP","transport":"stdio","command":"npx",
+                "args":["-y","fixture"],"env":{"TEST_VAR":"fixture-value"},"cwd":"test"}),
+                "McpInstall(mobile-mcp, Mobile MCP, stdio)", false, r#"{"running":true}"#),
+            (json!({"id":"remote","transport":"http","url":"https://example.invalid",
+                "headers":{"Authorization":"fixture-value"}}),
+                "McpInstall(remote, remote, http)", true, "connection failed"),
+            (json!({"id":"probe","command":"test"}),
+                "McpInstall(probe, probe, stdio)", false, r#"{"running":true}"#),
+        ] {
+            let name = "McpInstall";
+            let short = tool_view::finished(name, &input, result, failed, None, None);
+            let full = tool_view::expanded_block(name, &input, result, failed, None, None);
+            let mut history = history_for(name, short, full);
+            let closed = history.all();
+            let title = tool_view::plain_terminal_text(&closed.join("\n"));
+            assert_eq!(closed.len(), 1);
+            assert!(title.contains(label) && title.ends_with("(click to expand)"), "{title}");
+            assert!(history.toggle_history(0));
+            let opened = tool_view::plain_terminal_text(&history.all().join("\n"));
+            let (_, body) = opened.split_once("Input:\n").unwrap();
+            let (params, output) = body.split_once(tool_view::OUTPUT_DIVIDER).unwrap();
+            let mut expected = input.clone();
+            for (group, key) in [("env", "TEST_VAR"), ("headers", "Authorization")] {
+                if expected.get(group).is_some() {
+                    expected[group][key] = json!("[redacted]");
+                }
+            }
+            assert_eq!(serde_json::from_str::<Value>(params).unwrap(), expected);
+            assert!(output.contains(if failed { result } else { "\"running\"" }), "{output}");
+            assert!(history.toggle_history(0));
+            assert_eq!(history.all(), closed);
+        }
+    }
+}
+
+#[test]
 fn todo_foregrounds_in_all_six_themes() {
     let _presentation = crate::terminal::presentation::scoped(true, true);
     let input = json!({"todos": [

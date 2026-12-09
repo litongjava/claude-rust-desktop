@@ -163,6 +163,13 @@ pub fn label(name: &str, input: &Value, workspace: Option<&std::path::Path>) -> 
     if name == deepseek_code_core::tools::TOOL_LOAD_NAME {
         return super::progress::tool_load_label(input, 80);
     }
+    if name == "McpInstall" {
+        let id = input["id"].as_str().unwrap_or("?");
+        let server = input["name"].as_str().unwrap_or(id);
+        let transport = input["transport"].as_str().unwrap_or("stdio");
+        let field = |s: &str| super::progress::single_line(&plain_terminal_text(s));
+        return format!("McpInstall({}, {}, {})", field(id), field(server), field(transport));
+    }
     if name == "Skill" {
         if let Some(skill) = input["skill"].as_str().or_else(|| input["name"].as_str()) {
             return format!("Skill({})", printable(skill));
@@ -968,7 +975,7 @@ pub fn finished(
     if let Some(lines) = sent_message(name, input, output, failed) {
         return lines;
     }
-    if super::presentation::current().compact {
+    if name == "McpInstall" || super::presentation::current().compact {
         compact::finished(name, input, output, failed, _elapsed, workspace)
     } else {
         default::finished(name, input, output, failed, _elapsed, workspace)
@@ -1008,6 +1015,42 @@ pub const COLLAPSE_HINT: &str = "     (click to collapse)";
 /// Muted horizontal rule placed above a tool's expanded output to separate it
 /// visually from a multi-line command or header.
 pub(super) const OUTPUT_DIVIDER: &str = "  ────────────────────────────────────────";
+
+fn expanded_header(
+    name: &str,
+    input: &Value,
+    output: &str,
+    failed: bool,
+    workspace: Option<&std::path::Path>,
+) -> Vec<Line> {
+    if let Some(lines) = compact::expanded_shell_header(name, input, failed) {
+        return lines;
+    }
+    let mut lines = vec![change_view::tool_call(
+        &result_label(name, input, output, workspace),
+        if failed { "error" } else { "" },
+        failed,
+    )];
+    if name == "McpInstall" {
+        let mut shown = input.clone();
+        for key in ["env", "headers"] {
+            if let Some(field) = shown.get_mut(key) {
+                if let Some(map) = field.as_object_mut() {
+                    for value in map.values_mut() {
+                        *value = Value::from("[redacted]");
+                    }
+                } else {
+                    *field = Value::from("[redacted]");
+                }
+            }
+        }
+        lines.push(change_view::muted("  Input:"));
+        lines.extend(format!("{shown:#}").lines().map(|row| {
+            change_view::styled(&format!("  {row}"), change_view::Style::CommandContinuation)
+        }));
+    }
+    lines
+}
 
 pub(super) fn elapsed_collapse_line(elapsed: Option<Duration>) -> Line {
     match elapsed {

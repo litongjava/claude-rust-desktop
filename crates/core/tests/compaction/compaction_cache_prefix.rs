@@ -408,13 +408,12 @@ async fn tool_loop_prefix(api: &'static str, automatic: bool) {
             // The next main request sees a different catalog. Replaying the
             // first successful snapshot would therefore also fail this test.
             let mut settings = customization::Customization::default();
-            settings.tool_loading.insert(
-                "NotebookEdit".into(),
-                customization::ToolLoading {
+            for name in ["NotebookEdit", "ListMcpResources", "ReadMcpResource"] {
+                settings.tool_loading.insert(name.into(), customization::ToolLoading {
                     enabled: true,
                     on_demand: false,
-                },
-            );
+                });
+            }
             customization::save(&data_dir, &settings, &[]).unwrap();
         }
         async move {

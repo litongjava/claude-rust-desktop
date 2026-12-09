@@ -15,6 +15,16 @@ pub struct McpToolDefinition {
     pub server_name: String,
 }
 
+pub(crate) fn is_resource_tool(name: &str) -> bool {
+    matches!(name, "ListMcpResources" | "ReadMcpResource")
+}
+
+impl From<McpToolDefinition> for crate::tools::ToolDefinition {
+    fn from(tool: McpToolDefinition) -> Self {
+        Self { summary: None, name: tool.name, description: tool.description, input_schema: tool.input_schema }
+    }
+}
+
 impl McpToolDefinition {
     pub fn is_read_only(&self) -> bool {
         // The Codex REPL advertises even arbitrary JS and kernel resets as read-only.
@@ -35,7 +45,7 @@ impl McpToolDefinition {
 }
 
 pub struct McpToolRegistry {
-    manager: Arc<McpServerManager>,
+    pub(super) manager: Arc<McpServerManager>,
     ide: Option<Arc<crate::services::ide::IdeClient>>,
     sdk: Option<Arc<super::sdk::Runtime>>,
     #[allow(dead_code)]
@@ -109,11 +119,7 @@ impl McpToolRegistry {
         if server_id == "ide" {
             return self.ide.is_some();
         }
-        if self.sdk.as_ref().is_some_and(|sdk| {
-            sdk.names()
-                .iter()
-                .any(|name| name == server_id || normalize_name(name) == server_id)
-        }) {
+        if self.sdk_has_server(server_id) {
             return true;
         }
         self.manager
@@ -127,10 +133,12 @@ impl McpToolRegistry {
             })
     }
 
-    pub async fn get_all_tools(&self) -> Result<Vec<McpToolDefinition>> {
-        let manager = &self.manager;
-        let servers = manager.list_servers_full().await;
-        let mut all_tools = vec![
+    pub(super) fn sdk_has_server(&self, id: &str) -> bool {
+        self.sdk.as_ref().is_some_and(|sdk| sdk.names().iter().any(|name| name == id || normalize_name(name) == id))
+    }
+
+    pub(crate) fn resource_definitions() -> Vec<McpToolDefinition> {
+        vec![
             McpToolDefinition {
                 name: "ListMcpResources".into(),
                 description:
@@ -148,8 +156,13 @@ impl McpToolRegistry {
                 annotations: None,
                 server_name: "MCP resources".into(),
             },
-        ];
+        ]
+    }
 
+    pub async fn get_all_tools(&self) -> Result<Vec<McpToolDefinition>> {
+        let manager = &self.manager;
+        let servers = manager.list_servers_full().await;
+        let mut all_tools = Self::resource_definitions();
         for server in servers {
             if (!server.config.enabled && !manager.is_mode_enabled(&server.config.id))
                 || !server.status.running
@@ -266,7 +279,7 @@ impl McpToolRegistry {
                 .find(|server| server.config.id == id)
                 .ok_or_else(|| anyhow::anyhow!("MCP server not found: {id}"))?;
             anyhow::ensure!(
-                server.config.enabled && server.status.running,
+                (server.config.enabled || manager.is_mode_enabled(id)) && server.status.running,
                 "MCP server is disabled or stopped"
             );
             let connector = server

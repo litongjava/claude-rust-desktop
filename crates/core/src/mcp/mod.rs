@@ -12,6 +12,7 @@ pub mod composio;
 pub mod control;
 pub mod elicitation;
 pub mod extension_watch;
+pub(crate) mod install;
 mod reload;
 pub mod presentation;
 pub mod states;

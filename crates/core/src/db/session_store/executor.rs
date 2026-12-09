@@ -98,8 +98,6 @@ impl ExecutorHistory {
                 "SELECT coalesce(t.model_output,t.output) FROM deepseek_code_tool_calls t JOIN deepseek_code_messages m ON m.id=t.message_id
                  WHERE m.conversation_id=?1 AND m.role='assistant'
                    AND t.name='ToolLoad' AND t.is_error=0 AND t.output IS NOT NULL
-                   AND m.sort_order >= COALESCE((SELECT MAX(sort_order) FROM deepseek_code_messages
-                       WHERE conversation_id=?1 AND is_compact_boundary=1), -1)
                  ORDER BY m.sort_order ASC, t.sort_order ASC",
             )?;
             let rows = query.query_map([id], |r| r.get(0))?;

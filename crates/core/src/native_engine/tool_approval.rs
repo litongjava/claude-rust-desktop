@@ -124,6 +124,7 @@ impl ToolLoopExecutor {
                 | "ApplyPatch"
                 | "SearchReplace"
                 | "GlobReplace"
+                | "McpInstall"
                 | "Delete"
         ) || self.is_plan_document_tool(tool, input)
         {

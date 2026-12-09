@@ -820,14 +820,14 @@ pub(super) const EXPAND_HINT: &str = " (click to expand)";
 pub(super) const PREVIEW_HINT: &str = " (click to preview)";
 
 pub(super) fn disclosure_hint(line: &Line) -> Option<&str> {
-    if !super::presentation::current().compact {
+    let last = line.0.last()?;
+    if !matches!(last.text.as_str(), EXPAND_HINT | PREVIEW_HINT) || !matches!(last.style, Style::Muted) {
         return None;
     }
-    let last = line.0.last()?;
-    match last.text.as_str() {
-        EXPAND_HINT | PREVIEW_HINT if matches!(last.style, Style::Muted) => Some(&last.text),
-        _ => None,
-    }
+    // Installations use one clickable row even in the default preview layout.
+    (super::presentation::current().compact
+        || line.0.iter().any(|s| matches!(s.style, Style::ToolName) && s.text == "McpInstall"))
+        .then_some(last.text.as_str())
 }
 
 pub(super) fn disclosure_header(mut line: Line, hint: &str) -> Line {

@@ -184,6 +184,34 @@ fn stdio_server(root: &Path) {
 }
 
 #[tokio::test]
+async fn sdk_mcp_install_requires_approval_and_exposes_the_server_in_the_same_turn() {
+    let root = tempfile::tempdir().unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../core/tests/fixtures/live-mcp.cjs");
+    let server = start_server(false, vec![
+        ("ToolLoad", json!({"names":["McpInstall"]})),
+        ("McpInstall", json!({"id":"probe","command":"node","args":[fixture],"env":{"REVISION":"local probe"}})),
+        ("mcp__probe__probe", json!({})),
+    ]).await;
+    let mut client = Client::start(root.path(), &server, &["--permission-mode", "ask"]);
+    assert_eq!(initialize(&mut client, json!([]), json!({})).await["response"]["subtype"], "success");
+    client.send(user("Register the local probe and call it")).await;
+    let (result, frames) = drive(&mut client, "").await;
+    assert_eq!(result["is_error"], false, "{result}");
+    assert!(frames.iter().any(|f| f["request"]["subtype"] == "can_use_tool" && f["request"]["tool_name"] == "McpInstall"));
+    assert!(!frames.iter().any(|f| f["type"] == "tool_result" && f["is_error"] == true));
+    {
+        let requests = server.fixture.requests.lock().unwrap();
+        assert_eq!(requests.len(), 4);
+        let offers = |index: usize, name: &str| requests[index]["tools"].as_array().unwrap().iter().any(|t| t["function"]["name"] == name);
+        assert!(!offers(0, "McpInstall"));
+        assert!(offers(1, "McpInstall"));
+        assert!(!offers(1, "mcp__probe__probe"));
+        assert!(offers(2, "mcp__probe__probe"));
+    }
+    assert!(client.finish().await.0.success());
+}
+
+#[tokio::test]
 async fn sdk_mcp_discovery_calls_resources_hooks_permissions_and_stdio_share_real_turns() {
     for anthropic in [false, true] {
         let root = tempfile::tempdir().unwrap();
@@ -193,6 +221,7 @@ async fn sdk_mcp_discovery_calls_resources_hooks_permissions_and_stdio_share_rea
             vec![
                 ("mcp__first__echo", json!({"value":"ONE"})),
                 ("mcp__second__echo", json!({"value":"TWO"})),
+                ("ToolLoad", json!({"names":["ListMcpResources","ReadMcpResource"]})),
                 ("ListMcpResources", json!({"server_id":"sdk:first"})),
                 (
                     "ReadMcpResource",
@@ -241,6 +270,13 @@ async fn sdk_mcp_discovery_calls_resources_hooks_permissions_and_stdio_share_rea
         assert!(statuses.iter().any(|s| s["name"] == "first" && s["status"] == "connected"), "{system}");
         let requests = server.fixture.requests.lock().unwrap();
         let tools = requests[0]["tools"].as_array().unwrap();
+        for name in ["ListMcpResources", "ReadMcpResource"] {
+            let offered = |body: &Value| body["tools"].as_array().unwrap().iter().filter(|tool| {
+                if anthropic { tool["name"] == name } else { tool["function"]["name"] == name }
+            }).count();
+            assert_eq!(offered(&requests[0]), 0, "{name} must be deferred");
+            assert_eq!(offered(&requests[3]), 1, "{name} must be exposed once after ToolLoad");
+        }
         for name in ["mcp__first__echo", "mcp__second__echo", "mcp__native__stdio_echo"] {
             let tool = tools
                 .iter()

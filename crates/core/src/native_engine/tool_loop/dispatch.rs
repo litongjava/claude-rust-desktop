@@ -566,6 +566,18 @@ impl ToolLoopExecutor {
             return CallStep::Finished(self.execute_tool_load(tool_input).await);
         }
 
+        if tool_name == "McpInstall" {
+            let result = match &self.mcp_registry {
+                Some(registry) if self.delegation_depth == 0 && self.mode_override.is_none() =>
+                    registry.install(tool_input, std::path::Path::new(&self.workspace_cwd)).await,
+                _ => Err(anyhow!("McpInstall requires the main session's MCP manager")),
+            };
+            return CallStep::Finished(match result {
+                Ok(value) => (tool_input.clone(), value.to_string(), false),
+                Err(error) => (tool_input.clone(), format!("{error:#}"), true),
+            });
+        }
+
         if tool_name == crate::tools::context_search::NAME {
             let result = match self.session_search_storage() {
                 Some(history) => {
@@ -757,7 +769,12 @@ impl ToolLoopExecutor {
         }
 
         if let Some(ref registry) = self.mcp_registry {
-            if let Some(server) = crate::mcp::states::server_of(tool_name) {
+            let target = if crate::mcp::tool_executor::is_resource_tool(tool_name) {
+                tool_input["server_id"].as_str().map(|id| id.strip_prefix("sdk:").unwrap_or(id))
+            } else {
+                crate::mcp::states::server_of(tool_name)
+            };
+            if let Some(server) = target {
                 let state = match self
                     .search_config_path
                     .as_deref()

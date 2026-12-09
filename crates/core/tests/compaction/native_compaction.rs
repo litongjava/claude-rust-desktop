@@ -161,8 +161,8 @@ async fn fixture_with_steer(mode: u8, steer: Option<String>) -> Fixture {
                 QueueMode::Steer, QueueOrigin::User).unwrap();
         }
         let read_fixture = read_fixture.clone();
-        let step = captured.lock().unwrap().len();
-        let first = step == 0;
+        let first = captured.lock().unwrap().is_empty();
+        let list = mode == 5 && first && headers["x-dcl-request-kind"] == "turn";
         if mode == 4 {
             // The Responses adapter sends the same filtered list: the tool the
             // fixture enabled, never an on-demand one nobody loaded.
@@ -170,16 +170,6 @@ async fn fixture_with_steer(mode: u8, steer: Option<String>) -> Fixture {
             assert!(names.contains(&"ImageGenerate"), "{names:?}");
             assert!(names.contains(&"Read"), "{names:?}");
             assert!(!names.contains(&"ListDir"), "{names:?}");
-        }
-        if mode == 5 {
-            // Step 0 is the compaction exchange; the first turn request follows
-            // it with no restored load, and the search adds the tool from the
-            // next request on.
-            let names: Vec<String> = body["tools"].as_array().map(|tools| tools.iter().filter_map(|tool| tool["name"].as_str().map(str::to_owned)).collect()).unwrap_or_default();
-            match step {
-                1 => assert!(!names.contains(&"ListDir".to_owned()), "{names:?}"),
-                _ => assert!(names.contains(&"ListDir".to_owned()), "{names:?}"),
-            }
         }
         captured.lock().unwrap().push(body);
         async move {
@@ -195,20 +185,16 @@ async fn fixture_with_steer(mode: u8, steer: Option<String>) -> Fixture {
             let reply = if host_summary { "HOST_SNAPSHOT_SUMMARY" } else { "done" };
             let output = if let Some(index) = next_read {
                 json!([call(&format!("host-read-{index}"), "Read", json!({"file_path":read_fixture, "offset":index + 1, "limit":1, "allow_large":true}))])
-            } else if mode == 5 {
-                match step {
-                    1 => json!([call("search-1", "ToolLoad", json!({"names":["ListDir"]}))]),
-                    2 => json!([call("list-1", "ListDir", json!({"path":"."}))]),
-                    _ => json!([{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}]),
-                }
+            } else if list {
+                json!([call("list-1", "ListDir", json!({"path":read_fixture.parent().unwrap()}))])
             } else if mode == 4 && first {
                 json!([{"type":"function_call","id":"fc-image","call_id":"call-image","name":"ImageGenerate","arguments":json!({"prompt":"Create an icon","file_path":"assets/图标.png"}).to_string()}])
             } else {
                 json!([{"type":"message","role":"assistant","content":[{"type":"output_text","text":reply}]}])
             };
             let data = json!({"type":"response.completed","response":{"id":"response","status":"completed","output":output,"usage":{"input_tokens":80,"output_tokens":1}}});
-            let tool_step = read || (mode == 4 && first) || (mode == 5 && step <= 2);
-            let delta = if tool_step { String::new() } else { format!("event: response.output_text.delta\ndata: {}\n\n", json!({"type":"response.output_text.delta","delta":reply})) };
+            let tool_step = read || (mode == 4 && first) || list;
+            let delta = if list { format!("event: response.output_item.done\ndata: {}\n\n", json!({"type":"response.output_item.done","item":output[0]})) } else if tool_step { String::new() } else { format!("event: response.output_text.delta\ndata: {}\n\n", json!({"type":"response.output_text.delta","delta":reply})) };
             ([("Content-Type", "text/event-stream")], format!("{delta}event: response.completed\ndata: {data}\n\n")).into_response()
         }
     }));
@@ -1160,11 +1146,9 @@ async fn an_error_response_slower_than_200ms_would_misjudge_the_old_window() {
     server.abort();
 }
 
-/// A real compaction exchange replaces the history that carried a successful
-/// ToolLoad, so the restored session cannot treat the summary as an
-/// authorization; a fresh search loads the tool again for the next request.
+/// The summary replaces visible history, not the session’s successful tool loads.
 #[tokio::test]
-async fn a_compacted_search_record_cannot_authorize_and_a_fresh_search_restores_it() {
+async fn a_compacted_session_calls_its_previously_loaded_tool_without_reloading() {
     let Fixture { dir, store, id, engine, seen, server, .. } = fixture(5).await;
     std::fs::write(dir.path().join("item.txt"), "listing").unwrap();
     let assistant = uuid::Uuid::new_v4().to_string();
@@ -1208,10 +1192,14 @@ async fn a_compacted_search_record_cannot_authorize_and_a_fresh_search_restores_
         "the compaction window must replace the search record: {after:?}"
     );
 
+    seen.lock().unwrap().clear(); // Inspect the new turn independently of compaction traffic.
     store.append(&id, "user", "Continue").unwrap();
-    let request: ChatRequest = serde_json::from_value(json!({"conversation_id":id,"messages":store.model_history(&id,&ApiFormat::OpenAI).unwrap(),"model":"gpt-6-astra","provider_id":"gateway","workspace_path":dir.path(),"max_tokens":8192})).unwrap();
-    let mut events = engine.send_message(request).await.unwrap();
+    let mut turn = store.db.start_turn_timer(&id).unwrap();
+    let assistant_id = turn.ensure_segment().unwrap();
+    let request: ChatRequest = serde_json::from_value(json!({"conversation_id":id,"assistant_message_id":assistant_id,"messages":store.model_history(&id,&ApiFormat::OpenAI).unwrap(),"model":"gpt-6-astra","provider_id":"gateway","workspace_path":dir.path(),"max_tokens":8192})).unwrap();
+    let mut events = engine.send_message_with_history(request, false).await.unwrap();
     let mut errors = Vec::new();
+    let mut executed = Vec::new();
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         while let Some(event) = events.recv().await {
             if let deepseek_code_core::native_engine::tool_loop::EngineEvent::ToolUseDone {
@@ -1223,6 +1211,8 @@ async fn a_compacted_search_record_cannot_authorize_and_a_fresh_search_restores_
             {
                 if is_error {
                     errors.push(format!("{tool_name}: {output}"));
+                } else {
+                    executed.push((tool_name, output));
                 }
             }
         }
@@ -1230,10 +1220,11 @@ async fn a_compacted_search_record_cannot_authorize_and_a_fresh_search_restores_
     .await
     .unwrap();
     assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(executed.len(), 1, "expected only the direct ListDir call: {executed:?}");
+    assert_eq!(executed[0].0, "ListDir");
+    assert!(executed[0].1.contains("item.txt"), "{:?}", executed[0]);
     let requests = seen.lock().unwrap();
-    // The compaction exchange, then the first turn request without the tool,
-    // the request after the fresh search, and the request carrying the listing.
-    assert_eq!(requests.len(), 4, "{requests:#?}");
+    assert_eq!(requests.len(), 2, "expected a direct tool call and its result");
     let names = |body: &Value| -> Vec<String> {
         body["tools"]
             .as_array()
@@ -1245,13 +1236,10 @@ async fn a_compacted_search_record_cannot_authorize_and_a_fresh_search_restores_
             })
             .unwrap_or_default()
     };
-    assert!(!names(&requests[1]).contains(&"ListDir".to_owned()));
-    assert!(names(&requests[2]).contains(&"ListDir".to_owned()));
-    assert!(names(&requests[3]).contains(&"ListDir".to_owned()));
-    assert!(
-        requests[3].to_string().contains("item.txt"),
-        "the restored search did not run the tool"
-    );
+    assert!(names(&requests[0]).contains(&"ListDir".to_owned()));
+    assert!(requests[1]["input"].as_array().unwrap().iter().any(|row|
+        row["type"] == "function_call_output" && row["output"].to_string().contains("item.txt")
+    ), "missing ListDir result in the continuation");
     server.abort();
 }
 

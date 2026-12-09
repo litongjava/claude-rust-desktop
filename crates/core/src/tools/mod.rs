@@ -212,6 +212,7 @@ pub fn get_tool_definitions() -> Vec<ToolDefinition> {
             input_schema: serde_json::json!({"type":"object","properties":{"plugin":{"type":"string"},"command":{"type":"string"},"input":{}},"required":["plugin","command"]}),
         },
         github::definition(),
+        crate::mcp::install::definition(),
         read::definition(),
         ToolDefinition {
             summary: Some("Create a file or replace its whole contents".into()),

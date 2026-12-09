@@ -27,7 +27,7 @@ const FLAG_ONLY: &[(&[&str], &str)] = &[
         "Rows and profile receipts are data; a failed client or statement is returned as an error.",
     ),
     (
-        &["PluginRun", "Skill", "Config", "SyntheticOutput", "brief"],
+        &["PluginRun", "Skill", "Config", "McpInstall", "SyntheticOutput", "brief"],
         "Extension output, instructions, configuration and transformed text are payloads.",
     ),
     (

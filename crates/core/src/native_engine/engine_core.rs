@@ -1623,7 +1623,7 @@ impl QueryEngine {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
                 .is_some();
-            let catalog = crate::native_engine::tool_loop::builtin_catalog_for_session(
+            let mut catalog = crate::native_engine::tool_loop::builtin_catalog_for_session(
                 prompt_profile,
                 true,
                 goal_proposals,
@@ -1633,6 +1633,10 @@ impl QueryEngine {
                 self.permission_host_available
                     .load(std::sync::atomic::Ordering::Relaxed),
             );
+            catalog.extend(mcp_tools.iter().filter(|tool| crate::mcp::tool_executor::is_resource_tool(&tool.name)).cloned());
+            if self.mcp_registry.is_none() {
+                catalog.retain(|tool| tool.name != "McpInstall");
+            }
             let catalog = customization.described(catalog);
             crate::native_engine::tool_loop::loadable_tool_lists(
                 &customization,

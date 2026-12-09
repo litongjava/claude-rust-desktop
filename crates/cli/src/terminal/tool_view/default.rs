@@ -125,13 +125,7 @@ pub(super) fn expanded(
     failed: bool,
     workspace: Option<&std::path::Path>,
 ) -> Vec<Line> {
-    let mut lines = super::compact::expanded_shell_header(name, input, failed).unwrap_or_else(|| {
-        vec![change_view::tool_call(
-            &result_label(name, input, output, workspace),
-            if failed { "error" } else { "" },
-            failed,
-        )]
-    });
+    let mut lines = expanded_header(name, input, output, failed, workspace);
     if let Some(cwd) = reported_cwd(name, output) {
         lines.push(change_view::muted(&format!("  cwd: {cwd}")));
     }

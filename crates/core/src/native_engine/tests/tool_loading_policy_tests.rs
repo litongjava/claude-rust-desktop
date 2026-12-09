@@ -345,21 +345,24 @@ fn persisted_search(root: &std::path::Path, untrusted_only: bool) -> Arc<crate::
             sessions.append(session, "user", "search").unwrap();
             let assistant = sessions.append(session, "assistant", "done").unwrap();
             let success = json!({"success":true,"loaded_tools":["ListDir"]}).to_string();
-            db.fixture_shard(session, |conn| {
-                crate::db::message_repo::insert_tool_call(
-                    conn,
-                    &format!("{session}-search"),
-                    &assistant,
-                    "ToolLoad",
-                    Some("{}"),
-                    Some(&success),
-                    false,
-                    0,
-                )
-            })
-            .unwrap()
-            .unwrap();
-            if untrusted_only && session == "10000000-0000-4000-8000-000000000001" {
+            let untrusted = untrusted_only && session == "10000000-0000-4000-8000-000000000001";
+            if !untrusted {
+                db.fixture_shard(session, |conn| {
+                    crate::db::message_repo::insert_tool_call(
+                        conn,
+                        &format!("{session}-search"),
+                        &assistant,
+                        "ToolLoad",
+                        Some("{}"),
+                        Some(&success),
+                        false,
+                        0,
+                    )
+                })
+                .unwrap()
+                .unwrap();
+            }
+            if untrusted {
                 let boundary = sessions.append(session, "user", "summary").unwrap();
                 db.fixture_shard(session, |conn| {
                     conn.execute(
@@ -423,7 +426,7 @@ async fn provider_loop_durable_search_obeys_current_switches_and_agent_grants() 
 }
 
 #[tokio::test]
-async fn provider_loop_durable_search_ignores_failed_foreign_and_compacted_records() {
+async fn provider_loop_durable_search_ignores_failed_foreign_and_forged_records() {
     for format in ["anthropic", "openai", "responses"] {
         provider_loop_case(format, "restore_untrusted").await;
     }

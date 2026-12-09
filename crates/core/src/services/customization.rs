@@ -423,6 +423,9 @@ impl Customization {
     /// the active mode. A tool the mode selects is always usable, so one that is
     /// off in the settings, or that nothing could load, is resident.
     pub fn loading(&self, name: &str) -> ToolLoading {
+        if crate::mcp::tool_executor::is_resource_tool(name) && self.is_disabled(name) {
+            return ToolLoading { enabled: false, on_demand: false };
+        }
         if name == FILE_EDIT_TOOL_NAME {
             return self.file_edit_loading();
         }
