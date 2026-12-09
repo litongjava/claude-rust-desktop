@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { request as apiRequest } from '../../api/client';
 import { useToolStore } from '../../stores/useToolStore';
 import { useChatStore } from '../../stores/useChatStore';
+import { useI18n } from '../../hooks/useI18n';
 import PlanApprovalDialog, { PlanApprovalRequest, PlanApprovalResponse } from './PlanApprovalDialog';
 
 /** Plan approvals arrive during a turn; between turns a slow check is enough. */
@@ -9,6 +10,7 @@ export const PLAN_ACTIVE_POLL_MS = 2000;
 export const PLAN_IDLE_POLL_MS = 30000;
 
 export default function PlanApprovalController({ sessionId, executing = false }: { sessionId: string | null; executing?: boolean }) {
+  const { t } = useI18n();
   const executingRef = useRef(executing);
   executingRef.current = executing;
   const wake = useRef<() => void>(() => {});
@@ -65,7 +67,7 @@ export default function PlanApprovalController({ sessionId, executing = false }:
         method: 'POST', body: JSON.stringify({ request_id: answer.requestId, tool_use_id: answer.toolUseId, answers: answer }),
       });
       const result = await response.json();
-      if (!result.ok || result.status !== 'applied') throw new Error('审批尚未应用，请查看最新请求后重试。');
+      if (!result.ok || result.status !== 'applied') throw new Error(t('planReview.notApplied'));
       const modes: Record<string, string> = { ask: 'ask_permissions', auto: 'auto', bypass: 'bypass_permissions', plan: 'plan_mode' };
       const mode = modes[result.result?.mode];
       if (mode) useChatStore.getState().setPermissionMode(mode);
@@ -80,16 +82,16 @@ export default function PlanApprovalController({ sessionId, executing = false }:
 
   if (!plan) return null;
   return <>
-    {hidden && <button type="button" className="fixed bottom-24 right-6 z-50 rounded-lg bg-deepseek-surface p-3 shadow-lg" onClick={() => setHidden(false)}>待审阅计划</button>}
+    {hidden && <button type="button" className="fixed bottom-24 right-6 z-50 rounded-lg bg-deepseek-surface p-3 shadow-lg" onClick={() => setHidden(false)}>{t('planReview.pending')}</button>}
     <div style={{ display: hidden ? 'none' : undefined }}>
       <PlanApprovalDialog key={plan.requestId} request={plan} active={!hidden && !opened} onSubmit={submit} onClose={() => setHidden(true)} onOpen={() => setOpened(true)} />
     </div>
     {opened && <div className="plan-review-backdrop" style={{ zIndex: 101 }}>
-      <div className="plan-review" role="dialog" aria-modal="true" aria-label="所审阅的计划文件" onKeyDown={event => {
+      <div className="plan-review" role="dialog" aria-modal="true" aria-label={t('planReview.snapshotAria')} onKeyDown={event => {
         if (event.key === 'Escape') { event.stopPropagation(); setOpened(false); }
         if (event.key === 'Tab') { event.preventDefault(); event.currentTarget.querySelector('button')?.focus(); }
       }}>
-        <header className="plan-review-header"><strong>所审阅的计划文件（只读快照）</strong><button autoFocus type="button" onClick={() => setOpened(false)}>关闭</button></header>
+        <header className="plan-review-header"><strong>{t('planReview.snapshotTitle')}</strong><button autoFocus type="button" onClick={() => setOpened(false)}>{t('planReview.close')}</button></header>
         <div className="plan-review-body"><code>{plan.planFilePath}</code><pre style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{plan.plan}</pre></div>
       </div>
     </div>}

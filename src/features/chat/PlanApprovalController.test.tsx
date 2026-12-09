@@ -19,12 +19,12 @@ describe('PlanApprovalController', () => {
   it('recovers pending approval and keeps feedback when hidden and reopened', async () => {
     vi.mocked(request).mockResolvedValue(snapshot());
     render(<PlanApprovalController sessionId="session-a" />);
-    await screen.findByRole('dialog', { name: '审阅执行计划' });
-    fireEvent.click(screen.getByRole('button', { name: '提出修改' }));
+    await screen.findByRole('dialog', { name: 'Review the plan' });
+    fireEvent.click(screen.getByRole('button', { name: 'Request changes' }));
     fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Keep this feedback' } });
-    fireEvent.click(screen.getByRole('button', { name: '收起计划审批' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Hide plan review' }));
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: '待审阅计划' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Plan awaiting review' }));
     expect(screen.getByRole('textbox')).toHaveValue('Keep this feedback');
   });
 
@@ -33,8 +33,8 @@ describe('PlanApprovalController', () => {
     vi.mocked(request).mockImplementation(async (_path, options) => options?.method === 'POST'
       ? new Promise(resolve => { complete = resolve; }) : snapshot());
     render(<PlanApprovalController sessionId="session-a" />);
-    fireEvent.click(await screen.findByRole('button', { name: '批准并开始' }));
-    expect(screen.getByRole('button', { name: '提交中…' })).toBeDisabled();
+    fireEvent.click(await screen.findByRole('button', { name: 'Approve and start' }));
+    expect(screen.getByRole('button', { name: 'Submitting…' })).toBeDisabled();
     expect(request).toHaveBeenLastCalledWith('/conversations/session-a/answer', expect.objectContaining({
       method: 'POST', body: JSON.stringify({ request_id: 'review-a', tool_use_id: 'tool-a', answers: {
         type: 'plan_approval_response', version: 1, sessionId: 'session-a', requestId: 'review-a',

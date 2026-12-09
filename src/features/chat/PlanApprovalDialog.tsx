@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import MarkdownRenderer from '../../components/MarkdownRenderer';
 import { copyToClipboard } from '../../utils/clipboard';
 import './PlanApprovalDialog.css';
+import { useI18n } from '../../hooks/useI18n';
 
 export interface PlanApprovalRequest {
   type: 'plan_approval';
@@ -38,6 +39,7 @@ interface Props {
 }
 
 export default function PlanApprovalDialog({ request, active = true, onSubmit, onClose, onOpen }: Props) {
+  const { t } = useI18n();
   const titleId = useId();
   const descriptionId = useId();
   const panel = useRef<HTMLDivElement>(null);
@@ -72,7 +74,7 @@ export default function PlanApprovalDialog({ request, active = true, onSubmit, o
         ...(revising ? { feedback: feedback.trim() } : { mode: selected!.mode, context: selected!.context }),
       });
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '提交失败，请重试。');
+      setError(cause instanceof Error ? cause.message : t('planReview.submitFailed'));
     } finally {
       submitting.current = false;
       setPending(false);
@@ -80,8 +82,8 @@ export default function PlanApprovalDialog({ request, active = true, onSubmit, o
   }
 
   async function copy(text: string) {
-    if (await copyToClipboard(text)) setNotice('已复制');
-    else setError('复制失败，请重试。');
+    if (await copyToClipboard(text)) setNotice(t('planReview.copied'));
+    else setError(t('planReview.copyFailed'));
   }
 
   return <div className="plan-review-backdrop">
@@ -101,44 +103,44 @@ export default function PlanApprovalDialog({ request, active = true, onSubmit, o
         }
       }}>
       <header className="plan-review-header">
-        <div><h2 id={titleId}>审阅执行计划</h2><p id={descriptionId}>批准后结束规划阶段，并按所选方式开始实施</p></div>
-        <button type="button" aria-label="收起计划审批" disabled={pending} onClick={onClose}>×</button>
+        <div><h2 id={titleId}>{t('planReview.title')}</h2><p id={descriptionId}>{t('planReview.description')}</p></div>
+        <button type="button" aria-label={t('planReview.collapse')} disabled={pending} onClick={onClose}>×</button>
       </header>
-      <section className="plan-review-body" aria-label="计划正文">
+      <section className="plan-review-body" aria-label={t('planReview.planBody')}>
         <div className="plan-review-toolbar">
-          <strong>执行计划</strong>
-          <button type="button" onClick={() => void copy(request.plan)}>复制计划</button>
+          <strong>{t('planReview.plan')}</strong>
+          <button type="button" onClick={() => void copy(request.plan)}>{t('planReview.copyPlan')}</button>
           <button type="button" disabled={!request.planFilePath} onClick={() => {
             void Promise.resolve().then(() => onOpen(request.planFilePath)).catch(cause => setError(String(cause)));
-          }}>打开</button>
+          }}>{t('planReview.open')}</button>
         </div>
-        {request.planFilePath && <details className="plan-review-path"><summary>计划文件路径</summary>
-          <code>{request.planFilePath}</code><button type="button" onClick={() => void copy(request.planFilePath)}>复制路径</button>
+        {request.planFilePath && <details className="plan-review-path"><summary>{t('planReview.planPath')}</summary>
+          <code>{request.planFilePath}</code><button type="button" onClick={() => void copy(request.planFilePath)}>{t('planReview.copyPath')}</button>
         </details>}
         <MarkdownRenderer content={request.plan} />
       </section>
       <footer className="plan-review-footer">
-        <fieldset disabled={pending || inactive}><legend>执行方式</legend>
+        <fieldset disabled={pending || inactive}><legend>{t('planReview.howToRun')}</legend>
           <div className="plan-review-choices">{request.choices.map(item => {
             const value = `${item.mode}:${item.context}`;
             return <label key={value} title={item.disabledReason}>
               <input type="radio" name={titleId} value={value} checked={choice === value} disabled={!item.enabled}
                 onChange={() => setChoice(value)} />
-              <span>{item.context === 'keep' ? '保留上下文' : '清理上下文'}，{item.mode === 'ask' ? '逐次审批执行' : item.mode === 'auto' ? '自动批准执行' : 'bypass 执行'}
-                {!item.enabled && <small>{item.disabledReason || '当前会话未授权此方式'}</small>}</span>
+              <span>{t('planReview.choice', { context: t(item.context === 'keep' ? 'planReview.keepContext' : 'planReview.clearContext'), mode: t(item.mode === 'ask' ? 'planReview.modeAsk' : item.mode === 'auto' ? 'planReview.modeAuto' : 'planReview.modeBypass') })}
+                {!item.enabled && <small>{item.disabledReason || t('planReview.notAllowed')}</small>}</span>
             </label>;
           })}</div>
         </fieldset>
-        {selected?.context === 'clear' && <p className="plan-review-help">清理模型工作上下文，保留已保存的会话历史，并按批准的计划继续。</p>}
-        {revising && <label className="plan-review-feedback">修改意见<textarea autoFocus rows={3} value={feedback}
+        {selected?.context === 'clear' && <p className="plan-review-help">{t('planReview.clearHelp')}</p>}
+        {revising && <label className="plan-review-feedback">{t('planReview.feedback')}<textarea autoFocus rows={3} value={feedback}
           disabled={pending || inactive} onChange={event => setFeedback(event.target.value)} /></label>}
-        {inactive && <p role="status">此审批请求已完成或失效，请查看最新请求。</p>}
+        {inactive && <p role="status">{t('planReview.inactive')}</p>}
         {error && <p role="alert">{error}</p>}
         <span role="status" className="plan-review-help">{notice}</span>
         <div className="plan-review-actions">
-          <button type="button" disabled={pending || inactive} onClick={() => setRevising(!revising)}>{revising ? '返回审批' : '提出修改'}</button>
+          <button type="button" disabled={pending || inactive} onClick={() => setRevising(!revising)}>{t(revising ? 'planReview.backToApproval' : 'planReview.requestChanges')}</button>
           <button type="button" className="plan-review-primary" disabled={pending || inactive || (revising ? !feedback.trim() : !selected?.enabled)} onClick={() => void submit()}>
-            {pending ? '提交中…' : revising ? '提交修改意见' : '批准并开始'}
+            {t(pending ? 'planReview.submitting' : revising ? 'planReview.submitFeedback' : 'planReview.approve')}
           </button>
         </div>
       </footer>

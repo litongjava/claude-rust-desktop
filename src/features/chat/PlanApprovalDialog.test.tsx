@@ -19,15 +19,15 @@ describe('PlanApprovalDialog', () => {
     const submit = vi.fn();
     const props = { request, onSubmit: submit, onClose: vi.fn(), onOpen: vi.fn() };
     const { rerender } = render(<PlanApprovalDialog {...props} />);
-    fireEvent.click(screen.getByLabelText('清理上下文，自动批准执行'));
-    fireEvent.click(screen.getByRole('button', { name: '提出修改' }));
+    fireEvent.click(screen.getByLabelText('Clear context, approve automatically'));
+    fireEvent.click(screen.getByRole('button', { name: 'Request changes' }));
     fireEvent.change(screen.getByRole('textbox'), { target: { value: '保留这条反馈' } });
     rerender(<PlanApprovalDialog {...props} active={false} />);
     document.body.focus();
     rerender(<PlanApprovalDialog {...props} active />);
     expect(screen.getByRole('dialog')).toHaveFocus();
     expect(screen.getByRole('textbox')).toHaveValue('保留这条反馈');
-    expect(screen.getByLabelText('清理上下文，自动批准执行')).toBeChecked();
+    expect(screen.getByLabelText('Clear context, approve automatically')).toBeChecked();
     expect(submit).not.toHaveBeenCalled();
   });
 
@@ -53,8 +53,8 @@ describe('PlanApprovalDialog', () => {
   it('submits the reviewed identity and explicit mode rather than option text', async () => {
     const submit = vi.fn().mockResolvedValue(undefined);
     render(<PlanApprovalDialog request={request} onSubmit={submit} onClose={vi.fn()} onOpen={vi.fn()} />);
-    fireEvent.click(screen.getByLabelText('清理上下文，自动批准执行'));
-    fireEvent.click(screen.getByRole('button', { name: '批准并开始' }));
+    fireEvent.click(screen.getByLabelText('Clear context, approve automatically'));
+    fireEvent.click(screen.getByRole('button', { name: 'Approve and start' }));
     await waitFor(() => expect(submit).toHaveBeenCalledWith(expect.objectContaining({
       sessionId: 'child', requestId: 'request', toolUseId: 'tool', planVersion: 'reviewed-version',
       mode: 'auto', context: 'clear', action: 'approve',
@@ -65,9 +65,9 @@ describe('PlanApprovalDialog', () => {
     const submit = vi.fn().mockRejectedValue(new Error('版本已变化'));
     const close = vi.fn();
     render(<PlanApprovalDialog request={request} onSubmit={submit} onClose={close} onOpen={vi.fn()} />);
-    fireEvent.click(screen.getByRole('button', { name: '提出修改' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Request changes' }));
     fireEvent.change(screen.getByRole('textbox'), { target: { value: '补充测试' } });
-    fireEvent.click(screen.getByRole('button', { name: '提交修改意见' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Send requested changes' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('版本已变化');
     expect(screen.getByRole('textbox')).toHaveValue('补充测试');
     fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Escape' });
@@ -80,8 +80,8 @@ describe('PlanApprovalDialog', () => {
     let finish!: () => void;
     const submit = vi.fn(() => new Promise<void>(resolve => { finish = resolve; }));
     render(<PlanApprovalDialog request={request} onSubmit={submit} onClose={vi.fn()} onOpen={vi.fn()} />);
-    expect(screen.getByLabelText(/保留上下文，bypass/)).toBeDisabled();
-    const button = screen.getByRole('button', { name: '批准并开始' });
+    expect(screen.getByLabelText(/Keep context, bypass/)).toBeDisabled();
+    const button = screen.getByRole('button', { name: 'Approve and start' });
     fireEvent.click(button);
     fireEvent.click(button);
     expect(submit).toHaveBeenCalledOnce();

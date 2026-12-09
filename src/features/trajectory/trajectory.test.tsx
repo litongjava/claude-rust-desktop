@@ -84,14 +84,14 @@ describe('ordered process events', () => {
       names: ['Read', 'Grep', 'Glob', 'Edit', 'TaskGet', 'ListDir'],
     }) })).toBe('ToolLoad(Read, Grep, Glob, Edit, TaskGet, …)');
     rerender(<TrajectoryView messages={[message]} loading={false} focusId={null} />);
-    expect(within(screen.getByLabelText('过程列表')).getByText('ToolLoad(Read, Grep)')).toBeInTheDocument();
+    expect(within(screen.getByLabelText('Steps')).getByText('ToolLoad(Read, Grep)')).toBeInTheDocument();
   });
 
   it('allows ToolLoad metadata and title to occupy separate lines in a narrow trajectory pane', () => {
     const tool = { id: 'narrow-load', name: 'ToolLoad', input: { names: ['Read', 'Grep'] }, status: 'done' };
     const message = { role: 'assistant', content: '', toolCalls: [tool] };
     render(<div style={{ width: '20ch' }}><TrajectoryView messages={[message]} loading={false} focusId={null} /></div>);
-    const list = screen.getByLabelText('过程列表');
+    const list = screen.getByLabelText('Steps');
     const row = within(list).getByRole('button', { name: /ToolLoad\(Read, Grep\)/ });
     expect(list).toHaveClass('[container-type:inline-size]');
     expect(row).toHaveClass('flex', '[@container_(max-width:_16rem)]:flex-wrap');
@@ -99,7 +99,7 @@ describe('ordered process events', () => {
     expect(within(row).getByText('TOOL CALL')).toHaveClass('w-20', '[@container_(max-width:_16rem)]:w-auto');
     expect(within(row).getByText('ToolLoad(Read, Grep)')).toHaveClass('flex-1', '[@container_(max-width:_16rem)]:basis-full');
     fireEvent.click(row);
-    expect(within(screen.getByLabelText('过程详情')).getByText('ToolLoad(Read, Grep)')).toBeInTheDocument();
+    expect(within(screen.getByLabelText('Step details')).getByText('ToolLoad(Read, Grep)')).toBeInTheDocument();
   });
 
   it('filters directional formatting from the ToolLoad title and preserves raw names', () => {
@@ -137,7 +137,7 @@ describe('ordered process events', () => {
       title: 'ToolLoad', displayTitle: title, input,
     });
     rerender(<TrajectoryView messages={[message]} loading={false} focusId={null} />);
-    expect(within(screen.getByLabelText('过程列表')).getByText(title)).toBeInTheDocument();
+    expect(within(screen.getByLabelText('Steps')).getByText(title)).toBeInTheDocument();
     rerender(<AssistantResponse blocks={[{ type: 'tool_call', id: tool.id, name: tool.name, input }]} />);
     expect(screen.getByText(title)).toBeInTheDocument();
   });
@@ -391,7 +391,7 @@ describe('work details and inspect', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Raw' }));
     expect(within(screen.getByRole('tabpanel')).getByText('**First answer**')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Turn 1' })).not.toBeInTheDocument();
-    const list = screen.getByLabelText('过程列表');
+    const list = screen.getByLabelText('Steps');
     fireEvent.click(within(list).getByText('Second answer'));
     expect(within(list).getByText('**First answer**')).toBeInTheDocument();
     expect(within(screen.getByRole('tabpanel')).getByText('Second answer')).toBeInTheDocument();
@@ -518,9 +518,9 @@ describe('work details and inspect', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'Timing' }));
     expect(within(panel).getByText('1000 ms')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('tab', { name: 'Schema' }));
-    expect(within(panel).getByText('未记录')).toBeInTheDocument();
+    expect(within(panel).getByText('Not recorded')).toBeInTheDocument();
     fireEvent.change(screen.getByRole('textbox', { name: 'Search trajectory' }), { target: { value: 'absent-result' } });
-    expect(screen.getByText('没有匹配的过程')).toBeInTheDocument();
+    expect(screen.getByText('No matching steps')).toBeInTheDocument();
   });
   it('keeps tool details available when coding view is disabled, hiding only Inspect', () => {
     useGeneralSettingsStore.setState({ showCodingView: false });

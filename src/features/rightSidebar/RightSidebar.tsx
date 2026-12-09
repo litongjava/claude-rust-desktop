@@ -12,6 +12,7 @@ import { useCurrentWorkspaceScope, useWorkspaceRoots } from './files/useWorkspac
 export const RIGHT_SIDEBAR_ID = 'right-sidebar';
 
 const WorkspaceTerminal = React.forwardRef<TerminalPanelHandle, { scope: WorkspaceScope; active: boolean; onClose: () => void }>(({ scope, active, onClose }, ref) => {
+  const { t } = useI18n();
   const [boundScope] = useState(scope);
   const workspace = useWorkspaceRoots(boundScope);
   const [folder, setFolder] = useState<{ cwd?: string } | null>(null);
@@ -19,8 +20,8 @@ const WorkspaceTerminal = React.forwardRef<TerminalPanelHandle, { scope: Workspa
     if (!folder && !workspace.loading && !workspace.error) setFolder({ cwd: workspace.roots[0]?.path });
   }, [folder, workspace.loading, workspace.error, workspace.roots]);
   if (folder) return <TerminalPanel ref={ref} active={active} cwd={folder.cwd} onClose={onClose} />;
-  if (workspace.error) return <p role="alert" className="p-4 text-xs text-red-600">{workspace.error}</p>;
-  return <p role="status" className="p-4 text-xs">Resolving terminal folder…</p>;
+  if (workspace.error) return <p role="alert" className="p-4 text-xs text-danger">{workspace.error}</p>;
+  return <p role="status" className="p-4 text-xs">{t('rightSidebar.resolvingTerminal')}</p>;
 });
 
 export default function RightSidebar({ onClose, active = true }: { onClose: () => void; active?: boolean }) {
@@ -66,11 +67,11 @@ export default function RightSidebar({ onClose, active = true }: { onClose: () =
               className="max-w-[190px] truncate rounded-md px-2 py-1.5 text-xs hover:bg-deepseek-hover focus-visible:ring-2 focus-visible:ring-blue-500">
               {item.kind === 'file' ? (duplicate ? `${item.rootId}/${item.relativePath}` : item.name) : title}
             </button>
-            <button type="button" aria-label={`Close ${title}`} title={`Close ${title}`} disabled={closing} onClick={() => void close(item.id)} className="mr-1 rounded p-0.5 hover:bg-deepseek-hover"><X size={12} /></button>
+            <button type="button" aria-label={t('rightSidebar.closeTab', { title })} title={t('rightSidebar.closeTab', { title })} disabled={closing} onClick={() => void close(item.id)} className="mr-1 rounded p-0.5 hover:bg-deepseek-hover"><X size={12} /></button>
           </div>;
         })}
       </div>
-      <button type="button" title="Open panel tab" aria-label="Open panel tab" aria-expanded={adding} onClick={() => setAdding(value => !value)} className="rounded p-1 text-deepseek-textSecondary hover:bg-deepseek-hover"><Plus size={16} /></button>
+      <button type="button" title={t('rightSidebar.openTab')} aria-label={t('rightSidebar.openTab')} aria-expanded={adding} onClick={() => setAdding(value => !value)} className="rounded p-1 text-deepseek-textSecondary hover:bg-deepseek-hover"><Plus size={16} /></button>
       <button type="button" title={t('rightSidebar.close')} aria-label={t('rightSidebar.close')} onClick={onClose} className="rounded p-1 text-deepseek-textSecondary hover:bg-deepseek-hover"><X size={16} /></button>
       {adding && <div className="absolute right-7 top-full z-30 rounded-lg border border-deepseek-border bg-deepseek-bg p-1 shadow-lg">
         {RIGHT_SIDEBAR_TABS.map(id => <button key={id} type="button" className="block w-full rounded px-4 py-2 text-left text-xs hover:bg-deepseek-hover" onClick={() => { openTab(id); setAdding(false); }}>{id === 'terminal' ? 'Terminal' : t(`rightSidebar.${id}`)}</button>)}
