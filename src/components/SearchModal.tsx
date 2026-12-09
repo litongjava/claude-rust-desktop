@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Search, X, MessageSquare } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useI18n } from '../hooks/useI18n';
@@ -34,32 +34,29 @@ const getTimeLabel = (dateStr: string, t: (key: string) => string) => {
 const SearchModal: React.FC<SearchModalProps> = ({ isOpen, onClose, chats }) => {
   const { t } = useI18n();
   const [query, setQuery] = useState('');
-  const [filteredChats, setFilteredChats] = useState<Chat[]>([]);
+  const [active, setActive] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  const listRef = useRef<HTMLUListElement>(null);
   const navigate = useNavigate();
 
   useEffect(() => {
     if (isOpen) {
-      setTimeout(() => {
-        inputRef.current?.focus();
-      }, 50);
-      setFilteredChats(chats);
-    } else {
-      setQuery('');
+      const timer = setTimeout(() => inputRef.current?.focus(), 50);
+      return () => clearTimeout(timer);
     }
-  }, [isOpen, chats]);
+    setQuery('');
+  }, [isOpen]);
 
-  useEffect(() => {
-    if (!query.trim()) {
-      setFilteredChats(chats);
-      return;
-    }
-    const lowerQuery = query.toLowerCase();
-    const filtered = chats.filter(chat =>
-      (chat.title || t('customize.untitledConversation')).toLowerCase().includes(lowerQuery)
-    );
-    setFilteredChats(filtered);
+  const filteredChats = useMemo(() => {
+    const lowerQuery = query.trim().toLowerCase();
+    if (!lowerQuery) return chats;
+    return chats.filter(chat => (chat.title || t('customize.untitledConversation')).toLowerCase().includes(lowerQuery));
   }, [query, chats, t]);
+
+  useEffect(() => { setActive(0); }, [query, isOpen]);
+  useEffect(() => {
+    listRef.current?.querySelector<HTMLElement>(`[data-index="${active}"]`)?.scrollIntoView?.({ block: 'nearest' });
+  }, [active]);
 
   if (!isOpen) return null;
 
@@ -68,69 +65,74 @@ const SearchModal: React.FC<SearchModalProps> = ({ isOpen, onClose, chats }) => 
     onClose();
   };
 
-  return (
-    <div className="fixed inset-0 z-[100] flex items-start justify-center pt-[14vh] px-4" onClick={onClose}>
-      {/* Backdrop */}
-      <div className="absolute inset-0 bg-black/10 backdrop-blur-[1px] transition-opacity" />
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (e.key === 'Escape') { e.preventDefault(); onClose(); return; }
+    if (!filteredChats.length) return;
+    if (e.key === 'ArrowDown') { e.preventDefault(); setActive(i => (i + 1) % filteredChats.length); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); setActive(i => (i - 1 + filteredChats.length) % filteredChats.length); }
+    else if (e.key === 'Enter') { e.preventDefault(); handleSelectChat(filteredChats[Math.min(active, filteredChats.length - 1)].id); }
+  };
 
-      {/* Modal */}
+  const optionId = (index: number) => `search-chat-option-${index}`;
+
+  return (
+    <div className="fixed inset-0 z-[100] flex items-start justify-center px-4 pt-[14vh]" onClick={onClose}>
+      <div className="absolute inset-0 bg-[var(--bg-overlay)]" />
       <div
-        className="relative w-full max-w-[600px] bg-[#F9F9F8] dark:bg-[#2D2D2A] rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[60vh] animate-in fade-in zoom-in-95 duration-200 border border-gray-200/50 dark:border-gray-700/50"
+        role="dialog"
+        aria-modal="true"
+        aria-label={t('customize.searchChatsProjects')}
+        onKeyDown={onKeyDown}
         onClick={e => e.stopPropagation()}
-        style={{ boxShadow: '0 20px 25px -5px rgb(0 0 0 / 0.1), 0 8px 10px -6px rgb(0 0 0 / 0.1)' }}
+        className="relative flex max-h-[60vh] w-full max-w-[600px] flex-col overflow-hidden rounded-xl border border-deepseek-border bg-deepseek-input shadow-elev-xl animate-in fade-in zoom-in-95 duration-150"
       >
-        {/* Search Input Area */}
-        <div className="flex items-center gap-3 px-4 py-3 border-b border-gray-200/50 dark:border-gray-700/50 bg-white dark:bg-[#2D2D2A]">
-          <Search className="w-5 h-5 text-gray-400 dark:text-deepseek-text/60" strokeWidth={2} />
+        <div className="flex items-center gap-3 border-b border-deepseek-border px-4 py-3">
+          <Search size={18} className="shrink-0 text-deepseek-textTertiary" />
           <input
             ref={inputRef}
             type="text"
-            className="flex-1 bg-transparent border-none outline-none text-[15px] text-gray-800 dark:text-deepseek-text placeholder-gray-400 dark:placeholder-deepseek-text/60 font-normal"
+            role="combobox"
+            aria-expanded="true"
+            aria-controls="search-chat-results"
+            aria-activedescendant={filteredChats.length ? optionId(active) : undefined}
+            aria-label={t('customize.searchChatsProjects')}
+            className="flex-1 border-none bg-transparent text-[15px] text-deepseek-text outline-none focus-visible:outline-none placeholder:text-deepseek-textTertiary"
             placeholder={t('customize.searchChatsProjects')}
             value={query}
             onChange={e => setQuery(e.target.value)}
-            onKeyDown={e => {
-              if (e.key === 'Escape') onClose();
-            }}
           />
-          <button
-            onClick={onClose}
-            className="p-1 hover:bg-gray-100 dark:hover:bg-white/10 rounded-md transition-colors text-gray-400 dark:text-deepseek-text/60 hover:text-gray-600 dark:hover:text-deepseek-text"
-          >
-            <X className="w-5 h-5" />
+          <button onClick={onClose} aria-label={t('chatChrome.close')} className="btn-icon">
+            <X size={16} />
           </button>
         </div>
 
-        {/* Results List */}
-        <div className="overflow-y-auto flex-1 py-2 custom-scrollbar bg-[#F9F9F8] dark:bg-[#2D2D2A]">
+        <div className="flex-1 overflow-y-auto py-1.5">
           {filteredChats.length === 0 ? (
-            <div className="px-6 py-12 text-center text-gray-500 text-sm">
-              {t('customize.noResultsSearch')}
-            </div>
+            <div className="px-6 py-12 text-center text-[13px] text-deepseek-textSecondary">{t('customize.noResultsSearch')}</div>
           ) : (
-            <div className="px-2 space-y-0.5">
-              {filteredChats.map(chat => (
-                <div
+            <ul ref={listRef} id="search-chat-results" role="listbox" className="space-y-0.5 px-1.5">
+              {filteredChats.map((chat, index) => (
+                <li
                   key={chat.id}
+                  id={optionId(index)}
+                  data-index={index}
+                  role="option"
+                  aria-selected={index === active}
+                  onMouseMove={() => setActive(index)}
                   onClick={() => handleSelectChat(chat.id)}
-                  className="flex items-center justify-between px-3 py-2.5 hover:bg-white dark:hover:bg-gray-700/50 hover:shadow-sm rounded-lg cursor-pointer group transition-all duration-200 border border-transparent hover:border-gray-100 dark:hover:border-gray-600/30"
+                  className={`flex cursor-pointer items-center justify-between gap-3 rounded-md px-3 py-2 ${index === active ? 'bg-deepseek-hover' : ''}`}
                 >
-                  <div className="flex items-center gap-3 min-w-0 flex-1 pr-4">
-                    <div className="w-5 h-5 flex items-center justify-center flex-shrink-0 text-gray-500 dark:text-deepseek-text/60">
-                      <MessageSquare className="w-4 h-4" strokeWidth={2} />
-                    </div>
-                    <span className="text-[14px] text-gray-700 dark:text-deepseek-text truncate font-normal leading-none pt-0.5">
-                      {chat.title || t('customize.untitledConversation')}
-                    </span>
-                  </div>
-                  <span className="text-[12px] text-gray-400 dark:text-deepseek-text/60 flex-shrink-0 font-normal">
-                    {getTimeLabel(chat.updated_at || chat.created_at, t)}
+                  <span className="flex min-w-0 flex-1 items-center gap-3">
+                    <MessageSquare size={15} className="shrink-0 text-deepseek-textTertiary" />
+                    <span className="truncate text-[14px] text-deepseek-text">{chat.title || t('customize.untitledConversation')}</span>
                   </span>
-                </div>
+                  <span className="shrink-0 text-[12px] text-deepseek-textTertiary">{getTimeLabel(chat.updated_at || chat.created_at, t)}</span>
+                </li>
               ))}
-            </div>
+            </ul>
           )}
         </div>
+        <div className="border-t border-deepseek-border px-4 py-2 text-[11px] text-deepseek-textTertiary">{t('chatChrome.searchHint')}</div>
       </div>
     </div>
   );

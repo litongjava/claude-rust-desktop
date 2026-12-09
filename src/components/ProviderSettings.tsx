@@ -141,9 +141,9 @@ export default function ProviderSettings() {
   return <div>
     <ModeModelDefaults providers={providers} />
     {error && <div role="alert" className="alert-danger mb-4">{error}</div>}
-    <div className="flex flex-col gap-6 min-h-[400px] animate-fade-in md:flex-row">
-      {/* Phones stack the provider list above the editor. */}
-      <div className="w-full shrink-0 flex flex-col gap-2 md:w-[240px]">
+    <div className="flex flex-col gap-6 min-h-[400px] animate-fade-in min-[1360px]:flex-row">
+      {/* Below 1360px the settings column is too narrow for both, so the list stacks above the editor. */}
+      <div className="w-full shrink-0 flex flex-col gap-2 min-[1360px]:w-[220px]">
         <div className="mb-1 flex items-center justify-between px-1"><span className="section-label">{t('providerSettings.providers')}</span><button title={t('providerSettings.addProvider')} aria-label={t('providerSettings.addProvider')} onClick={beginAdd} className="rounded-md p-1 text-deepseek-textSecondary hover:bg-deepseek-hover hover:text-deepseek-text"><Plus size={15} /></button></div>
         {providers.map(p => <button key={p.id} onClick={() => select(p)} className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg border text-left transition-colors ${selectedId === p.id ? 'bg-deepseek-input border-deepseek-border shadow-xs' : 'border-transparent hover:bg-deepseek-hover'}`}>
           <span className="grid h-7 w-7 shrink-0 place-items-center rounded-md bg-accent-subtle text-[12px] font-semibold text-accent-text">{p.name.charAt(0).toUpperCase()}</span>

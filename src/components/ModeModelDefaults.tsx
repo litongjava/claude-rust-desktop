@@ -17,7 +17,7 @@ export default function ModeModelDefaults({ providers }: { providers: Provider[]
     {saveError && <p role="alert" className="mb-3 text-[13px] text-danger">{saveError}</p>}
     <div className="grid gap-3">
       {(['chat', 'work', 'study'] as const).map(mode => {
-        const label = mode[0].toUpperCase() + mode.slice(1);
+        const label = t(`chatChrome.mode${mode[0].toUpperCase()}${mode.slice(1)}`);
         const selected = defaults[mode];
         const provider = available.find(entry => entry.id === selected?.providerId);
         const models = [...(provider?.models || [])].filter(model => model.enabled !== false).sort(compareModelNames);
@@ -35,7 +35,7 @@ export default function ModeModelDefaults({ providers }: { providers: Provider[]
               {available.map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
             </select>
           </label>
-          <label className="min-w-0 text-[12px] text-deepseek-textSecondary">Model
+          <label className="min-w-0 text-[12px] text-deepseek-textSecondary">{t('chatChrome.model')}
             <select aria-label={`${label} · Model`} disabled={!provider} className={`${selectClass} mt-1 disabled:opacity-50`} value={selected?.modelId || ''} onChange={event => {
               if (provider) save(mode, { providerId: provider.id, modelId: event.target.value });
             }}>

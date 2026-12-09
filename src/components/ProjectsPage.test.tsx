@@ -43,7 +43,7 @@ const renderProject = () => render(
 );
 const openModels = async () => {
   fireEvent.click(await screen.findByRole('button', { name: 'models.modelAndEffort' }));
-  fireEvent.click(within(screen.getByRole('dialog', { name: 'providerSettings.selectorTitle' })).getByRole('button', { name: /^Model / }));
+  fireEvent.click(within(screen.getByRole('dialog', { name: 'providerSettings.selectorTitle' })).getByRole('button', { name: /^chatChrome\.model / }));
   return screen.getByRole('dialog', { name: 'providerSettings.selectorTitle' });
 };
 

@@ -1,4 +1,5 @@
 import type { WorkspaceMode } from '../stores/useWorkspaceModeStore';
+import { useI18n } from '../hooks/useI18n';
 
 export type HomeMode = Exclude<WorkspaceMode, 'code'>;
 
@@ -7,7 +8,8 @@ export default function HomeModeSelector({ mode, onChange, disabled = false }: {
   onChange: (mode: HomeMode) => void;
   disabled?: boolean;
 }) {
-  return <div role="group" aria-label="Home mode" className="flex items-center rounded-lg bg-deepseek-bg p-0.5 text-xs">
+  const { t } = useI18n();
+  return <div role="group" aria-label={t('chatChrome.modeGroup')} className="flex items-center rounded-lg bg-deepseek-bg p-0.5 text-xs">
     {(['chat', 'work', 'study'] as const).map(value => <button
       key={value}
       type="button"
@@ -15,6 +17,6 @@ export default function HomeModeSelector({ mode, onChange, disabled = false }: {
       disabled={disabled}
       onClick={() => onChange(value)}
       className={`rounded-md border px-2.5 py-1 transition-colors disabled:opacity-50 ${mode === value ? 'border-deepseek-border bg-deepseek-input text-deepseek-text shadow-sm' : 'border-transparent text-deepseek-textSecondary hover:text-deepseek-text'}`}
-    >{value === 'chat' ? 'Chat' : value === 'work' ? 'Work' : 'Study'}</button>)}
+    >{t(`chatChrome.mode${value.charAt(0).toUpperCase()}${value.slice(1)}`)}</button>)}
   </div>;
 }

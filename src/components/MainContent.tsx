@@ -1133,7 +1133,7 @@ const MainContent = ({ onNewChat, resetKey, onOpenDocument, onArtifactsUpdate, o
 
   const requestCodeProject = () => {
     if (!codeProjectRequired) return false;
-    const projectButton = document.querySelector<HTMLButtonElement>('[data-project-workspace] button[aria-label="Select project"]');
+    const projectButton = document.querySelector<HTMLButtonElement>('[data-project-workspace] button[data-project-select]');
     projectButton?.focus();
     if (projectButton?.getAttribute('aria-expanded') !== 'true') projectButton?.click();
     return true;

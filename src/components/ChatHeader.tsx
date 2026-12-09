@@ -151,12 +151,12 @@ export default function ChatHeader({
       )}
       </div>
       <div className="flex min-w-0 w-full md:w-auto shrink-0 md:max-w-[50%] gap-4 overflow-x-auto text-sm" role="tablist" aria-label={t('chat.sessionView')}>
-        {(['chat', 'reading', ...(showCodingView ? ['trajectory' as const] : [])] as const).map(tab => <button type="button" key={tab} role="tab" aria-selected={view === tab} onClick={() => setView(tab)} className={`shrink-0 py-2 ${view === tab ? 'border-b-2 border-blue-500 text-blue-500' : 'text-deepseek-textSecondary'}`}>{tab === 'chat' ? 'Chat' : tab === 'reading' ? t('chat.readingMode') : 'Trajectory'}</button>)}
+        {(['chat', 'reading', ...(showCodingView ? ['trajectory' as const] : [])] as const).map(tab => <button type="button" key={tab} role="tab" aria-selected={view === tab} onClick={() => setView(tab)} className={`shrink-0 border-b-2 py-2 transition-colors ${view === tab ? 'border-accent font-medium text-deepseek-text' : 'border-transparent text-deepseek-textSecondary hover:text-deepseek-text'}`}>{tab === 'chat' ? t('chatChrome.chatTab') : tab === 'reading' ? t('chat.readingMode') : t('chatChrome.trajectoryTab')}</button>)}
       </div>
       {copyResult && copyResult.id === id && <div role={copyResult.success ? 'status' : 'alert'} className="absolute right-4 top-full rounded-md border border-deepseek-border bg-deepseek-input px-3 py-2 text-xs">{t(copyResult.success ? 'chat.sessionIdCopied' : 'chat.sessionIdCopyFailed')}</div>}
       {/* Phones reach these panels from the right sidebar toggle in the title bar. */}
       <div className="hidden shrink-0 items-center gap-1 md:flex">
-        {([{ panel: 'terminal', label: 'Terminal', Icon: Terminal }, { panel: 'files', label: 'Files', Icon: Files }, { panel: 'browser', label: 'Browser', Icon: Globe }] as const).map(({ panel, label, Icon }) => (
+        {([{ panel: 'terminal', label: t('chatChrome.terminal'), Icon: Terminal }, { panel: 'files', label: t('chatChrome.files'), Icon: Files }, { panel: 'browser', label: t('chatChrome.browser'), Icon: Globe }] as const).map(({ panel, label, Icon }) => (
           <button key={panel} type="button" aria-label={label} title={label} onClick={() => window.dispatchEvent(new CustomEvent('request-open-panel', { detail: { panel } }))} className="flex h-8 w-8 items-center justify-center rounded-md text-deepseek-textSecondary hover:bg-deepseek-hover"><Icon size={18} /></button>
         ))}
         {hasArtifacts && (

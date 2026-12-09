@@ -6,6 +6,7 @@ import { feedbackKey, useMessageFeedbackStore } from './feedback';
 import { aggregateUsage, formatTokens } from '../usage/model';
 import UsagePopover from '../usage/UsagePopover';
 import TokenUsageDetails from '../usage/TokenUsageDetails';
+import { useI18n } from '../../hooks/useI18n';
 
 export default function ResponseFooter({ message, index, conversationId, disabled = false, readOnly = false, onBranch }: {
   message: any;
@@ -15,6 +16,7 @@ export default function ResponseFooter({ message, index, conversationId, disable
   readOnly?: boolean;
   onBranch?: (index: number) => void | Promise<void>;
 }) {
+  const { t } = useI18n();
   const key = feedbackKey(conversationId || 'unsaved', index, message);
   const rating = useMessageFeedbackStore(state => state.ratings[key]);
   const toggle = useMessageFeedbackStore(state => state.toggle);
@@ -45,7 +47,7 @@ export default function ResponseFooter({ message, index, conversationId, disable
         {branching ? <Loader2 size={17} className="animate-spin" /> : <GitBranch size={17} />}
       </button>
       </>}
-      <UsagePopover label="Turn usage" trigger={<><Database size={17} /><span>Usage {usage.total != null ? `${formatTokens(usage.total)} tok` : 'unavailable'}</span></>}>
+      <UsagePopover label={t('chatChrome.turnUsage')} trigger={<><Database size={17} /><span>{t('chatChrome.usage')} {usage.total != null ? `${formatTokens(usage.total)} tok` : 'unavailable'}</span></>}>
         <TokenUsageDetails usage={usage} showModels />
       </UsagePopover>
       {time && <time className="ml-2" dateTime={time} title={new Date(time).toLocaleString()}>{formatMessageTime(time)}</time>}
