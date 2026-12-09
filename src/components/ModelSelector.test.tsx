@@ -11,7 +11,7 @@ it('orders models by name ascending within each provider without changing the so
   useUIStore.getState().setLanguage('en');
   render(<ModelSelector models={models} currentModelString={models[0].id} onModelChange={onChange} />);
   fireEvent.click(screen.getByRole('button', { name: en.models.modelAndEffort }));
-  const menu = within(screen.getByRole('dialog', { name: '模型选择' }));
+  const menu = within(screen.getByRole('dialog', { name: en.providerSettings.selectorTitle }));
   fireEvent.click(menu.getByRole('button', { name: /^Model / }));
   const rows = menu.getAllByRole('button').filter(button => names.includes(button.textContent || ''));
   expect(rows.map(button => button.textContent)).toEqual(['claude-sonnet-4-6', 'Gemini-3', 'gpt-2', 'gpt-10']);

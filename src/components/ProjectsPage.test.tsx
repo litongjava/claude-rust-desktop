@@ -43,8 +43,8 @@ const renderProject = () => render(
 );
 const openModels = async () => {
   fireEvent.click(await screen.findByRole('button', { name: 'models.modelAndEffort' }));
-  fireEvent.click(within(screen.getByRole('dialog', { name: '模型选择' })).getByRole('button', { name: /^Model / }));
-  return screen.getByRole('dialog', { name: '模型选择' });
+  fireEvent.click(within(screen.getByRole('dialog', { name: 'providerSettings.selectorTitle' })).getByRole('button', { name: /^Model / }));
+  return screen.getByRole('dialog', { name: 'providerSettings.selectorTitle' });
 };
 
 describe('project model selection', () => {
@@ -97,7 +97,7 @@ describe('project model selection', () => {
     await screen.findByRole('heading', { name: project.name });
     await waitFor(() => expect(useChatStore.getState().modelCatalog?.all).toEqual([]));
     const menu = await openModels();
-    expect(within(menu).getByText('请先在设置中配置并启用供应商和模型。')).toBeInTheDocument();
+    expect(within(menu).getByText('providerSettings.selectorEmpty')).toBeInTheDocument();
     fireEvent.change(screen.getByPlaceholderText('customize.howCanIHelp'), { target: { value: 'Explain this project' } });
     expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled();
     fireEvent.keyDown(screen.getByPlaceholderText('customize.howCanIHelp'), { key: 'Enter' });

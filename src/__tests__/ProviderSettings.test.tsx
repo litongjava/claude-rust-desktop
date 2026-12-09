@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import ProviderSettings from '../components/ProviderSettings';
 import { fetchProviderModels, getProviders, updateProvider, type Provider } from '../api';
+import { useUIStore } from '../stores/useUIStore';
 
 vi.mock('../api', () => ({
   getProviders: vi.fn(), createProvider: vi.fn(), updateProvider: vi.fn(),
@@ -16,6 +17,7 @@ const provider: Provider = {
 
 describe('provider web search settings', () => {
   beforeEach(() => {
+    useUIStore.setState({ language: 'zh' });
     vi.clearAllMocks();
     vi.mocked(getProviders).mockResolvedValue([provider]);
     vi.mocked(updateProvider).mockImplementation(async (_id, updates) => ({ ...provider, ...updates }));
@@ -49,12 +51,12 @@ describe('provider web search settings', () => {
     const id = screen.getByLabelText('模型 ID');
     await user.clear(id);
     await user.type(id, 'gpt-4o');
-    expect(screen.getByLabelText('Context window')).toHaveValue('128K');
-    expect(screen.getByLabelText('Image')).toBeChecked();
-    const context = screen.getByLabelText('Context window');
+    expect(screen.getByLabelText('上下文窗口')).toHaveValue('128K');
+    expect(screen.getByLabelText('图片')).toBeChecked();
+    const context = screen.getByLabelText('上下文窗口');
     await user.clear(context);
     await user.type(context, '64K');
-    await user.click(screen.getByLabelText('Image'));
+    await user.click(screen.getByLabelText('图片'));
     await user.click(screen.getAllByRole('button', { name: '保存' })[0]);
     await waitFor(() => expect(updateProvider).toHaveBeenCalledWith('gateway', expect.objectContaining({
       models: [expect.objectContaining({ id: 'gpt-4o', contextWindow: 64000, inputTypes: ['text'] })],
@@ -69,7 +71,7 @@ describe('provider web search settings', () => {
     const id = screen.getByLabelText('模型 ID');
     await user.clear(id);
     await user.type(id, 'deepseek-v4-pro');
-    expect(screen.getByLabelText('Image')).not.toBeChecked();
+    expect(screen.getByLabelText('图片')).not.toBeChecked();
     await user.selectOptions(screen.getByLabelText(/图片处理/), 'ocr_text');
     await user.click(screen.getAllByRole('button', { name: '保存' })[0]);
     await waitFor(() => expect(updateProvider).toHaveBeenCalledWith('gateway', expect.objectContaining({
@@ -82,13 +84,24 @@ describe('provider web search settings', () => {
     const user = userEvent.setup();
     render(<ProviderSettings />);
     await user.click(await screen.findByRole('button', { name: '获取模型列表' }));
-    await waitFor(() => expect(screen.getByLabelText('Context window')).toHaveValue('256K'));
-    expect(screen.getByLabelText('Image')).toBeChecked();
+    await waitFor(() => expect(screen.getByLabelText('上下文窗口')).toHaveValue('256K'));
+    expect(screen.getByLabelText('图片')).toBeChecked();
     expect(screen.getByLabelText('模型名称')).toHaveValue('Custom label');
     expect(screen.getByLabelText('启用 Custom label')).not.toBeChecked();
     await user.click(screen.getAllByRole('button', { name: '保存' })[0]);
     await waitFor(() => expect(updateProvider).toHaveBeenCalledWith('gateway', expect.objectContaining({
       models: [expect.objectContaining({ contextWindow: 256000, inputTypes: ['text', 'image'] })],
     })));
+  });
+
+  it.each([
+    ['en', 'Web search', 'Fetch models', 'Providers'],
+    ['zh-TW', '連網搜尋', '取得模型清單', '供應商'],
+  ])('renders provider labels in %s', async (language, search, fetchLabel, heading) => {
+    useUIStore.setState({ language });
+    render(<ProviderSettings />);
+    expect(await screen.findByLabelText(search)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: fetchLabel })).toBeInTheDocument();
+    expect(screen.getAllByText(heading).length).toBeGreaterThan(0);
   });
 });

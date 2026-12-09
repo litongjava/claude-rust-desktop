@@ -5,6 +5,7 @@ import catalog from '../data/providerCatalog.json';
 import { formatTokenLimit, parseTokenLimit } from '../utils/modelConfig';
 import { inferModelCapabilities, mergeDiscoveredModel } from '../utils/modelCapabilities';
 import ModeModelDefaults from './ModeModelDefaults';
+import { useI18n } from '../hooks/useI18n';
 
 const inputClass = 'field-control';
 const buttonClass = 'h-9 px-3 rounded-md border border-deepseek-border bg-deepseek-input text-[13px] font-medium text-deepseek-text transition-colors hover:bg-deepseek-hover disabled:opacity-40';
@@ -18,7 +19,7 @@ const API_OPTIONS = [
 const PROTOCOLS_BY_API: Record<string, { value: string; label: string }[]> = {
   'openai-responses': [
     { value: 'openai-responses', label: 'OpenAI Responses (openai-responses)' },
-    { value: 'openai-codex-responses', label: 'Codex Responses — 缓存复用 (openai-codex-responses)' },
+    { value: 'openai-codex-responses', label: 'Codex Responses — cache reuse (openai-codex-responses)' },
     { value: 'azure-openai-responses', label: 'Azure OpenAI Responses (azure-openai-responses)' },
   ],
   'openai-completions': [
@@ -61,12 +62,12 @@ function hydrateCustomTransport(p: Provider): Provider {
 
 const emptyProvider = (): Provider => ({ id: '', name: '', baseUrl: '', apiKey: '', format: 'openai', api: 'openai-responses', protocol: 'openai-responses', category: 'custom', enabled: true, models: [], webSearchStrategy: 'auto' });
 
-function TokenField({ label, value, onChange }: { label: string; value?: number; onChange: (value?: number) => void }) {
+function TokenField({ label, placeholder, value, onChange }: { label: string; placeholder: string; value?: number; onChange: (value?: number) => void }) {
   const [text, setText] = useState(formatTokenLimit(value));
   const [error, setError] = useState('');
   useEffect(() => setText(formatTokenLimit(value)), [value]);
   return <label className="block text-[12px] font-medium text-deepseek-textSecondary">{label}
-    <input aria-label={label} className={`${inputClass} mt-1`} value={text} placeholder={label === 'Context window' ? '256K / 1M' : '32K'}
+    <input aria-label={label} className={`${inputClass} mt-1`} value={text} placeholder={placeholder}
       onChange={e => { setText(e.target.value); try { parseTokenLimit(e.target.value); setError(''); e.target.setCustomValidity(''); } catch (err) { const message = (err as Error).message; setError(message); e.target.setCustomValidity(message); } }}
       onBlur={() => { try { onChange(parseTokenLimit(text)); } catch {} }} />
     {error && <span className="text-danger">{error}</span>}
@@ -74,6 +75,8 @@ function TokenField({ label, value, onChange }: { label: string; value?: number;
 }
 
 export default function ProviderSettings() {
+  const { t } = useI18n();
+  const protocolLabel = (opt: { value: string; label: string }) => opt.value === 'openai-codex-responses' ? t('providerSettings.codexCache') : opt.label;
   const [providers, setProviders] = useState<Provider[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [draft, setDraft] = useState<Provider | null>(null);
@@ -103,16 +106,16 @@ export default function ProviderSettings() {
     setError(''); setBusy(true);
     try {
       const ids = draft.models.map(m => m.id.trim());
-      if (ids.some(id => !id) || new Set(ids).size !== ids.length) throw new Error('模型 ID 不能为空或重复');
-      if (draft.models.some(m => !(m.inputTypes || ['text', 'image']).length)) throw new Error('每个模型至少选择一种输入类型');
+      if (ids.some(id => !id) || new Set(ids).size !== ids.length) throw new Error(t('providerSettings.modelIdInvalid'));
+      if (draft.models.some(m => !(m.inputTypes || ['text', 'image']).length)) throw new Error(t('providerSettings.inputTypeRequired'));
       const data = { ...draft, id: draft.id.trim(), name: draft.name.trim(), baseUrl: draft.baseUrl.trim(), models: draft.models.map(m => ({ ...m, id: m.id.trim(), name: m.name.trim() || m.id.trim() })) };
       const saved = adding ? await createProvider(data) : await updateProvider(selectedId!, data);
       setProviders(prev => adding ? [...prev, saved] : prev.map(p => p.id === selectedId ? saved : p));
-      setSelectedId(saved.id); setDraft(hydrateCustomTransport(saved)); setAdding(false); setNotice('已保存到本地配置文件');
+      setSelectedId(saved.id); setDraft(hydrateCustomTransport(saved)); setAdding(false); setNotice(t('providerSettings.saved'));
     } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   };
   const remove = async () => {
-    if (!selectedId || !window.confirm('删除这个供应商及其模型配置？')) return;
+    if (!selectedId || !window.confirm(t('providerSettings.confirmDelete'))) return;
     setBusy(true); setError('');
     try { await deleteProvider(selectedId); const next = providers.filter(p => p.id !== selectedId); setProviders(next); setDraft(null); setSelectedId(null); if (next[0]) select(next[0]); }
     catch (e) { setError((e as Error).message); } finally { setBusy(false); }
@@ -125,7 +128,7 @@ export default function ProviderSettings() {
         ? (catalog.providers.find(p => p.id === draft.builtinId)?.models || []) as ProviderModel[]
         : await fetchProviderModels(selectedId!);
       edit({ models: models.map(m => mergeDiscoveredModel(m, draft.models.find(old => old.id === m.id))) }); setPage(0);
-      setNotice('模型已载入并自动识别输入类型和上下文，点击保存应用修改');
+      setNotice(t('providerSettings.modelsLoaded'));
     } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   };
   const updateModel = (index: number, patch: Partial<ProviderModel>) => { if (draft) edit({ models: draft.models.map((m, i) => {
@@ -141,28 +144,28 @@ export default function ProviderSettings() {
     <div className="flex flex-col gap-6 min-h-[400px] animate-fade-in md:flex-row">
       {/* Phones stack the provider list above the editor. */}
       <div className="w-full shrink-0 flex flex-col gap-2 md:w-[240px]">
-        <div className="mb-1 flex items-center justify-between px-1"><span className="section-label">供应商</span><button title="Add provider" aria-label="添加供应商" onClick={beginAdd} className="rounded-md p-1 text-deepseek-textSecondary hover:bg-deepseek-hover hover:text-deepseek-text"><Plus size={15} /></button></div>
+        <div className="mb-1 flex items-center justify-between px-1"><span className="section-label">{t('providerSettings.providers')}</span><button title={t('providerSettings.addProvider')} aria-label={t('providerSettings.addProvider')} onClick={beginAdd} className="rounded-md p-1 text-deepseek-textSecondary hover:bg-deepseek-hover hover:text-deepseek-text"><Plus size={15} /></button></div>
         {providers.map(p => <button key={p.id} onClick={() => select(p)} className={`w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg border text-left transition-colors ${selectedId === p.id ? 'bg-deepseek-input border-deepseek-border shadow-xs' : 'border-transparent hover:bg-deepseek-hover'}`}>
           <span className="grid h-7 w-7 shrink-0 place-items-center rounded-md bg-accent-subtle text-[12px] font-semibold text-accent-text">{p.name.charAt(0).toUpperCase()}</span>
-          <span className="min-w-0"><span className="block text-[13px] truncate">{p.name}</span><span className="text-[11px] text-deepseek-textSecondary">{p.models.length} models{!p.enabled && ' · 已禁用'}</span></span>
+          <span className="min-w-0"><span className="block text-[13px] truncate">{p.name}</span><span className="text-[11px] text-deepseek-textSecondary">{t('providerSettings.modelCount', { count: p.models.length })}{!p.enabled && ` · ${t('providerSettings.disabled')}`}</span></span>
         </button>)}
       </div>
       <div className="flex-1 min-w-0">
         {draft && <form onSubmit={save} className="surface-card space-y-5 p-5">
           {adding ? <>
             <div className="flex rounded-lg bg-[var(--bg-mode-tabs)] p-[3px] gap-0.5" role="tablist">
-              {(['builtin', 'custom'] as const).map(c => <button type="button" role="tab" aria-selected={category === c} key={c} onClick={() => { setCategory(c); c === 'builtin' ? chooseBuiltin(builtinId) : setDraft(emptyProvider()); setPage(0); }} className={`flex-1 px-2 py-2 rounded-md text-sm ${category === c ? 'bg-deepseek-input shadow-sm' : 'text-deepseek-textSecondary'}`}>{c === 'builtin' ? '第三方模型供应商' : '自定义模型 API'}</button>)}
+              {(['builtin', 'custom'] as const).map(c => <button type="button" role="tab" aria-selected={category === c} key={c} onClick={() => { setCategory(c); c === 'builtin' ? chooseBuiltin(builtinId) : setDraft(emptyProvider()); setPage(0); }} className={`flex-1 px-2 py-1.5 rounded-md text-[13px] ${category === c ? 'bg-deepseek-input font-medium shadow-xs' : 'text-deepseek-textSecondary hover:text-deepseek-text'}`}>{c === 'builtin' ? t('providerSettings.builtinTab') : t('providerSettings.customTab')}</button>)}
             </div>
-            {category === 'builtin' && <label className="block text-[12px] font-medium text-deepseek-textSecondary">Provider<select aria-label="Provider" className={`${inputClass} mt-1`} value={builtinId} onChange={e => chooseBuiltin(e.target.value)}>{catalog.providers.map(p => <option key={p.id} value={p.id}>{p.name} ({p.id})</option>)}</select></label>}
-          </> : <div className="flex items-center gap-3"><label className="flex-1 min-w-0 text-xs text-deepseek-textSecondary">Name<input required aria-label="供应商名称" className={`${inputClass} mt-1 text-lg font-semibold`} value={draft.name} onChange={e => edit({ name: e.target.value })} /></label><button type="submit" disabled={busy} className={buttonClass}>{busy ? '保存中…' : '保存'}</button><button type="button" title="Delete provider" onClick={remove} disabled={busy} className="p-2 hover:text-red-500"><Trash2 size={16} /></button><label className="text-xs flex gap-2 items-center"><input type="checkbox" checked={draft.enabled} onChange={e => edit({ enabled: e.target.checked })} />启用</label></div>}
+            {category === 'builtin' && <label className="block text-[12px] font-medium text-deepseek-textSecondary">{t('providerSettings.provider')}<select aria-label={t('providerSettings.provider')} className={`${inputClass} mt-1`} value={builtinId} onChange={e => chooseBuiltin(e.target.value)}>{catalog.providers.map(p => <option key={p.id} value={p.id}>{p.name} ({p.id})</option>)}</select></label>}
+          </> : <div className="flex items-start gap-3"><label className="flex-1 min-w-0 text-[12px] font-medium text-deepseek-textSecondary">{t('providerSettings.name')}<input required aria-label={t('providerSettings.name')} className={`${inputClass} mt-1 font-medium`} value={draft.name} onChange={e => edit({ name: e.target.value })} /></label><label className="mt-5 flex items-center gap-2 text-[13px] text-deepseek-text"><input type="checkbox" className="accent-[var(--bg-deepseek-accent)]" checked={draft.enabled} onChange={e => edit({ enabled: e.target.checked })} />{t('providerSettings.enabled')}</label><button type="button" title={t('providerSettings.deleteProvider')} aria-label={t('providerSettings.deleteProvider')} onClick={remove} disabled={busy} className="mt-5 rounded-md p-2 text-deepseek-textSecondary hover:bg-danger-subtle hover:text-danger"><Trash2 size={16} /></button></div>}
           <div className={`grid ${adding ? 'grid-cols-2' : 'grid-cols-1'} gap-3`}>
-            <label className="text-xs text-deepseek-textSecondary">ID<input required readOnly={!adding} pattern="[A-Za-z0-9._-]+" aria-label="供应商 ID" className={`${inputClass} mt-1`} value={draft.id} onChange={e => edit({ id: e.target.value })} /></label>
-            {adding && <label className="text-xs text-deepseek-textSecondary">Name<input required aria-label="供应商名称" className={`${inputClass} mt-1`} value={draft.name} onChange={e => edit({ name: e.target.value })} /></label>}
+            <label className="text-[12px] font-medium text-deepseek-textSecondary">{t('providerSettings.id')}<input required readOnly={!adding} pattern="[A-Za-z0-9._-]+" aria-label={t('providerSettings.id')} className={`${inputClass} mt-1`} value={draft.id} onChange={e => edit({ id: e.target.value })} /></label>
+            {adding && <label className="text-[12px] font-medium text-deepseek-textSecondary">{t('providerSettings.name')}<input required aria-label={t('providerSettings.name')} className={`${inputClass} mt-1`} value={draft.name} onChange={e => edit({ name: e.target.value })} /></label>}
           </div>
-          <label className="block text-[12px] font-medium text-deepseek-textSecondary">API 地址<input required={draft.category !== 'builtin'} type="url" aria-label="API 地址" className={`${inputClass} mt-1 font-mono`} value={draft.baseUrl} onChange={e => edit({ baseUrl: e.target.value })} placeholder="https://api.example.com/v1" /></label>
-          <label className="block text-[12px] font-medium text-deepseek-textSecondary">API 密钥<span className="flex items-center gap-2 mt-1"><input aria-label="API 密钥" type={showKey ? 'text' : 'password'} className={inputClass} value={draft.apiKey || ''} onChange={e => edit({ apiKey: e.target.value })} placeholder={draft.category === 'builtin' ? 'API key，留空则使用环境认证' : 'API key（本地免认证服务可留空）'} autoComplete="off" /><button type="button" aria-label="显示或隐藏密钥" onClick={() => setShowKey(!showKey)}>{showKey ? <EyeOff size={16} /> : <Eye size={16} />}</button></span></label>
+          <label className="block text-[12px] font-medium text-deepseek-textSecondary">{t('providerSettings.baseUrl')}<input required={draft.category !== 'builtin'} type="url" aria-label={t('providerSettings.baseUrl')} className={`${inputClass} mt-1 font-mono`} value={draft.baseUrl} onChange={e => edit({ baseUrl: e.target.value })} placeholder="https://api.example.com/v1" /></label>
+          <label className="block text-[12px] font-medium text-deepseek-textSecondary">{t('providerSettings.apiKey')}<span className="flex items-center gap-2 mt-1"><input aria-label={t('providerSettings.apiKey')} type={showKey ? 'text' : 'password'} className={inputClass} value={draft.apiKey || ''} onChange={e => edit({ apiKey: e.target.value })} placeholder={draft.category === 'builtin' ? t('providerSettings.apiKeyBuiltinPlaceholder') : t('providerSettings.apiKeyCustomPlaceholder')} autoComplete="off" /><button type="button" aria-label={t('providerSettings.toggleKey')} onClick={() => setShowKey(!showKey)} className="rounded-md p-2 text-deepseek-textSecondary hover:bg-deepseek-hover hover:text-deepseek-text">{showKey ? <EyeOff size={16} /> : <Eye size={16} />}</button></span></label>
           {draft.category === 'builtin' ? (
-            <label className="block text-[12px] font-medium text-deepseek-textSecondary">Protocol<div className="mt-2 text-deepseek-text">{[...new Set(draft.models.map(m => m.api))].filter(Boolean).join(', ') || '供应商原生协议'}</div></label>
+            <label className="block text-[12px] font-medium text-deepseek-textSecondary">{t('providerSettings.protocol')}<div className="mt-2 font-normal text-deepseek-text">{[...new Set(draft.models.map(m => m.api))].filter(Boolean).join(', ') || t('providerSettings.nativeProtocol')}</div></label>
           ) : (
             <div className="grid grid-cols-2 gap-3">
               <label className="block text-[12px] font-medium text-deepseek-textSecondary">API
@@ -174,46 +177,46 @@ export default function ProviderSettings() {
                   {API_OPTIONS.map(opt => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
                 </select>
               </label>
-              <label className="block text-[12px] font-medium text-deepseek-textSecondary">Protocol
+              <label className="block text-[12px] font-medium text-deepseek-textSecondary">{t('providerSettings.protocol')}
                 <select aria-label="Protocol" className={`${inputClass} mt-1`} value={draft.protocol || 'openai-responses'} onChange={e => {
                   const nextProtocol = e.target.value;
                   edit({ protocol: nextProtocol, models: draft.models.map(m => ({ ...m, api: nextProtocol })) });
                 }}>
-                  {(PROTOCOLS_BY_API[draft.api || 'openai-responses'] || PROTOCOLS_BY_API['openai-responses']).map(opt => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
+                  {(PROTOCOLS_BY_API[draft.api || 'openai-responses'] || PROTOCOLS_BY_API['openai-responses']).map(opt => <option key={opt.value} value={opt.value}>{protocolLabel(opt)}</option>)}
                 </select>
               </label>
             </div>
           )}
           <div>
-            <label className="block text-[12px] font-medium text-deepseek-textSecondary">联网搜索<select aria-label="联网搜索" aria-describedby="web-search-help" className={`${inputClass} mt-1`} value={draft.webSearchStrategy || 'auto'} onChange={e => edit({ webSearchStrategy: e.target.value as Provider['webSearchStrategy'] })}>
-              <option value="auto">自动使用模型供应商搜索（默认）</option>
-              <option value="openai_native">OpenAI 原生搜索</option>
-              <option value="anthropic_native">Anthropic 原生搜索</option>
-              <option value="deepseek_native">DeepSeek 原生搜索</option>
-              <option value="public">公共网页搜索（DuckDuckGo / Bing）</option>
-              <option value="disabled">关闭联网搜索</option>
-              {(draft.webSearchStrategy === 'dashscope' || draft.webSearchStrategy === 'bigmodel') && <option value={draft.webSearchStrategy}>{draft.webSearchStrategy}（旧配置，请重新选择）</option>}
+            <label className="block text-[12px] font-medium text-deepseek-textSecondary">{t('providerSettings.webSearch')}<select aria-label={t('providerSettings.webSearch')} aria-describedby="web-search-help" className={`${inputClass} mt-1`} value={draft.webSearchStrategy || 'auto'} onChange={e => edit({ webSearchStrategy: e.target.value as Provider['webSearchStrategy'] })}>
+              <option value="auto">{t('providerSettings.searchAuto')}</option>
+              <option value="openai_native">{t('providerSettings.searchOpenai')}</option>
+              <option value="anthropic_native">{t('providerSettings.searchAnthropic')}</option>
+              <option value="deepseek_native">{t('providerSettings.searchDeepseek')}</option>
+              <option value="public">{t('providerSettings.searchPublic')}</option>
+              <option value="disabled">{t('providerSettings.searchDisabled')}</option>
+              {(draft.webSearchStrategy === 'dashscope' || draft.webSearchStrategy === 'bigmodel') && <option value={draft.webSearchStrategy}>{t('providerSettings.searchLegacy', { value: draft.webSearchStrategy })}</option>}
             </select></label>
-            <p id="web-search-help" className="mt-2 text-xs text-deepseek-textSecondary">自动模式下的 DeepSeek 模型和手动选择 DeepSeek 原生搜索，优先使用系统设置 → 联网搜索中的独立配置；未配置时使用当前供应商的地址、模型和密钥。其他原生搜索使用此供应商的 API 地址和认证。搜索可能产生额外费用；服务不支持时会提示错误，不会自动改用公共搜索。</p>
+            <p id="web-search-help" className="mt-2 text-[12px] leading-[18px] text-deepseek-textSecondary">{t('providerSettings.searchHelp')}</p>
           </div>
           <div className="border-t border-deepseek-border pt-4 space-y-3">
-            <div className="flex items-center gap-2"><h4 className="text-sm font-medium flex-1">模型列表</h4><button type="button" disabled={busy || (adding && draft.category !== 'builtin')} onClick={fetchModels} className={buttonClass}><RefreshCw size={12} className="inline mr-1" />获取模型列表</button><button type="button" onClick={() => { edit({ models: [...draft.models, { id: `model-${Date.now()}`, name: '新模型', enabled: true, inputTypes: ['text', 'image'], api: draft.category === 'builtin' ? draft.models[0]?.api : (draft.protocol || 'openai-responses') }] }); setSearch(''); setPage(Math.floor(draft.models.length / pageSize)); }} className={buttonClass}>添加模型</button></div>
-            <input aria-label="搜索模型" className={inputClass} value={search} placeholder="搜索模型" onChange={e => { setSearch(e.target.value); setPage(0); }} />
-            <p className="text-xs text-deepseek-textSecondary">所有模型默认允许发送图片，由服务端判断是否支持并返回错误；已知纯文本模型会自动改用本地 OCR 文字。修改模型 ID / 名称或获取列表时自动识别输入类型和上下文；无法识别的上下文留空，可手动调整。</p>
+            <div className="flex items-center gap-2"><h4 className="flex-1 text-[14px] font-semibold">{t('providerSettings.models')}</h4><button type="button" disabled={busy || (adding && draft.category !== 'builtin')} onClick={fetchModels} className={buttonClass}><RefreshCw size={12} className="inline mr-1" />{t('providerSettings.fetchModels')}</button><button type="button" onClick={() => { edit({ models: [...draft.models, { id: `model-${Date.now()}`, name: t('providerSettings.newModel'), enabled: true, inputTypes: ['text', 'image'], api: draft.category === 'builtin' ? draft.models[0]?.api : (draft.protocol || 'openai-responses') }] }); setSearch(''); setPage(Math.floor(draft.models.length / pageSize)); }} className={buttonClass}>{t('providerSettings.addModel')}</button></div>
+            <input aria-label={t('providerSettings.searchModels')} className={inputClass} value={search} placeholder={t('providerSettings.searchModels')} onChange={e => { setSearch(e.target.value); setPage(0); }} />
+            <p className="text-[12px] leading-[18px] text-deepseek-textSecondary">{t('providerSettings.modelsHelp')}</p>
             {visibleModels.slice(page * pageSize, (page + 1) * pageSize).map(({ m, index }) => <div key={index} className="border border-deepseek-border rounded-lg p-3 space-y-3">
-              <div className="flex gap-2 items-center"><input type="checkbox" aria-label={`启用 ${m.name}`} checked={m.enabled !== false} onChange={e => updateModel(index, { enabled: e.target.checked })} /><input required aria-label="模型 ID" className={inputClass} value={m.id} onChange={e => updateModel(index, { id: e.target.value })} /><input required aria-label="模型名称" className={inputClass} value={m.name} onChange={e => updateModel(index, { name: e.target.value })} /><button type="button" aria-label={`删除模型 ${m.name}`} onClick={() => { edit({ models: draft.models.filter((_, i) => i !== index) }); setPage(0); }}><Trash2 size={14} /></button></div>
-              <div className="grid grid-cols-2 gap-2"><TokenField label="Context window" value={m.contextWindow} onChange={value => updateModel(index, { contextWindow: value })} /><TokenField label="Max output tokens" value={m.maxTokens} onChange={value => updateModel(index, { maxTokens: value })} /></div>
-              <div className="text-xs text-deepseek-textSecondary">Input types<div className="flex gap-4 mt-1 text-deepseek-text">{['text', 'image'].map(type => <label key={type} className="flex gap-1.5 items-center"><input type="checkbox" checked={(m.inputTypes || ['text', 'image']).includes(type)} onChange={e => { const input = m.inputTypes || ['text', 'image']; updateModel(index, { inputTypes: e.target.checked ? [...input, type] : input.filter(t => t !== type) }); }} />{type === 'text' ? 'Text' : 'Image'}</label>)}</div></div>
-              <label className="text-xs text-deepseek-textSecondary">图片处理<select aria-label={`图片处理 ${m.name}`} className={`${inputClass} mt-1`} value={m.imageMode || 'auto'} onChange={e => updateModel(index, { imageMode: e.target.value === 'auto' ? null : e.target.value as ProviderModel['imageMode'] })}>
-                <option value="auto">自动（纯文本模型用本地 OCR）</option>
-                <option value="preserve">总是发送原图</option>
-                <option value="ocr_text">总是发送 OCR 文字</option>
+              <div className="flex gap-2 items-center"><input type="checkbox" aria-label={t('providerSettings.enableModel', { name: m.name })} checked={m.enabled !== false} onChange={e => updateModel(index, { enabled: e.target.checked })} /><input required aria-label={t('providerSettings.modelId')} className={inputClass} value={m.id} onChange={e => updateModel(index, { id: e.target.value })} /><input required aria-label={t('providerSettings.modelName')} className={inputClass} value={m.name} onChange={e => updateModel(index, { name: e.target.value })} /><button type="button" className="rounded-md p-2 text-deepseek-textSecondary hover:bg-danger-subtle hover:text-danger" aria-label={t('providerSettings.deleteModel', { name: m.name })} onClick={() => { edit({ models: draft.models.filter((_, i) => i !== index) }); setPage(0); }}><Trash2 size={14} /></button></div>
+              <div className="grid grid-cols-2 gap-2"><TokenField label={t('providerSettings.contextWindow')} placeholder="256K / 1M" value={m.contextWindow} onChange={value => updateModel(index, { contextWindow: value })} /><TokenField label={t('providerSettings.maxOutput')} placeholder="32K" value={m.maxTokens} onChange={value => updateModel(index, { maxTokens: value })} /></div>
+              <div className="text-[12px] font-medium text-deepseek-textSecondary">{t('providerSettings.inputTypes')}<div className="flex gap-4 mt-1 text-deepseek-text">{['text', 'image'].map(type => <label key={type} className="flex gap-1.5 items-center"><input type="checkbox" checked={(m.inputTypes || ['text', 'image']).includes(type)} onChange={e => { const input = m.inputTypes || ['text', 'image']; updateModel(index, { inputTypes: e.target.checked ? [...input, type] : input.filter(t => t !== type) }); }} />{type === 'text' ? t('providerSettings.text') : t('providerSettings.image')}</label>)}</div></div>
+              <label className="block text-[12px] font-medium text-deepseek-textSecondary">{t('providerSettings.imageMode')}<select aria-label={`${t('providerSettings.imageMode')} ${m.name}`} className={`${inputClass} mt-1`} value={m.imageMode || 'auto'} onChange={e => updateModel(index, { imageMode: e.target.value === 'auto' ? null : e.target.value as ProviderModel['imageMode'] })}>
+                <option value="auto">{t('providerSettings.imageAuto')}</option>
+                <option value="preserve">{t('providerSettings.imagePreserve')}</option>
+                <option value="ocr_text">{t('providerSettings.imageOcr')}</option>
               </select></label>
             </div>)}
-            {!visibleModels.length && <p className="text-sm text-deepseek-textSecondary">暂无模型，请添加模型或获取列表。</p>}
-            {visibleModels.length > pageSize && <div className="flex justify-between items-center text-xs"><button type="button" disabled={!page} onClick={() => setPage(page - 1)} className={buttonClass}>上一页</button>{page + 1} / {Math.ceil(visibleModels.length / pageSize)}<button type="button" disabled={(page + 1) * pageSize >= visibleModels.length} onClick={() => setPage(page + 1)} className={buttonClass}>下一页</button></div>}
+            {!visibleModels.length && <p className="text-[13px] text-deepseek-textSecondary">{t('providerSettings.noModels')}</p>}
+            {visibleModels.length > pageSize && <div className="flex justify-between items-center text-xs"><button type="button" disabled={!page} onClick={() => setPage(page - 1)} className={buttonClass}>{t('providerSettings.prevPage')}</button>{page + 1} / {Math.ceil(visibleModels.length / pageSize)}<button type="button" disabled={(page + 1) * pageSize >= visibleModels.length} onClick={() => setPage(page + 1)} className={buttonClass}>{t('providerSettings.nextPage')}</button></div>}
           </div>
-          <div className="flex justify-end items-center gap-2 border-t border-deepseek-border pt-4"><span role="status" className="text-xs text-deepseek-textSecondary flex-1">{notice}</span><button type="button" disabled={busy} className={buttonClass} onClick={() => { const original = providers.find(p => p.id === selectedId) || providers[0]; if (original) select(original); else { setDraft(null); setAdding(false); } }}>取消</button><button type="submit" disabled={busy} className="px-4 py-2 rounded-md bg-accent text-accent-on text-[13px] font-medium hover:bg-accent-hover disabled:opacity-40">{busy ? '保存中…' : adding ? 'Apply' : '保存'}</button></div>
+          <div className="flex justify-end items-center gap-2 border-t border-deepseek-border pt-4"><span role="status" className="text-xs text-deepseek-textSecondary flex-1">{notice}</span><button type="button" disabled={busy} className={buttonClass} onClick={() => { const original = providers.find(p => p.id === selectedId) || providers[0]; if (original) select(original); else { setDraft(null); setAdding(false); } }}>{t('providerSettings.cancel')}</button><button type="submit" disabled={busy} className="h-9 px-3.5 rounded-md bg-accent text-accent-on text-[13px] font-medium hover:bg-accent-hover disabled:opacity-40">{busy ? t('providerSettings.saving') : adding ? t('providerSettings.apply') : t('providerSettings.save')}</button></div>
         </form>}
       </div>
     </div>
