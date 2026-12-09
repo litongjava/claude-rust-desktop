@@ -394,6 +394,9 @@ html.dark .sidebar-scroll:hover::-webkit-scrollbar-thumb:hover {
   z-index: 0;
   pointer-events: none;
 }
+@media (prefers-reduced-motion: reduce) {
+  .preview-generating-border::before { animation: none; }
+}
 .preview-generating-border::after {
   content: '';
   position: absolute;

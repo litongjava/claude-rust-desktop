@@ -1209,7 +1209,8 @@
     "style_kenya-hara": "Kenya Hara 東方極簡",
     "style_sagmeister": "Sagmeister 實驗先鋒",
     "style_apple": "Apple 精緻科技",
-    "remotionTitle": "Remotion 影片動畫"
+    "remotionTitle": "Remotion 影片動畫",
+    "clearCanvas": "清空畫布"
   },
   "searchReminder": {
     "title": "連網搜尋未設定",
@@ -1833,5 +1834,44 @@
     "listView": "清單檢視",
     "refresh": "重新整理",
     "close": "關閉"
+  },
+  "livePreview": {
+    "typePrototype": "互動原型",
+    "typeSlides": "投影片",
+    "typeInfographic": "資訊圖表",
+    "typeReview": "設計評審",
+    "back": "返回",
+    "subtitle": "預覽",
+    "generatingBadge": "產生中",
+    "model": "模型",
+    "noModels": "未設定模型",
+    "prompt": "設計描述",
+    "promptPlaceholder": "描述你想要的設計…",
+    "style": "視覺風格",
+    "generating": "產生中…",
+    "generate": "產生設計",
+    "stop": "停止產生",
+    "streaming": "正在產生…",
+    "done": "模型回覆",
+    "emptyTitle": "描述你的設計需求",
+    "emptyHint": "模型會產生一個完整的 HTML 頁面，完成後顯示在右側",
+    "chars": "{n} 字元",
+    "ready": "就緒",
+    "resetPreview": "重設預覽",
+    "save": "儲存",
+    "noHtml": "回覆中沒有 HTML 程式碼，請重試。",
+    "failed": "設計產生失敗",
+    "waiting": "正在產生頁面",
+    "waitingHint": "通常不超過兩分鐘；點停止可取消請求。",
+    "hasPageTitle": "右側是已產生的頁面",
+    "hasPageHint": "修改描述後重新產生即可替換"
+  },
+  "designCanvas": {
+    "empty": "設計畫布已就緒"
+  },
+  "errorBoundary": {
+    "title": "這部分介面出錯了",
+    "body": "對話和設定不受影響。重新載入這部分即可繼續。",
+    "retry": "重新載入"
   }
 }

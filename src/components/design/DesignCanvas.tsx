@@ -1,4 +1,5 @@
-import React, { useRef, useEffect, useCallback, useImperativeHandle, forwardRef } from 'react';
+import React, { useRef, useEffect, useCallback, useImperativeHandle, forwardRef, useMemo } from 'react';
+import { useI18n } from '../../hooks/useI18n';
 
 export interface DesignCanvasMessage {
   type: 'insert_component' | 'update_style' | 'apply_layout' | 'get_state' | 'reset' | 'set_content';
@@ -33,7 +34,7 @@ const CANVAS_BOOTSTRAP = `<!DOCTYPE html>
 <body>
 <div id="design-canvas-root">
   <div style="display:flex;align-items:center;justify-content:center;min-height:100vh;color:#999;font-size:14px;">
-    Design Canvas Ready
+    __CANVAS_EMPTY__
   </div>
 </div>
 <script>
@@ -124,7 +125,7 @@ const CANVAS_BOOTSTRAP = `<!DOCTYPE html>
         if (msg.payload && msg.payload.name) applyLayout(msg.payload.name);
         break;
       case 'reset':
-        root.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;min-height:100vh;color:#999;font-size:14px;">Design Canvas Ready</div>';
+        root.innerHTML = '<div style="display:flex;align-items:center;justify-content:center;min-height:100vh;color:#999;font-size:14px;">__CANVAS_EMPTY__</div>';
         root.style.cssText = '';
         styleEl.textContent = '';
         break;
@@ -145,6 +146,9 @@ const CANVAS_BOOTSTRAP = `<!DOCTYPE html>
 
 const DesignCanvas = forwardRef<DesignCanvasRef, DesignCanvasProps>(
   ({ initialContent, onContentChange, className = '' }, ref) => {
+    const { t } = useI18n();
+    const emptyText = t('designCanvas.empty').replace(/[<>&'"\\]/g, '');
+    const bootstrap = useMemo(() => CANVAS_BOOTSTRAP.split('__CANVAS_EMPTY__').join(emptyText), [emptyText]);
     const iframeRef = useRef<HTMLIFrameElement>(null);
     const contentRef = useRef(initialContent || CANVAS_BOOTSTRAP);
 
@@ -189,7 +193,7 @@ const DesignCanvas = forwardRef<DesignCanvasRef, DesignCanvasProps>(
     return (
       <iframe
         ref={iframeRef}
-        srcDoc={CANVAS_BOOTSTRAP}
+        srcDoc={bootstrap}
         className={`w-full h-full border-0 bg-white ${className}`}
         title="Design Canvas"
         sandbox="allow-scripts"

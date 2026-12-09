@@ -1,6 +1,5 @@
-import { detectBridgePort } from '../api';
-import { v4 as uuidv4 } from 'uuid';
-import { bridgeOrigin } from './bridgeConnection';
+import { splitModelKey } from '../utils/modelConfig';
+import { request } from '../api/client';
 
 // ━━━━━━━━━━━━━━━━━ Types ━━━━━━━━━━━━━━━━━
 
@@ -11,6 +10,8 @@ export interface DesignGenerateResult {
   htmlCode?: string;
   fullResponse?: string;
   error?: string;
+  /** Set for outcomes the panel words itself. */
+  code?: 'no_html' | 'cancelled';
 }
 
 export interface DesignStyle {
@@ -102,124 +103,31 @@ export async function generateDesignCode(
   styleDesc?: string,
   model?: string,
   onStream?: (text: string) => void,
+  signal?: AbortSignal,
 ): Promise<DesignGenerateResult> {
+  const { providerId, modelId } = splitModelKey(model || '');
   try {
-    const port = await detectBridgePort();
-    const apiBase = `${bridgeOrigin()}/api`;
-    const convId = 'design_' + uuidv4();
-    const token = localStorage.getItem('bridge_api_key') || localStorage.getItem('auth_token') || '';
-
-    const systemPrompt = buildSystemPrompt(designType, styleDesc);
-
-    const messages = [
-      { role: 'system', content: systemPrompt },
-      { role: 'user', content: userPrompt },
-    ];
-
-    const res = await fetch(`${apiBase}/chat`, {
+    // A single tool-free answer: the chat route would run the coding agent,
+    // which can write files instead of returning the page.
+    const res = await request('/design/generate', {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': `Bearer ${token}`,
-      },
+      signal,
       body: JSON.stringify({
-        conversation_id: convId,
-        messages,
-        model: model || 'claude-sonnet-4-6',
-        user_mode: localStorage.getItem('user_mode') || 'clawparrot',
-        env_token: localStorage.getItem('ANTHROPIC_API_KEY') || undefined,
-        env_base_url: localStorage.getItem('ANTHROPIC_BASE_URL') || undefined,
+        model: modelId,
+        provider_id: providerId || '',
+        system: buildSystemPrompt(designType, styleDesc),
+        prompt: userPrompt,
       }),
     });
-
-    if (!res.ok) {
-      const errBody = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
-      return { success: false, error: errBody.error || 'AI request failed' };
-    }
-
-    if (!res.body) {
-      return { success: false, error: 'No response stream' };
-    }
-
-    // Read SSE stream
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-    let fullText = '';
-
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split('\n');
-      buffer = lines.pop() || '';
-
-      for (const line of lines) {
-        if (line.startsWith('data: ')) {
-          const data = line.slice(6);
-          if (data === '[DONE]') continue;
-          try {
-            const parsed = JSON.parse(data);
-            switch (parsed.type) {
-              case 'content_block_delta': {
-                const delta = parsed.delta;
-                if (delta?.type === 'text_delta' && delta.text) {
-                  fullText += delta.text;
-                  onStream?.(fullText);
-                }
-                break;
-              }
-              case 'text': {
-                const text = parsed.text || parsed.content || '';
-                if (text) {
-                  fullText += text;
-                  onStream?.(fullText);
-                }
-                break;
-              }
-              case 'message_stop': {
-                if (parsed.full_text && parsed.full_text.length > fullText.length) {
-                  fullText = parsed.full_text;
-                  onStream?.(fullText);
-                }
-                break;
-              }
-              case 'thinking': {
-                if (parsed.thinking) {
-                  fullText += parsed.thinking;
-                  onStream?.(fullText);
-                }
-                break;
-              }
-              case 'error': {
-                throw new Error(parsed.error || 'Unknown error');
-              }
-            }
-          } catch (e) {
-            if (e instanceof Error && e.message !== 'Unknown error') throw e;
-            if (data.trim() && !data.startsWith(':')) {
-              fullText += data;
-              onStream?.(fullText);
-            }
-          }
-        }
-      }
-    }
-
-    // Extract HTML code
-    const htmlCode = extractHtmlCode(fullText);
-
+    const { text = '' } = await res.json() as { text?: string };
+    onStream?.(text);
+    const htmlCode = extractHtmlCode(text);
     if (!htmlCode) {
-      return {
-        success: false,
-        error: 'No HTML code found in AI response. Please retry.',
-        fullResponse: fullText,
-      };
+      return { success: false, code: 'no_html', error: 'No HTML code found in AI response. Please retry.', fullResponse: text };
     }
-
-    return { success: true, htmlCode, fullResponse: fullText };
+    return { success: true, htmlCode, fullResponse: text };
   } catch (e: unknown) {
+    if (signal?.aborted) return { success: false, code: 'cancelled' };
     return { success: false, error: e instanceof Error ? e.message : 'Design generation failed' };
   }
 }

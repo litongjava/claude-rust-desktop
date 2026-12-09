@@ -1827,6 +1827,26 @@ pub(crate) async fn generate_with_budget(
     .map(|(text, _)| text)
 }
 
+/// Tool-free generation with a caller-chosen output ceiling, for hosts that
+/// need one long answer (for example a generated HTML page). The ceiling still
+/// shrinks to what the model's context window leaves after the input.
+pub async fn generate_with_output_budget(
+    provider: ResolvedProvider,
+    system: &str,
+    input: &str,
+    max_tokens: u32,
+    purpose: &str,
+) -> Result<String> {
+    generate_with_budget(
+        provider,
+        system,
+        input,
+        max_tokens,
+        super::request_options::RequestOptions::for_session(None).with_purpose(purpose),
+    )
+    .await
+}
+
 /// Whether a generation error is the structured "stopped at its output limit"
 /// failure, which a caller may replace with a bounded fallback.
 pub(crate) fn is_truncated_error(error: &anyhow::Error) -> bool {

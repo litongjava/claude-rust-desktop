@@ -1209,7 +1209,8 @@
     "style_kenya-hara": "Kenya Hara 东方极简",
     "style_sagmeister": "Sagmeister 实验先锋",
     "style_apple": "Apple 精致科技",
-    "remotionTitle": "Remotion 视频动画"
+    "remotionTitle": "Remotion 视频动画",
+    "clearCanvas": "清空画布"
   },
   "searchReminder": {
     "title": "联网搜索未配置",
@@ -1833,5 +1834,44 @@
     "listView": "列表视图",
     "refresh": "刷新",
     "close": "关闭"
+  },
+  "livePreview": {
+    "typePrototype": "交互原型",
+    "typeSlides": "幻灯片",
+    "typeInfographic": "信息图",
+    "typeReview": "设计评审",
+    "back": "返回",
+    "subtitle": "预览",
+    "generatingBadge": "生成中",
+    "model": "模型",
+    "noModels": "未配置模型",
+    "prompt": "设计描述",
+    "promptPlaceholder": "描述你想要的设计…",
+    "style": "视觉风格",
+    "generating": "生成中…",
+    "generate": "生成设计",
+    "stop": "停止生成",
+    "streaming": "正在生成…",
+    "done": "模型回复",
+    "emptyTitle": "描述你的设计需求",
+    "emptyHint": "模型会生成一个完整的 HTML 页面，完成后显示在右侧",
+    "chars": "{n} 字符",
+    "ready": "就绪",
+    "resetPreview": "重置预览",
+    "save": "保存",
+    "noHtml": "回复中没有 HTML 代码，请重试。",
+    "failed": "设计生成失败",
+    "waiting": "正在生成页面",
+    "waitingHint": "通常不超过两分钟；点停止可取消请求。",
+    "hasPageTitle": "右侧是已生成的页面",
+    "hasPageHint": "修改描述后重新生成即可替换"
+  },
+  "designCanvas": {
+    "empty": "设计画布已就绪"
+  },
+  "errorBoundary": {
+    "title": "这部分界面出错了",
+    "body": "对话和设置不受影响。重新加载这部分即可继续。",
+    "retry": "重新加载"
   }
 }

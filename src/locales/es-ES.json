@@ -1209,7 +1209,8 @@
     "style_kenya-hara": "Kenya Hara · Eastern minimalism",
     "style_sagmeister": "Sagmeister · experimental",
     "style_apple": "Apple · refined tech",
-    "remotionTitle": "Remotion video animation"
+    "remotionTitle": "Remotion video animation",
+    "clearCanvas": "Clear canvas"
   },
   "searchReminder": {
     "title": "Web search not configured",
@@ -1514,10 +1515,10 @@
     "localTime": "Local event receive time",
     "details": "Step details",
     "closeDetails": "Close details",
-    "roleTool": "TOOL CALL",
-    "roleSystem": "SYSTEM",
-    "roleUser": "USER",
-    "roleAssistant": "ASSISTANT",
+    "roleTool": "Tool call",
+    "roleSystem": "System",
+    "roleUser": "User",
+    "roleAssistant": "Assistant",
     "turnStep": "Turn {turn} · Step {step}",
     "requestRef": "Request #{n} · {model}",
     "requestNumber": "Request #{n}",
@@ -1833,5 +1834,44 @@
     "listView": "List view",
     "refresh": "Refresh",
     "close": "Close"
+  },
+  "livePreview": {
+    "typePrototype": "Interactive prototype",
+    "typeSlides": "Slides",
+    "typeInfographic": "Infographic",
+    "typeReview": "Design review",
+    "back": "Back",
+    "subtitle": "Preview",
+    "generatingBadge": "Generating",
+    "model": "Model",
+    "noModels": "No models configured",
+    "prompt": "Design description",
+    "promptPlaceholder": "Describe the design you want...",
+    "style": "Visual style",
+    "generating": "Generating...",
+    "generate": "Generate design",
+    "stop": "Stop generating",
+    "streaming": "Generating...",
+    "done": "Model response",
+    "emptyTitle": "Describe what you need",
+    "emptyHint": "The model writes one complete HTML page and shows it on the right",
+    "chars": "{n} characters",
+    "ready": "Ready",
+    "resetPreview": "Reset preview",
+    "save": "Save",
+    "noHtml": "The response contained no HTML. Try again.",
+    "failed": "Design generation failed",
+    "waiting": "Generating the page",
+    "waitingHint": "This usually takes under two minutes. Stop cancels the request.",
+    "hasPageTitle": "Page shown on the right",
+    "hasPageHint": "Edit the description and generate again to replace it"
+  },
+  "designCanvas": {
+    "empty": "Design canvas ready"
+  },
+  "errorBoundary": {
+    "title": "This section stopped working",
+    "body": "Your conversations and settings are safe. Reload this section to continue.",
+    "retry": "Reload section"
   }
 }

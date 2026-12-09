@@ -96,7 +96,7 @@ describe('ordered process events', () => {
     expect(list).toHaveClass('[container-type:inline-size]');
     expect(row).toHaveClass('flex', '[@container_(max-width:_16rem)]:flex-wrap');
     expect(within(row).getByText(/Turn \d+ · Step \d+/)).toHaveClass('w-24', '[@container_(max-width:_16rem)]:w-auto');
-    expect(within(row).getByText('TOOL CALL')).toHaveClass('w-20', '[@container_(max-width:_16rem)]:w-auto');
+    expect(within(row).getByText('Tool call')).toHaveClass('w-20', '[@container_(max-width:_16rem)]:w-auto');
     expect(within(row).getByText('ToolLoad(Read, Grep)')).toHaveClass('flex-1', '[@container_(max-width:_16rem)]:basis-full');
     fireEvent.click(row);
     expect(within(screen.getByLabelText('Step details')).getByText('ToolLoad(Read, Grep)')).toBeInTheDocument();
@@ -320,7 +320,7 @@ describe('work details and inspect', () => {
     expect(withResults.filter(r => r.role === 'tool')).toHaveLength(5);
     expect(withResults.filter(r => r.role === 'tool').every(r => r.result && r.status === 'done')).toBe(true);
     render(<TrajectoryView messages={[message]} loading={false} focusId={null} />);
-    expect(screen.getAllByText('TOOL CALL')).toHaveLength(5);
+    expect(screen.getAllByText('Tool call')).toHaveLength(5);
     expect(screen.getByText('5 tool calls · ListDir, Read, Glob, Glob, Glob')).toBeInTheDocument();
   });
 

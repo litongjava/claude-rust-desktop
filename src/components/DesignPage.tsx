@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowLeft, Plus, Trash2, Play, Sparkles, Monitor, Smartphone, FileText, Video, Palette, Zap, Eye, Download, ExternalLink, Loader2, Send, X, Grid3X3 } from 'lucide-react';
+import { ArrowLeft, Plus, Trash2, Play, Sparkles, Monitor, Smartphone, FileText, Video, Palette, Zap, Eye, RotateCcw, Loader2, Send, X, Grid3X3 } from 'lucide-react';
 import { previewService, skillService, type SkillInfo } from '../services/previewService';
 import { SkillGallery, DesignPanel, DesignCanvas } from './design';
 import type { DesignCanvasRef, SavedDesign } from './design';
@@ -136,6 +136,14 @@ const DesignPage = () => {
     setProjects(newProjects);
   };
 
+  const updateProject = (id: string, patch: Partial<DesignProject>) => {
+    setProjects(previous => {
+      const next = previous.map(p => p.id === id ? { ...p, ...patch } : p);
+      localStorage.setItem('design_projects', JSON.stringify(next));
+      return next;
+    });
+  };
+
   const loadPreviewContent = async (projectId: string) => {
     setIsPreviewLoading(true);
     try {
@@ -185,10 +193,9 @@ const DesignPage = () => {
       return;
     }
 
-    // All other types: open LivePreviewPanel with real AI generation
-    const readyProject: DesignProject = { ...project, status: 'completed' };
-    const finalProjects = updated.map(p => p.id === project.id ? readyProject : p);
-    saveProjects(finalProjects);
+    // All other types open LivePreviewPanel, which reports the real outcome.
+    const readyProject: DesignProject = { ...project, status: 'draft' };
+    saveProjects(updated.map(p => p.id === project.id ? readyProject : p));
     setShowNewProject(false);
     setInputPrompt('');
     setSelectedType('');
@@ -263,11 +270,12 @@ const DesignPage = () => {
           </div>
           <div className="flex items-center gap-2">
             <button
+              type="button"
               onClick={() => canvasRef.current?.sendMessage({ type: 'reset', payload: {} })}
-              className="px-3 py-1.5 text-[13px] font-medium text-deepseek-textSecondary hover:text-deepseek-text flex items-center gap-1.5 transition-colors"
+              className="btn btn-secondary"
             >
-              <Download size={14} />
-              Export
+              <RotateCcw size={14} />
+              {t('designPage.clearCanvas')}
             </button>
           </div>
         </div>
@@ -356,14 +364,6 @@ const DesignPage = () => {
               <Palette size={14} />
               {t('designPage.tabLive')}
             </button>
-            <button className="px-3 py-1.5 text-[13px] font-medium text-deepseek-textSecondary hover:text-deepseek-text flex items-center gap-1.5 transition-colors">
-              <Download size={14} />
-              Export
-            </button>
-            <button className="px-3 py-1.5 text-[13px] font-medium text-deepseek-textSecondary hover:text-deepseek-text flex items-center gap-1.5 transition-colors">
-              <ExternalLink size={14} />
-              Open in Browser
-            </button>
           </div>
         </div>
 
@@ -387,7 +387,8 @@ const DesignPage = () => {
               initialPrompt={previewProject.prompt}
               designType={(previewProject.type === 'review' ? 'review' : previewProject.type === 'slides' ? 'slides' : previewProject.type === 'infographic' ? 'infographic' : 'prototype')}
               initialStyle={selectedStyle}
-              onBack={() => setPreviewProject(null)}
+              initialHtml={previewProject.htmlContent && !previewProject.htmlContent.startsWith('/') ? previewProject.htmlContent : undefined}
+              onResult={({ status, html }) => updateProject(previewProject.id, html ? { status, htmlContent: html } : { status })}
               onSave={(content) => {
                 handleSaveDesign(previewProject.title, content);
               }}
