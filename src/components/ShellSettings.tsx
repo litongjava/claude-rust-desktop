@@ -52,15 +52,19 @@ export default function ShellSettings() {
     } catch (reason) { setError(getErrorMessage(reason)); }
     finally { setBusy(false); }
   };
-  const control = 'w-full rounded-lg border border-deepseek-border bg-deepseek-bg px-3 py-2 text-sm';
+  const control = 'field-control';
+  const secondaryButton = 'h-8 rounded-md border border-deepseek-border bg-deepseek-input px-3 text-[13px] font-medium text-deepseek-text transition-colors hover:bg-deepseek-hover';
   const wsl = settings?.toolDefault === 'wsl' || settings?.terminalDefault === 'wsl';
-  return <form aria-label={t('shellSettings.title')} onSubmit={save} className="border-b border-deepseek-border py-6">
-    <h3 className="text-[16px]">{t('shellSettings.title')}</h3>
-    <p className="mt-2 text-sm text-deepseek-textSecondary">{t('shellSettings.description')}</p>
-    {error && <p role="alert" className="mt-3 text-sm text-red-500">{error}</p>}
-    {!settings ? !error && <p className="mt-3 text-sm">{t('common.loading')}</p> : <fieldset disabled={busy} className="mt-4 space-y-4 disabled:opacity-60">
+  return <form aria-label={t('shellSettings.title')} onSubmit={save} className="mb-6">
+    <div className="mb-2 px-1">
+      <h3 className="text-[14px] font-semibold text-deepseek-text">{t('shellSettings.title')}</h3>
+      <p className="mt-0.5 text-[12px] text-deepseek-textSecondary">{t('shellSettings.description')}</p>
+    </div>
+    <div className="surface-card p-4">
+    {error && <p role="alert" className="mb-3 text-[13px] text-danger">{error}</p>}
+    {!settings ? !error && <p className="text-[13px] text-deepseek-textSecondary">{t('common.loading')}</p> : <fieldset disabled={busy} className="space-y-4 disabled:opacity-60">
       <div className="grid gap-4 sm:grid-cols-2">
-        {(['toolDefault', 'terminalDefault'] as const).map(key => <label key={key} className="space-y-2 text-sm">
+        {(['toolDefault', 'terminalDefault'] as const).map(key => <label key={key} className="space-y-1.5 text-[13px] font-medium">
           <span>{t(`shellSettings.${key}`)}</span>
           <select className={control} value={settings[key]} onChange={event => edit({ [key]: event.target.value })}>
             {key === 'terminalDefault' && <option value="auto">{t('shellSettings.auto')}</option>}
@@ -68,28 +72,29 @@ export default function ShellSettings() {
           </select>
         </label>)}
       </div>
-      <label className="block space-y-2 text-sm"><span>{t('shellSettings.bashPath')}</span>
+      <label className="block space-y-1.5 text-[13px] font-medium"><span>{t('shellSettings.bashPath')}</span>
         <input className={control} value={settings.bashPath || ''} placeholder={t('shellSettings.detected')} onChange={event => edit({ bashPath: event.target.value || null })} />
       </label>
-      {isTauriApp && <button type="button" onClick={() => void browse()} className="rounded-lg border border-deepseek-border px-3 py-2 text-sm">{t('shellSettings.browse')}</button>}
-      <p className="text-xs text-deepseek-textSecondary">{t('shellSettings.precedence')}</p>
-      {wsl && <div className="space-y-3 rounded-lg border border-deepseek-border p-3">
-        <label className="block space-y-2 text-sm"><span>{t('shellSettings.distribution')}</span>
+      {isTauriApp && <button type="button" onClick={() => void browse()} className={secondaryButton}>{t('shellSettings.browse')}</button>}
+      <p className="text-[12px] text-deepseek-textTertiary">{t('shellSettings.precedence')}</p>
+      {wsl && <div className="space-y-3 rounded-md border border-deepseek-border bg-deepseek-subtle p-3">
+        <label className="block space-y-1.5 text-[13px] font-medium"><span>{t('shellSettings.distribution')}</span>
           <input required className={control} list="shell-wsl-distributions" value={settings.wsl.distribution || ''} onChange={event => edit({ wsl: { ...settings.wsl, distribution: event.target.value || null } })} />
         </label>
         <datalist id="shell-wsl-distributions">{distributions.map(value => <option key={value} value={value}>{value}</option>)}</datalist>
-        <button type="button" className="rounded-lg border border-deepseek-border px-3 py-2 text-sm" onClick={() => void detect()}>{t('shellSettings.detectWsl')}</button>
-        <label className="block space-y-2 text-sm"><span>{t('shellSettings.wslBash')}</span>
+        <button type="button" className={secondaryButton} onClick={() => void detect()}>{t('shellSettings.detectWsl')}</button>
+        <label className="block space-y-1.5 text-[13px] font-medium"><span>{t('shellSettings.wslBash')}</span>
           <input required className={control} value={settings.wsl.bashPath} onChange={event => edit({ wsl: { ...settings.wsl, bashPath: event.target.value } })} />
         </label>
       </div>}
-      {status && <div className="space-y-1 break-all text-xs text-deepseek-textSecondary">
+      {status && <div className="space-y-1 break-all rounded-md bg-deepseek-subtle px-3 py-2 font-mono text-[11px] text-deepseek-textSecondary">
         {(['tool', 'terminal'] as const).map(key => <p key={key}>{t(`shellSettings.${key}`)}: {status[key].error || `${status[key].program} (${t(`shellSettings.${status[key].source}`)})`}</p>)}
       </div>}
-      <div className="flex items-center justify-between gap-3">
-        <span aria-live="polite" className="text-sm text-deepseek-textSecondary">{notice}</span>
-        <button type="submit" className="rounded-lg bg-deepseek-text px-4 py-2 text-sm text-deepseek-bg">{t('common.save')}</button>
+      <div className="flex items-center justify-between gap-3 border-t border-deepseek-border pt-3">
+        <span aria-live="polite" className="text-[13px] text-success">{notice}</span>
+        <button type="submit" className="h-8 rounded-md bg-accent px-3.5 text-[13px] font-medium text-accent-on transition-colors hover:bg-accent-hover">{t('common.save')}</button>
       </div>
     </fieldset>}
+    </div>
   </form>;
 }

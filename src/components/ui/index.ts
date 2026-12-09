@@ -9,3 +9,5 @@ export type { InputProps } from './Input';
 export type { ModalProps } from './Modal';
 export type { TooltipProps } from './Tooltip';
 export type { SpinnerProps } from './Spinner';
+export { default as Switch } from './Switch';
+export { SettingsSection, SettingsRow } from './SettingsSection';

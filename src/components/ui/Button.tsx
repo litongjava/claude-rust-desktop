@@ -15,7 +15,7 @@ export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElemen
 }
 
 const variantStyles: Record<ButtonVariant, string> = {
-  primary: 'bg-deepseek-text text-deepseek-bg hover:opacity-90 active:opacity-80 disabled:opacity-50',
+  primary: 'bg-accent text-accent-on hover:bg-accent-hover active:opacity-80 disabled:opacity-50',
   secondary: 'bg-white dark:bg-deepseek-input text-deepseek-text border border-black/10 dark:border-white/10 hover:bg-gray-50 dark:hover:bg-deepseek-hover active:bg-gray-100 dark:active:bg-deepseek-hover/80 disabled:opacity-50',
   ghost: 'bg-transparent text-deepseek-text hover:bg-deepseek-hover active:bg-deepseek-hover/80 disabled:opacity-50',
   danger: 'bg-red-500 text-white hover:bg-red-600 active:bg-red-700 disabled:opacity-50',

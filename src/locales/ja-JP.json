@@ -974,5 +974,11 @@
     "markReadFailed": "既読にできませんでした。後でもう一度お試しください。",
     "loading": "読み込み中…",
     "zoomReset": "リセット"
+  },
+  "settingsUi": {
+    "preferences": "基本設定",
+    "conversation": "会話",
+    "theme": "テーマ",
+    "configFile": "設定ファイル"
   }
 }

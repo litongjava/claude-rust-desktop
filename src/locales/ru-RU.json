@@ -974,5 +974,11 @@
     "markReadFailed": "Could not mark the announcement as read. Try again later.",
     "loading": "Загрузка…",
     "zoomReset": "Сбросить"
+  },
+  "settingsUi": {
+    "preferences": "Настройки",
+    "conversation": "Диалог",
+    "theme": "Тема",
+    "configFile": "Configuration file"
   }
 }

@@ -446,7 +446,7 @@ const DesignPage = () => {
               <Video size={16} />
               Remotion Studio
             </button>
-            <button onClick={() => { setShowNewProject(true); setActiveTab('projects'); }} className="flex items-center gap-2 px-3.5 py-1.5 bg-deepseek-text text-deepseek-bg hover:opacity-90 rounded-lg transition-opacity font-medium" style={{ fontSize: '14px' }}>
+            <button onClick={() => { setShowNewProject(true); setActiveTab('projects'); }} className="flex items-center gap-2 px-3.5 py-1.5 bg-accent text-accent-on hover:bg-accent-hover rounded-lg transition-colors font-medium" style={{ fontSize: '14px' }}>
               <Plus size={16} />
               New Design
             </button>

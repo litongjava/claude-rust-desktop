@@ -579,7 +579,7 @@ const ProjectsPage = () => {
           <h1 className="page-title">{t('projects.title')}</h1>
           <button
             onClick={() => setIsCreating(true)}
-            className="flex items-center gap-2 px-3.5 py-1.5 bg-deepseek-text text-deepseek-bg hover:opacity-90 rounded-lg transition-opacity font-medium"
+            className="flex items-center gap-2 px-3.5 py-1.5 bg-accent text-accent-on hover:bg-accent-hover rounded-lg transition-colors font-medium"
             style={{ fontSize: '14px' }}
           >
             <Plus size={16} strokeWidth={2.5} />
@@ -785,7 +785,7 @@ const ProjectsPage = () => {
               </button>
               <button
                 onClick={handleSaveEditDetails}
-                className="px-5 py-2.5 text-[14.5px] font-medium bg-deepseek-text text-deepseek-bg hover:opacity-90 rounded-[8px] transition-opacity"
+                className="px-5 py-2.5 text-[14.5px] font-medium bg-accent text-accent-on hover:bg-accent-hover rounded-[8px] transition-colors"
               >
                 {t('common.save')}
               </button>

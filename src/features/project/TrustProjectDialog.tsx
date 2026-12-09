@@ -23,7 +23,7 @@ export default function TrustProjectDialog({ project, onTrusted, onClose }: {
       <div className="my-4 max-h-40 overflow-y-auto space-y-2 text-sm text-deepseek-textSecondary">{folders.map(f => <p key={f.path} className="break-all">{f.path}</p>)}</div>
       <p className="mb-5 text-sm leading-relaxed text-deepseek-textSecondary">{t('projectDialogs.trustDescription')}</p>
       {error && <p role="alert" className="mb-3 text-sm text-red-500">{error}</p>}
-      <button type="button" disabled={busy || !folders.length} onClick={trust} className="w-full rounded-full bg-deepseek-text text-deepseek-bg py-2 text-sm font-medium disabled:opacity-50">{busy ? t('projectDialogs.saving') : t(folders.length === 1 ? 'projectDialogs.trustOne' : 'projectDialogs.trustMany')}</button>
+      <button type="button" disabled={busy || !folders.length} onClick={trust} className="w-full rounded-md bg-accent text-accent-on hover:bg-accent-hover py-2 text-sm font-medium disabled:opacity-50">{busy ? t('projectDialogs.saving') : t(folders.length === 1 ? 'projectDialogs.trustOne' : 'projectDialogs.trustMany')}</button>
       <button type="button" autoFocus disabled={busy} onClick={onClose} className="mt-3 w-full rounded-full border border-deepseek-border py-2 text-sm text-deepseek-text">{t('common.cancel')}</button>
     </div>
   </div>;

@@ -974,5 +974,11 @@
     "markReadFailed": "Could not mark the announcement as read. Try again later.",
     "loading": "लोड हो रहा है…",
     "zoomReset": "रीसेट"
+  },
+  "settingsUi": {
+    "preferences": "प्राथमिकताएँ",
+    "conversation": "बातचीत",
+    "theme": "थीम",
+    "configFile": "Configuration file"
   }
 }

@@ -974,5 +974,11 @@
     "markReadFailed": "Could not mark the announcement as read. Try again later.",
     "loading": "กำลังโหลด…",
     "zoomReset": "รีเซ็ต"
+  },
+  "settingsUi": {
+    "preferences": "การตั้งค่า",
+    "conversation": "การสนทนา",
+    "theme": "ธีม",
+    "configFile": "Configuration file"
   }
 }

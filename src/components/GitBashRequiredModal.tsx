@@ -68,7 +68,7 @@ const GitBashRequiredModal: React.FC<Props> = ({ onResolved }) => {
         <div className="flex flex-col gap-2">
           <button
             onClick={openDownload}
-            className="w-full px-4 py-2.5 rounded-lg bg-deepseek-text text-deepseek-bg text-[14px] font-medium hover:opacity-90 transition-opacity"
+            className="w-full px-4 py-2.5 rounded-lg bg-accent text-accent-on text-[14px] font-medium hover:bg-accent-hover transition-colors"
           >
             下载 Git for Windows
           </button>

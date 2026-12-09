@@ -27,7 +27,7 @@ export default function LanguagePicker() {
 
   return (
     <>
-      <label id={`${id}-label`} className="block text-[13px] font-medium text-deepseek-textSecondary mb-1.5">
+      <label id={`${id}-label`} className="sr-only">
         {t('settings.languageLabel')}
       </label>
       <button
@@ -37,14 +37,14 @@ export default function LanguagePicker() {
         aria-expanded={open}
         aria-controls={open ? `${id}-dialog` : undefined}
         onClick={() => { setSearch(''); setOpen(true); }}
-        className="flex w-full max-w-xs items-center justify-between gap-3 rounded-md border border-deepseek-border bg-deepseek-input px-3 py-2 text-start text-[14px] text-deepseek-text transition-colors hover:bg-deepseek-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500"
+        className="flex h-9 w-full min-w-[180px] max-w-xs items-center justify-between gap-3 rounded-md border border-deepseek-border bg-deepseek-input px-3 text-start text-[13px] text-deepseek-text transition-colors hover:border-deepseek-borderStrong"
       >
         <span id={`${id}-value`} lang={current.locale} dir={current.direction}>{current.nativeName}</span>
         <ChevronDown aria-hidden="true" size={16} className="shrink-0 text-deepseek-textSecondary" />
       </button>
       {open && createPortal(
         <div
-          className="fixed inset-0 z-[300] flex items-center justify-center bg-black/40 p-4"
+          className="fixed inset-0 z-[300] flex items-center justify-center bg-[var(--bg-overlay)] p-4"
           onMouseDown={event => { if (event.target === event.currentTarget) close(); }}
           onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); } }}
         >
@@ -55,7 +55,7 @@ export default function LanguagePicker() {
             aria-modal="true"
             aria-labelledby={`${id}-title`}
             onSubmit={event => event.preventDefault()}
-            className="flex max-h-[85vh] w-full max-w-5xl flex-col rounded-2xl border border-deepseek-border bg-deepseek-input p-5 text-deepseek-text shadow-2xl sm:p-8"
+            className="flex max-h-[85vh] w-full max-w-5xl flex-col rounded-xl border border-deepseek-border bg-deepseek-input p-5 text-deepseek-text shadow-elev-xl sm:p-6"
           >
             <div className="mb-6 flex items-start justify-between gap-4">
               <h2 id={`${id}-title`} className="text-2xl font-semibold sm:text-[28px]">{t('languagePicker.title')}</h2>

@@ -271,7 +271,7 @@ const ChatsPage = () => {
           </h1>
           <button
             onClick={() => navigate('/')}
-            className="flex items-center gap-2 px-3.5 py-1.5 bg-deepseek-text text-deepseek-bg hover:opacity-90 rounded-lg transition-opacity font-medium"
+            className="flex items-center gap-2 px-3.5 py-1.5 bg-accent text-accent-on hover:bg-accent-hover rounded-lg transition-colors font-medium"
             style={{ fontSize: '14px' }}
           >
             <Plus size={16} strokeWidth={2.5} />

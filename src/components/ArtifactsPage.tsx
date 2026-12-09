@@ -281,7 +281,7 @@ const ArtifactsPage: React.FC<ArtifactsPageProps> = ({ onTryPrompt }) => {
           </h1>
           <button
             onClick={() => handleTryIt('Create a new interactive artifact.')}
-            className="flex items-center gap-2 px-3.5 py-1.5 bg-deepseek-text text-deepseek-bg hover:opacity-90 rounded-lg transition-opacity font-medium"
+            className="flex items-center gap-2 px-3.5 py-1.5 bg-accent text-accent-on hover:bg-accent-hover rounded-lg transition-colors font-medium"
             style={{ fontSize: '14px' }}
           >
             {t('customize.newArtifact')}

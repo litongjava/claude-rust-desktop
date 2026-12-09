@@ -195,12 +195,12 @@ export default function PermissionModeSelector({ className = '', value, onChange
 
   const getModeBadgeColor = (mode: PermissionMode) => {
     switch (mode) {
-      case 'ask_permissions': return 'bg-deepseek-textSecondary/20 text-deepseek-textSecondary';
-      case 'accept_edits': return 'bg-green-500/20 text-green-500';
-      case 'dont_ask': return 'bg-deepseek-textSecondary/20 text-deepseek-textSecondary';
-      case 'plan_mode': return 'bg-blue-500/20 text-blue-500';
-      case 'bypass_permissions': return 'bg-orange-500/20 text-orange-500';
-      default: return 'bg-deepseek-textSecondary/20 text-deepseek-textSecondary';
+      case 'ask_permissions': return 'rounded-xs px-1.5 py-px bg-deepseek-hover text-deepseek-textSecondary';
+      case 'accept_edits': return 'rounded-xs px-1.5 py-px bg-success-subtle text-success';
+      case 'dont_ask': return 'rounded-xs px-1.5 py-px bg-deepseek-hover text-deepseek-textSecondary';
+      case 'plan_mode': return 'rounded-xs px-1.5 py-px bg-accent-subtle text-accent-text';
+      case 'bypass_permissions': return 'rounded-xs px-1.5 py-px bg-warning-subtle text-warning';
+      default: return 'rounded-xs px-1.5 py-px bg-deepseek-hover text-deepseek-textSecondary';
     }
   };
 
@@ -226,7 +226,7 @@ export default function PermissionModeSelector({ className = '', value, onChange
             ref={menuRef}
             role="dialog"
             aria-label="Permission Mode"
-            className="fixed z-[120] w-72 rounded-xl shadow-xl border border-deepseek-border bg-deepseek-input overflow-y-auto"
+            className="fixed z-[120] w-72 rounded-lg shadow-elev-lg border border-deepseek-border bg-deepseek-input overflow-y-auto"
             style={menuStyle}
           >
             <div className="px-3 py-2 border-b border-deepseek-border">
@@ -254,14 +254,14 @@ export default function PermissionModeSelector({ className = '', value, onChange
                     <div className={`text-[13px] font-medium ${permissionMode === option.value ? 'text-deepseek-text' : 'text-deepseek-textSecondary'}`}>
                       {option.label}
                     </div>
-                    <div className="text-[11px] text-deepseek-textSecondary/70 mt-0.5 leading-tight">
+                    <div className="text-[11px] text-deepseek-textTertiary mt-0.5 leading-tight">
                       {option.description}
                     </div>
                   </div>
                   {permissionMode === option.value && (
                     <div className="flex-shrink-0 mt-1">
                       <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
-                        <path d="M2 7L5.5 10.5L12 3.5" stroke={neutral ? 'currentColor' : '#387ee0'} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                        <path d="M2 7L5.5 10.5L12 3.5" stroke={neutral ? 'currentColor' : 'var(--bg-deepseek-accent)'} strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
                       </svg>
                     </div>
                   )}

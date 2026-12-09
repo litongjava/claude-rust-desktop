@@ -40,7 +40,7 @@ export default function CrossModeWarningModal({
           </button>
           <button
             onClick={onSwitchModel}
-            className="w-full px-5 py-2.5 text-[14px] font-medium bg-deepseek-text text-deepseek-bg hover:opacity-90 rounded-lg transition-opacity text-left"
+            className="w-full px-5 py-2.5 text-[14px] font-medium bg-accent text-accent-on hover:bg-accent-hover rounded-lg transition-colors text-left"
           >
             切换到 <span className="font-mono">{warning.fallbackModel}</span>
             <div className="text-[11px] opacity-70 mt-0.5 font-normal">

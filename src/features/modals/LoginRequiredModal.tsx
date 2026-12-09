@@ -26,7 +26,7 @@ export default function LoginRequiredModal({ onClose }: LoginRequiredModalProps)
               onClose();
               navigate('/login');
             }}
-            className="w-full px-5 py-2.5 text-[14px] font-medium bg-deepseek-text text-deepseek-bg hover:opacity-90 rounded-lg transition-opacity"
+            className="w-full px-5 py-2.5 text-[14px] font-medium bg-accent text-accent-on hover:bg-accent-hover rounded-lg transition-colors"
           >
             去登录
           </button>

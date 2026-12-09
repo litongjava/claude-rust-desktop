@@ -974,5 +974,11 @@
     "markReadFailed": "標記已讀失敗，請稍後再試。",
     "loading": "載入中…",
     "zoomReset": "重設"
+  },
+  "settingsUi": {
+    "preferences": "偏好設定",
+    "conversation": "對話",
+    "theme": "主題",
+    "configFile": "設定檔"
   }
 }

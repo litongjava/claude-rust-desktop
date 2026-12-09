@@ -335,7 +335,7 @@ const SkillGallery: React.FC<SkillGalleryProps> = ({ onSkillSelect, onGenerateWi
                   handleGenerate(detailSkill);
                   setDetailSkill(null);
                 }}
-                className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-deepseek-text text-deepseek-bg rounded-xl text-[14px] font-medium hover:opacity-90 transition-opacity"
+                className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-accent text-accent-on rounded-lg text-[14px] font-medium hover:bg-accent-hover transition-colors"
               >
                 <Sparkles size={14} />
                 使用此技能创建设计

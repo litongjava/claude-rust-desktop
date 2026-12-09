@@ -974,5 +974,11 @@
     "markReadFailed": "읽음 처리에 실패했습니다. 나중에 다시 시도하세요.",
     "loading": "불러오는 중…",
     "zoomReset": "초기화"
+  },
+  "settingsUi": {
+    "preferences": "환경설정",
+    "conversation": "대화",
+    "theme": "테마",
+    "configFile": "구성 파일"
   }
 }

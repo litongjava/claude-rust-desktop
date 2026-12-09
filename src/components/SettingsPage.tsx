@@ -12,9 +12,11 @@ import NewTaskModal from './NewTaskModal';
 import { taskAPI, TaskInfo } from '../utils/tauriAPI';
 import { useI18n } from '../hooks/useI18n';
 import GeneralPreferences from './GeneralPreferences';
+import { SettingsRow, SettingsSection } from './ui/SettingsSection';
+import DeepSeekCodeLogo from './DeepSeekCodeLogo';
+import { hasNativeDesktop } from '../services/bridgeConnection';
 import { version as appVersion } from '../../package.json';
 import { useGeneralSettingsStore } from '../stores/useGeneralSettingsStore';
-import { hasNativeDesktop } from '../services/bridgeConnection';
 
 const WORK_OPTIONS = [
   { value: '软件工程', key: 'software' }, { value: '产品管理', key: 'product' },
@@ -297,91 +299,44 @@ const SettingsPage = ({ onCreateWithDeepSeek }: { onCreateWithDeepSeek?: () => v
     setShowNewTaskModal(true);
   };
 
-  // Font selector options
+  const isSelfHostedMode = localStorage.getItem('user_mode') === 'selfhosted';
+  const navItems = [
+    { id: 'account' as const, label: t('settings.account'), icon: UserRound, visible: true },
+    { id: 'general' as const, label: t('settings.general'), icon: Settings, visible: true },
+    { id: 'models' as const, label: t('settings.models'), icon: Cpu, visible: isSelfHostedMode },
+    { id: 'search' as const, label: t('searchSettings.nav'), icon: Globe, visible: true },
+    { id: 'usage' as const, label: t('settings.usage'), icon: BarChart3, visible: !isSelfHostedMode },
+    { id: 'customize' as const, label: t('customize.title'), icon: Puzzle, visible: true },
+    { id: 'tasks' as const, label: t('tasks.title'), icon: Clock, visible: true },
+    { id: 'about' as const, label: t('settings.about'), icon: Info, visible: true },
+  ];
+  const activeNav = navItems.find(item => item.id === tab);
+
   return (
     <div className="flex-1 flex flex-col min-h-0 h-full overflow-hidden bg-deepseek-bg text-deepseek-text">
-      <div className="flex items-center justify-between shrink-0 px-4 py-2 md:block md:px-8 md:pt-8 md:pb-6">
-        <button
-          onClick={() => navigate('/')}
-          className="flex min-h-11 md:min-h-0 items-center gap-1.5 text-[14px] text-deepseek-textSecondary hover:text-deepseek-text transition-colors"
-        >
-          <ArrowLeft size={16} />
-          <span>{t('common.back')}</span>
-        </button>
-        <h1 className="text-lg font-medium md:sr-only">{t('settings.title')}</h1>
-      </div>
       <div className="flex flex-1 min-h-0 flex-col overflow-hidden md:flex-row">
         {/* Navigation: a scrollable tab row on phones, a sidebar on wider screens. */}
-        <div className="settings-navigation flex w-full flex-shrink-0 flex-row gap-1 overflow-x-auto px-4 pb-3 md:w-[200px] md:flex-col md:overflow-x-visible md:overflow-y-auto md:pb-8 md:pl-8 md:pr-0">
-          <div aria-hidden="true"
-            className="hidden page-title px-3 mb-6 md:block"
-            style={{
-              fontWeight: 500,
-              WebkitTextStroke: '0.5px currentColor'
-            }}
-          >
-            {t('settings.title')}
-          </div>
-
-          <button onClick={() => setTab('account')} className={`shrink-0 whitespace-nowrap text-left px-3 py-2 rounded-lg text-[15px] font-medium transition-colors flex items-center gap-2 ${tab === 'account' ? 'bg-deepseek-btn-hover text-deepseek-text' : 'text-deepseek-textSecondary hover:bg-deepseek-hover'}`}>
-            <UserRound size={16} />{t('settings.account')}
-          </button>
+        <nav aria-label={t('settings.title')} className="settings-navigation flex w-full flex-shrink-0 flex-row gap-0.5 overflow-x-auto border-b border-deepseek-border px-3 py-2 md:w-[232px] md:flex-col md:overflow-x-visible md:overflow-y-auto md:border-b-0 md:border-r md:px-3 md:py-5">
           <button
-            onClick={() => setTab('general')}
-            className={`shrink-0 whitespace-nowrap text-left px-3 py-2 rounded-lg text-[15px] font-medium transition-colors flex items-center gap-2 ${tab === 'general' ? 'bg-deepseek-btn-hover text-deepseek-text' : 'text-deepseek-textSecondary hover:bg-deepseek-hover'
-              }`}
+            onClick={() => navigate('/')}
+            className="mb-3 hidden h-7 items-center gap-1.5 rounded-md px-2 text-[12px] text-deepseek-textSecondary transition-colors hover:bg-deepseek-hover hover:text-deepseek-text md:flex"
           >
-            <Settings size={16} />
-            {t('settings.general')}
+            <ArrowLeft size={14} />
+            <span>{t('common.back')}</span>
           </button>
-          {localStorage.getItem('user_mode') === 'selfhosted' && (
-            <button
-              onClick={() => setTab('models')}
-              className={`shrink-0 whitespace-nowrap text-left px-3 py-2 rounded-lg text-[15px] font-medium transition-colors flex items-center gap-2 ${tab === 'models' ? 'bg-deepseek-btn-hover text-deepseek-text' : 'text-deepseek-textSecondary hover:bg-deepseek-hover'
-                }`}
-            >
-              <Cpu size={16} />
-              {t('settings.models')}
+          <h1 className="mb-3 hidden px-2 text-[18px] font-semibold tracking-[-0.01em] text-deepseek-text md:block">{t('settings.title')}</h1>
+          {navItems.filter(item => item.visible).map(item => (
+            <button key={item.id} onClick={() => setTab(item.id)} aria-current={tab === item.id ? 'page' : undefined}
+              className={`flex h-8 shrink-0 items-center gap-2.5 whitespace-nowrap rounded-md px-2 text-left text-[13px] transition-colors ${tab === item.id ? 'bg-deepseek-btnHover font-medium text-deepseek-text' : 'text-deepseek-navActive hover:bg-deepseek-hover hover:text-deepseek-text'}`}>
+              <item.icon size={15} className={tab === item.id ? 'text-accent' : 'text-deepseek-textSecondary'} />{item.label}
             </button>
-          )}
-          <button onClick={() => setTab('search')} className={`shrink-0 whitespace-nowrap text-left px-3 py-2 rounded-lg text-[15px] font-medium transition-colors flex items-center gap-2 ${tab === 'search' ? 'bg-deepseek-btn-hover text-deepseek-text' : 'text-deepseek-textSecondary hover:bg-deepseek-hover'}`}>
-            <Globe size={16} />{t('searchSettings.nav')}
-          </button>
-          {localStorage.getItem('user_mode') !== 'selfhosted' && (
-            <button
-              onClick={() => setTab('usage')}
-              className={`shrink-0 whitespace-nowrap text-left px-3 py-2 rounded-lg text-[15px] font-medium transition-colors flex items-center gap-2 ${tab === 'usage' ? 'bg-deepseek-btn-hover text-deepseek-text' : 'text-deepseek-textSecondary hover:bg-deepseek-hover'
-                }`}
-            >
-              <BarChart3 size={16} />
-              {t('settings.usage')}
-            </button>
-          )}
-          <button
-            onClick={() => setTab('customize')}
-            aria-current={tab === 'customize' ? 'page' : undefined}
-            className={`shrink-0 whitespace-nowrap text-left px-3 py-2 rounded-lg text-[15px] font-medium transition-colors flex items-center gap-2 ${tab === 'customize' ? 'bg-deepseek-btn-hover text-deepseek-text' : 'text-deepseek-textSecondary hover:bg-deepseek-hover'
-              }`}
-          >
-            <Puzzle size={16} />
-            {t('customize.title')}
-          </button>
-          <button
-            onClick={() => setTab('tasks')}
-            className={`shrink-0 whitespace-nowrap text-left px-3 py-2 rounded-lg text-[15px] font-medium transition-colors flex items-center gap-2 ${tab === 'tasks' ? 'bg-deepseek-btn-hover text-deepseek-text' : 'text-deepseek-textSecondary hover:bg-deepseek-hover'
-              }`}
-          >
-            <Clock size={16} />
-            {t('tasks.title')}
-          </button>
-          <button onClick={() => setTab('about')} className={`shrink-0 whitespace-nowrap text-left px-3 py-2 rounded-lg text-[15px] font-medium transition-colors flex items-center gap-2 ${tab === 'about' ? 'bg-deepseek-btn-hover text-deepseek-text' : 'text-deepseek-textSecondary hover:bg-deepseek-hover'}`}>
-            <Info size={16} />{t('settings.about')}
-          </button>
-        </div>
+          ))}
+        </nav>
 
         {/* Right Content Area */}
         <div className={`flex-1 min-w-0 ${tab === 'customize' ? 'overflow-hidden' : 'overflow-y-auto'}`}>
-          {tab === 'customize' ? <CustomizePage onBack={() => setTab('general')} onCreateWithDeepSeek={onCreateWithDeepSeek} /> : <div className="max-w-6xl px-4 md:px-6 lg:px-12 pb-32">
+          {tab === 'customize' ? <CustomizePage onBack={() => setTab('general')} onCreateWithDeepSeek={onCreateWithDeepSeek} /> : <div className="mx-auto max-w-[800px] px-4 pt-6 pb-24 md:px-8 md:pt-8">
+            {activeNav && tab !== 'tasks' && <div className="mb-6"><h2 className="page-title">{activeNav.label}</h2></div>}
             {tab === 'general' && renderGeneral()}
             {tab === 'about' && renderAbout()}
             {tab === 'models' && <ProviderSettings />}
@@ -476,7 +431,7 @@ const SettingsPage = ({ onCreateWithDeepSeek }: { onCreateWithDeepSeek?: () => v
         <hr className="border-deepseek-border" />
         {/* 邮箱 */}
         <section>
-          <h3 className="text-[16px] font-semibold text-deepseek-text mb-5">{t('settings.account')}</h3>
+          <h3 className="mb-2 px-1 text-[14px] font-semibold text-deepseek-text">{t('settings.account')}</h3>
           <div className="space-y-5">
             <div className="flex items-center justify-between">
               <div>
@@ -513,11 +468,11 @@ const SettingsPage = ({ onCreateWithDeepSeek }: { onCreateWithDeepSeek?: () => v
                 {pwdError && <div className="p-2 mb-3 bg-red-50 text-red-600 text-[13px] rounded-lg">{pwdError}</div>}
                 <div className="space-y-3">
                   <input type="password" value={pwdCurrent} onChange={e => setPwdCurrent(e.target.value)}
-                    placeholder={t('settings.currentPassword')} className="w-full px-3 py-2 bg-deepseek-input border border-deepseek-border rounded-lg text-[14px] text-deepseek-text focus:outline-none focus:border-[#387ee0] focus:ring-0" />
+                    placeholder={t('settings.currentPassword')} className="w-full px-3 py-2 bg-deepseek-input border border-deepseek-border rounded-lg text-[14px] text-deepseek-text focus:outline-none focus:border-accent focus:ring-0" />
                   <input type="password" value={pwdNew} onChange={e => setPwdNew(e.target.value)}
-                    placeholder={t('settings.newPassword')} className="w-full px-3 py-2 bg-deepseek-input border border-deepseek-border rounded-lg text-[14px] text-deepseek-text focus:outline-none focus:border-[#387ee0] focus:ring-0" />
+                    placeholder={t('settings.newPassword')} className="w-full px-3 py-2 bg-deepseek-input border border-deepseek-border rounded-lg text-[14px] text-deepseek-text focus:outline-none focus:border-accent focus:ring-0" />
                   <input type="password" value={pwdConfirm} onChange={e => setPwdConfirm(e.target.value)}
-                    placeholder={t('settings.confirmNewPassword')} className="w-full px-3 py-2 bg-deepseek-input border border-deepseek-border rounded-lg text-[14px] text-deepseek-text focus:outline-none focus:border-[#387ee0] focus:ring-0" />
+                    placeholder={t('settings.confirmNewPassword')} className="w-full px-3 py-2 bg-deepseek-input border border-deepseek-border rounded-lg text-[14px] text-deepseek-text focus:outline-none focus:border-accent focus:ring-0" />
                 </div>
                 <div className="flex gap-3 pt-5 justify-end">
                   <button onClick={(e) => { e.preventDefault(); setShowPwdForm(false); setPwdError(''); setPwdCurrent(''); setPwdNew(''); setPwdConfirm(''); }}
@@ -660,61 +615,46 @@ const SettingsPage = ({ onCreateWithDeepSeek }: { onCreateWithDeepSeek?: () => v
   }
 
   function renderChatFont() {
-    return (<>
-        {/* Chat font family */}
-        <section className="border-b border-deepseek-border py-6">
-          <h3 className="text-[16px] font-normal text-deepseek-text mb-4">{t('settings.chatFont')}</h3>
-          <div className="space-y-6">
-            {/* Chat Font - kept for feature parity even if not in screenshot */}
-            <div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                {([
-                  { value: 'default', label: 'Default', sample: 'Aa', font: 'font-assistant-default' },
-                  { value: 'serif', label: 'Serif', sample: 'Aa', font: 'font-chat-serif' },
-                  { value: 'sans', label: 'Sans', sample: 'Aa', font: 'font-chat-sans' },
-                  { value: 'system', label: 'System', sample: 'Aa', font: 'font-system' },
-                  { value: 'dyslexic', label: 'OpenDyslexic', sample: 'Aa', font: 'font-dyslexic' },
-                ] as const).map(opt => (
-                  <button
-                    key={opt.value}
-                    aria-pressed={chatFont === opt.value}
-                    onClick={() => applyFont(opt.value)}
-                    className={`
-                      w-full flex flex-col items-center gap-2 py-3 px-2 rounded-lg border transition-all
-                      ${chatFont === opt.value
-                        ? 'border-accent ring-2 ring-accent/20 bg-deepseek-input text-deepseek-text'
-                        : 'border-deepseek-border bg-deepseek-input hover:border-deepseek-borderStrong text-deepseek-textSecondary hover:text-deepseek-text'
-                      }
-                    `}
-                  >
-                    <span className={`text-[20px] leading-none mb-1 ${opt.font}`}>
-                      {opt.sample}
-                    </span>
-                    <span className={`text-[13px] ${chatFont === opt.value ? 'font-medium' : ''}`}>
-                      {opt.label}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-        </section>
-
-    </>);
+    return (
+      <SettingsRow stacked label={<h3 className="text-[13px] font-medium">{t('settings.chatFont')}</h3>}>
+        <div role="group" aria-label={t('settings.chatFont')} className="grid grid-cols-3 gap-2 sm:grid-cols-5">
+          {([
+            { value: 'default', label: 'Default', font: 'font-assistant-default' },
+            { value: 'serif', label: 'Serif', font: 'font-chat-serif' },
+            { value: 'sans', label: 'Sans', font: 'font-chat-sans' },
+            { value: 'system', label: 'System', font: 'font-system' },
+            { value: 'dyslexic', label: 'OpenDyslexic', font: 'font-dyslexic' },
+          ] as const).map(opt => (
+            <button
+              key={opt.value}
+              type="button"
+              aria-pressed={chatFont === opt.value}
+              onClick={() => applyFont(opt.value)}
+              className={`flex min-w-0 flex-col items-center gap-1 rounded-md border px-2 py-2.5 transition-colors ${chatFont === opt.value
+                ? 'border-accent bg-accent-subtle text-deepseek-text'
+                : 'border-deepseek-border bg-deepseek-input text-deepseek-textSecondary hover:border-deepseek-borderStrong hover:text-deepseek-text'}`}
+            >
+              <span className={`text-[18px] leading-none ${opt.font}`}>Aa</span>
+              <span className={`max-w-full truncate text-[12px] ${chatFont === opt.value ? 'font-medium' : ''}`}>{opt.label}</span>
+            </button>
+          ))}
+        </div>
+      </SettingsRow>
+    );
   }
 
   function renderAccountPreferences() {
-    return (<div className="space-y-10">
+    return (<div className="space-y-8">
         {/* Profile Section */}
         <section>
-          <h3 className="text-[16px] font-semibold text-deepseek-text mb-5">{t('settings.personalInfo')}</h3>
+          <h3 className="mb-2 px-1 text-[14px] font-semibold text-deepseek-text">{t('settings.personalInfo')}</h3>
 
-          <div className="space-y-6">
+          <div className="surface-card space-y-5 p-5">
             <div className="grid grid-cols-2 gap-6">
               <div>
                 <label className="block text-[13px] font-medium text-deepseek-textSecondary mb-1.5">{t('settings.fullName')}</label>
                 <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-full bg-deepseek-avatar text-deepseek-avatarText flex items-center justify-center text-[16px] font-medium flex-shrink-0">
+                  <div className="w-9 h-9 rounded-full bg-deepseek-avatar text-deepseek-avatarText flex items-center justify-center text-[14px] font-semibold flex-shrink-0">
                     {initials}
                   </div>
                   <input
@@ -722,7 +662,7 @@ const SettingsPage = ({ onCreateWithDeepSeek }: { onCreateWithDeepSeek?: () => v
                     value={fullName}
                     onChange={e => setFullName(e.target.value)}
                     onBlur={() => handleSave(true)}
-                    className="flex-1 px-3 py-2 bg-deepseek-input border border-deepseek-border rounded-md text-[14px] text-deepseek-text focus:outline-none focus:border-[#387ee0] focus:ring-0 transition-all placeholder-deepseek-textSecondary"
+                    className="flex-1 field-control placeholder-deepseek-textSecondary"
                     placeholder={t('settings.fullNamePlaceholder')}
                   />
                 </div>
@@ -735,7 +675,7 @@ const SettingsPage = ({ onCreateWithDeepSeek }: { onCreateWithDeepSeek?: () => v
                   value={displayName}
                   onChange={e => setDisplayName(e.target.value)}
                   onBlur={() => handleSave(true)}
-                  className="w-full px-3 py-2 bg-deepseek-input border border-deepseek-border rounded-md text-[14px] text-deepseek-text focus:outline-none focus:border-[#387ee0] focus:ring-0 transition-all placeholder-deepseek-textSecondary"
+                  className="field-control placeholder-deepseek-textSecondary"
                   placeholder={t('settings.whatToCallYouPlaceholder')}
                 />
               </div>
@@ -748,7 +688,7 @@ const SettingsPage = ({ onCreateWithDeepSeek }: { onCreateWithDeepSeek?: () => v
                 <select
                   value={workFunction}
                   onChange={e => { setWorkFunction(e.target.value); setTimeout(() => handleSave(true), 100); }}
-                  className="w-full px-3 py-2.5 bg-deepseek-input border border-deepseek-border rounded-md text-[14px] text-deepseek-text focus:outline-none focus:border-[#387ee0] focus:ring-0 transition-all appearance-none cursor-pointer"
+                  className="field-control appearance-none cursor-pointer"
                 >
                   <option value="">{t('settings.occupationPlaceholder')}</option>
                   {WORK_OPTIONS.map(option => <option key={option.key} value={option.value}>{t(`occupations.${option.key}`)}</option>)}
@@ -766,7 +706,7 @@ const SettingsPage = ({ onCreateWithDeepSeek }: { onCreateWithDeepSeek?: () => v
                 onChange={e => setPersonalPreferences(e.target.value)}
                 onBlur={() => handleSave(true)}
                 rows={3}
-                className="w-full px-3 py-2.5 bg-deepseek-input border border-deepseek-border rounded-md text-[14px] text-deepseek-text focus:outline-none focus:border-[#387ee0] focus:ring-0 transition-all resize-none placeholder-deepseek-textSecondary"
+                className="field-control h-auto py-2 resize-none placeholder-deepseek-textSecondary"
                 placeholder={t('settings.personalPreferencesPlaceholder')}
               />
             </div>
@@ -774,10 +714,9 @@ const SettingsPage = ({ onCreateWithDeepSeek }: { onCreateWithDeepSeek?: () => v
           </div>
         </section>
 
-        <hr className="border-deepseek-border" />
         {/* User Mode Switch */}
         <section>
-          <h3 className="text-[16px] font-semibold text-deepseek-text mb-5">{t('settings.userMode')}</h3>
+          <h3 className="mb-2 px-1 text-[14px] font-semibold text-deepseek-text">{t('settings.userMode')}</h3>
           <div className="flex gap-3">
             {([
               { value: 'selfhosted', label: t('settings.selfHosted'), desc: t('settings.selfHostedSubtitle') },
@@ -799,11 +738,11 @@ const SettingsPage = ({ onCreateWithDeepSeek }: { onCreateWithDeepSeek?: () => v
                     }
                     window.location.reload();
                   }}
-                  className={`flex-1 px-4 py-3 rounded-xl border text-left transition-all ${active ? 'border-[#3b82f6]/80 bg-blue-500/5' : 'border-deepseek-border/60 hover:border-deepseek-textSecondary/20'
+                  className={`flex-1 px-4 py-3 rounded-lg border text-left transition-colors ${active ? 'border-accent bg-accent-subtle' : 'border-deepseek-border bg-deepseek-input hover:border-deepseek-borderStrong'
                     }`}
                 >
                   <div className={`text-[14px] font-medium ${active ? 'text-deepseek-text' : 'text-deepseek-textSecondary'}`}>{opt.label}</div>
-                  <div className="text-[12px] text-deepseek-textSecondary/60 mt-0.5">{opt.desc}</div>
+                  <div className="text-[12px] text-deepseek-textSecondary mt-0.5">{opt.desc}</div>
                 </button>
               );
             })}
@@ -815,23 +754,25 @@ const SettingsPage = ({ onCreateWithDeepSeek }: { onCreateWithDeepSeek?: () => v
 
   function renderAbout() {
     return (<div className="animate-fade-in">
-        {/* About Section */}
-        <section>
-          <h3 className="text-[16px] font-semibold text-deepseek-text mb-3">{t('settings.about')}</h3>
-          <div className="flex items-center justify-between py-2">
-            <span className="text-[14px] text-deepseek-textSecondary">{t('settings.currentVersion')}</span>
-            <span className="text-[14px] font-mono text-deepseek-text">v{appVersion}</span>
-          </div>
-        </section>
+      <div className="surface-card mb-6 flex items-center gap-4 p-5">
+        <div className="h-12 w-12 shrink-0 rounded-xl bg-accent-subtle p-2"><DeepSeekCodeLogo color="var(--bg-deepseek-accent)" /></div>
+        <div className="min-w-0">
+          <div className="text-[16px] font-semibold text-deepseek-text">DeepSeek Code</div>
+          <div className="mt-0.5 text-[13px] text-deepseek-textSecondary">{t('settings.currentVersion')} <span className="font-mono tabular-nums text-deepseek-text">v{appVersion}</span></div>
+        </div>
+      </div>
+      <SettingsSection>
+        <SettingsRow label="Platform"><span className="text-[13px] text-deepseek-textSecondary">{hasNativeDesktop() ? 'Desktop' : 'Web'} · {navigator.platform || 'unknown'}</span></SettingsRow>
+      </SettingsSection>
     </div>);
   }
 
   function renderGeneral() {
-    return (<div className="space-y-10 animate-fade-in">
+    return (<div className="animate-fade-in">
       <GeneralPreferences chatFont={renderChatFont()} />
         {/* Default Model Section — only for Clawparrot (self-hosted configures in Models tab) */}
         {localStorage.getItem('user_mode') !== 'selfhosted' && <><hr className="border-deepseek-border" /><section>
-          <h3 className="text-[16px] font-semibold text-deepseek-text mb-5">{t('settings.defaultModel')}</h3>
+          <h3 className="mb-2 px-1 text-[14px] font-semibold text-deepseek-text">{t('settings.defaultModel')}</h3>
           <div className="space-y-5">
             <div>
               <label className="block text-[13px] font-medium text-deepseek-textSecondary mb-1.5">{t('settings.defaultModelLabel')}</label>
@@ -839,7 +780,7 @@ const SettingsPage = ({ onCreateWithDeepSeek }: { onCreateWithDeepSeek?: () => v
                 <select
                   value={defaultModelBase}
                   onChange={e => applyDefaultModel(e.target.value, defaultModelIsThinking)}
-                  className="w-full px-3 py-2 bg-deepseek-input border border-deepseek-border rounded-md text-[14px] text-deepseek-text focus:outline-none focus:border-[#387ee0] focus:ring-0 appearance-none transition-all"
+                  className="field-control"
                 >
                   {MODEL_BASES.map(m => (
                     <option key={m.base} value={m.base}>{m.label}</option>
@@ -860,9 +801,9 @@ const SettingsPage = ({ onCreateWithDeepSeek }: { onCreateWithDeepSeek?: () => v
               </div>
               <button
                 onClick={() => applyDefaultModel(defaultModelBase, !defaultModelIsThinking)}
-                className={`w-10 h-6 rounded-full relative transition-colors duration-200 ${defaultModelIsThinking ? 'bg-blue-600' : 'bg-[#E5E5E5]'}`}
+                className={`w-9 h-5 rounded-full relative transition-colors duration-200 ${defaultModelIsThinking ? 'bg-accent' : 'bg-deepseek-borderStrong'}`}
               >
-                <div className={`absolute top-1 w-4 h-4 rounded-full bg-white shadow-sm transition-transform duration-200 ${defaultModelIsThinking ? 'left-5' : 'left-1'}`} />
+                <div className={`absolute top-0.5 w-4 h-4 rounded-full bg-white shadow-xs transition-transform duration-200 ${defaultModelIsThinking ? 'left-[18px]' : 'left-0.5'}`} />
               </button>
             </div>
           </div>
@@ -953,7 +894,7 @@ const SettingsPage = ({ onCreateWithDeepSeek }: { onCreateWithDeepSeek?: () => v
     return (
       <div className="space-y-8 animate-fade-in">
         <section>
-          <h3 className="text-[16px] font-semibold text-deepseek-text mb-5">{t('settings.usageTitle')}</h3>
+          <h3 className="mb-2 px-1 text-[14px] font-semibold text-deepseek-text">{t('settings.usageTitle')}</h3>
 
           <div className="space-y-6">
             {/* Plan info */}

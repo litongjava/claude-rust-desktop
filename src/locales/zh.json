@@ -993,5 +993,11 @@
     "markReadFailed": "标记已读失败，请稍后重试。",
     "loading": "加载中…",
     "zoomReset": "重置"
+  },
+  "settingsUi": {
+    "preferences": "偏好设置",
+    "conversation": "对话",
+    "theme": "主题",
+    "configFile": "配置文件"
   }
 }

@@ -974,5 +974,11 @@
     "markReadFailed": "Could not mark the announcement as read. Try again later.",
     "loading": "Ładowanie…",
     "zoomReset": "Resetuj"
+  },
+  "settingsUi": {
+    "preferences": "Preferencje",
+    "conversation": "Rozmowa",
+    "theme": "Motyw",
+    "configFile": "Configuration file"
   }
 }

@@ -974,5 +974,11 @@
     "markReadFailed": "Could not mark the announcement as read. Try again later.",
     "loading": "Memuat…",
     "zoomReset": "Atur ulang"
+  },
+  "settingsUi": {
+    "preferences": "Preferensi",
+    "conversation": "Percakapan",
+    "theme": "Tema",
+    "configFile": "Configuration file"
   }
 }
