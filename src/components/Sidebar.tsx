@@ -123,6 +123,9 @@ const Sidebar = ({ overlay = false, isCollapsed, toggleSidebar, refreshTrigger, 
     return () => window.removeEventListener('streaming-change', handler);
   }, []);
 
+  // Search belongs to the page it was opened on; leaving the page closes it.
+  useEffect(() => { setShowSearch(false); }, [location.pathname, location.search]);
+
   // Ctrl/Cmd+K opens conversation search from anywhere.
   useEffect(() => {
     const handler = (event: KeyboardEvent) => {

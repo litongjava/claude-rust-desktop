@@ -82,7 +82,7 @@ describe('collapsible tool-call groups', () => {
     const { rerender } = render(<WorkDetails message={running} index={0} live />);
     const group = () => screen.getByRole('button', { name: /^Ran commands/ });
     expect(group()).toHaveAttribute('aria-expanded', 'true');
-    expect(group()).toHaveTextContent('运行中');
+    expect(group()).toHaveTextContent('Running');
     expect(within(screen.getByRole('button', { name: /Bash · Step 2/ })).getByRole('img', { name: '运行中' })).toBeInTheDocument();
 
     // A third call streams in: the same group grows instead of being recreated.

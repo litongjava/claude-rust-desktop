@@ -2,6 +2,7 @@ import CopyButton from '../trajectory/CopyButton';
 import React from 'react';
 import UserContentBlocks from './UserContentBlocks';
 import { turnLabel } from './turnTiming';
+import { useI18n } from '../../hooks/useI18n';
 import { contentBlocks, hasUnavailableImages, type UserContent } from '../../utils/userContent';
 import WorkDetails from '../trajectory/WorkDetails';
 import { messageSteps } from '../trajectory/model';
@@ -69,6 +70,8 @@ const MessageList = React.memo<MessageListProps>(({
   onToggleExpand, onResend, onEdit, onBranch, onOpenDocument, onSetMessages,
   messageContentRefs, onOpenResearch, onInspect, t,
 }) => {
+  // The turn label follows the app language even when callers pass their own `t`.
+  const i18n = useI18n();
   const showCodingView = useGeneralSettingsStore(state => state.showCodingView);
   const visibleMessages = messages.map((msg, idx) => ({ msg, idx })).filter(({ msg, idx }) => {
     if (!readingMode) return true;
@@ -102,7 +105,7 @@ const MessageList = React.memo<MessageListProps>(({
       {visibleMessages.map(({ msg, idx }, visibleIndex) => {
         const readingDivider = readingMode && visibleIndex > 0 && visibleMessages[visibleIndex - 1].msg.role !== msg.role;
         const isCurrentlyStreaming = loading && idx === messages.length - 1;
-        const timingLabel = msg.role === 'assistant' && (msg.turn?.status !== 'running' || loading) && !messages.slice(0, idx).some(previous => previous.role === 'assistant' && previous.turn?.turnId === msg.turn?.turnId) ? turnLabel(msg.turn) : null;
+        const timingLabel = msg.role === 'assistant' && (msg.turn?.status !== 'running' || loading) && !messages.slice(0, idx).some(previous => previous.role === 'assistant' && previous.turn?.turnId === msg.turn?.turnId) ? turnLabel(msg.turn, i18n.t) : null;
         const isPairStart = msg.role === 'user' && (idx === 0 || messages[idx - 1]?.role === 'assistant');
         return (
         <div key={msg.id || idx} data-message-index={idx} className="group" style={{ marginBottom: isPairStart && idx > 0 ? '28px' : 'var(--msg-gap)' }}>

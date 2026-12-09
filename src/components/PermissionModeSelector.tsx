@@ -11,60 +11,32 @@ import { hasNativeDesktop } from '../services/bridgeConnection';
 
 interface PermissionModeOption {
   value: PermissionMode;
-  label: string;
-  labelZh: string;
-  description: string;
-  descriptionZh: string;
   icon: React.ReactNode;
 }
 
 const MODE_OPTIONS: PermissionModeOption[] = [
   {
     value: 'ask_permissions',
-    label: 'Ask permissions',
-    labelZh: '询问权限',
-    description: 'Allow reads; confirm actions without prior permission',
-    descriptionZh: '允许读取，未预先授权的操作需要确认',
     icon: <Shield size={14} />,
   },
   {
     value: 'accept_edits',
-    label: 'Accept edits',
-    labelZh: '接受编辑',
-    description: 'Auto-accept edit operations, confirm dangerous actions',
-    descriptionZh: '自动接受编辑操作，危险操作需要确认',
     icon: <ShieldCheck size={14} />,
   },
   {
     value: 'auto',
-    label: 'Auto permissions',
-    labelZh: '自动权限',
-    description: 'Let a classifier judge calls against your request',
-    descriptionZh: '由分类器判断每次调用是否在授权范围内',
     icon: <ShieldCheck size={14} />,
   },
   {
     value: 'plan_mode',
-    label: 'Plan mode',
-    labelZh: '计划模式',
-    description: 'Read-only mode, all modifications are denied',
-    descriptionZh: '只读模式，禁止所有修改操作',
     icon: <Eye size={14} />,
   },
   {
     value: 'dont_ask',
-    label: "Don't ask",
-    labelZh: '不询问权限',
-    description: 'Allow pre-approved actions; deny actions that need permission',
-    descriptionZh: '允许已授权操作，拒绝需要询问权限的操作',
     icon: <Shield size={14} />,
   },
   {
     value: 'bypass_permissions',
-    label: 'Bypass permissions',
-    labelZh: '全托管模式',
-    description: 'Approve unconfigured actions; explicit deny and ask rules still apply',
-    descriptionZh: '自动允许未配置的操作；仍遵循明确的拒绝和询问规则',
     icon: <ShieldOff size={14} />,
   },
 ];
@@ -215,7 +187,7 @@ export default function PermissionModeSelector({ className = '', value, onChange
           className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] font-medium bg-deepseek-input border border-deepseek-border hover:bg-deepseek-hover transition-colors"
         >
           {currentMode.icon}
-          <span className={neutral ? 'text-deepseek-text' : getModeBadgeColor(permissionMode as PermissionMode)}>{currentMode.label}</span>
+          <span className={neutral ? 'text-deepseek-text' : getModeBadgeColor(permissionMode as PermissionMode)}>{t(`permissionMode.${currentMode.value}`)}</span>
           <svg width="10" height="6" viewBox="0 0 10 6" fill="none" className={`text-deepseek-textSecondary transition-transform ${isOpen ? 'rotate-180' : ''}`}>
             <path d="M1 1L5 5L9 1" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
@@ -252,10 +224,10 @@ export default function PermissionModeSelector({ className = '', value, onChange
                   </div>
                   <div className="flex-1 min-w-0">
                     <div className={`text-[13px] font-medium ${permissionMode === option.value ? 'text-deepseek-text' : 'text-deepseek-textSecondary'}`}>
-                      {option.label}
+                      {t(`permissionMode.${option.value}`)}
                     </div>
                     <div className="text-[11px] text-deepseek-textTertiary mt-0.5 leading-tight">
-                      {option.description}
+                      {t(`permissionMode.${option.value}_desc`)}
                     </div>
                   </div>
                   {permissionMode === option.value && (

@@ -3,6 +3,7 @@ import { Database, Gauge, ChevronDown } from 'lucide-react';
 import { aggregateUsage, contextBreakdown, formatDuration, formatTokens, sessionStatistics } from './model';
 import UsagePopover from './UsagePopover';
 import TokenUsageDetails, { UsageRow } from './TokenUsageDetails';
+import { useI18n } from '../../hooks/useI18n';
 
 function ContextDetails({ context }: { context: ReturnType<typeof contextBreakdown> }) {
   const [details, setDetails] = useState(false);
@@ -29,18 +30,19 @@ function ContextDetails({ context }: { context: ReturnType<typeof contextBreakdo
   </>;
 }
 export default function SessionUsageBar({ messages, contextLimit }: { messages: any[]; contextLimit?: number | null }) {
+  const { t } = useI18n();
   const usage = useMemo(() => aggregateUsage(messages), [messages]);
   const stats = useMemo(() => sessionStatistics(messages), [messages]);
   const context = useMemo(() => contextBreakdown(messages, contextLimit), [messages, contextLimit]);
   const pct = Math.min(100, Math.max(0, context.percent || 0));
-  return <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-0.5 py-1.5 text-[12px] sm:text-[13px] pointer-events-auto" aria-label="Session usage">
-    <UsagePopover label="Session statistics" trigger={<><Gauge size={16} /><span>{stats.turns} turns {stats.steps} steps{stats.tps != null && ` · ${Math.round(stats.tps)} tok/s`}</span></>}>
-      <div className="flex gap-2 items-center font-medium border-b border-deepseek-border pb-3 mb-2"><Gauge size={18} />Session statistics</div>
-      <UsageRow label="LLM time">{formatDuration(stats.llmMs)}</UsageRow><UsageRow label="Tool time">{formatDuration(stats.toolMs)}</UsageRow>
-      <UsageRow label="Avg time to first token (TTFT)">{formatDuration(stats.ttftMs)}</UsageRow><UsageRow label="Tokens per second (TPS)">{stats.tps == null ? 'Unavailable' : `${Math.round(stats.tps)} tok/s`}</UsageRow>
-      <p className="mt-2 text-xs text-deepseek-textSecondary">Each step is one model request. TPS uses output tokens over measured generation time; parallel tool intervals count once.</p>
+  return <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-0.5 py-1.5 text-[12px] sm:text-[13px] pointer-events-auto" aria-label={t('chatChrome.sessionUsage')}>
+    <UsagePopover label={t('chatChrome.sessionStats')} trigger={<><Gauge size={16} /><span>{t('chatChrome.turnsSteps', { turns: stats.turns, steps: stats.steps })}{stats.tps != null && ` · ${Math.round(stats.tps)} tok/s`}</span></>}>
+      <div className="flex gap-2 items-center font-medium border-b border-deepseek-border pb-3 mb-2"><Gauge size={18} />{t('chatChrome.sessionStats')}</div>
+      <UsageRow label={t('chatChrome.llmTime')}>{formatDuration(stats.llmMs)}</UsageRow><UsageRow label={t('chatChrome.toolTime')}>{formatDuration(stats.toolMs)}</UsageRow>
+      <UsageRow label={t('chatChrome.ttft')}>{formatDuration(stats.ttftMs)}</UsageRow><UsageRow label={t('chatChrome.tps')}>{stats.tps == null ? t('chatChrome.unavailable') : `${Math.round(stats.tps)} tok/s`}</UsageRow>
+      <p className="mt-2 text-xs text-deepseek-textSecondary">{t('chatChrome.statsNote')}</p>
     </UsagePopover>
-    <UsagePopover label="Token usage" trigger={<><Database size={16} /><span>{usage.total != null ? `${formatTokens(usage.total)} tok` : 'Usage —'}{usage.cacheHit != null && ` · Cache hit ${+usage.cacheHit.toFixed(1)}%`}</span></>}><TokenUsageDetails usage={usage} /></UsagePopover>
-    <UsagePopover label="Context window" trigger={<><svg width="17" height="17" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5" fill="none" stroke="currentColor" strokeWidth="2.5" opacity=".2" /><circle cx="10" cy="10" r="7.5" fill="none" stroke="currentColor" strokeWidth="2.5" strokeDasharray={`${pct * .47124} 47.124`} transform="rotate(-90 10 10)" strokeLinecap="round" /></svg><span>{context.percent == null ? 'Context —' : `${Math.round(context.percent)}%`}</span></>}><ContextDetails context={context} /></UsagePopover>
+    <UsagePopover label={t('chatChrome.tokenUsage')} trigger={<><Database size={16} /><span>{usage.total != null ? `${formatTokens(usage.total)} tok` : `${t('chatChrome.usage')} —`}{usage.cacheHit != null && ` · ${t('chatChrome.cacheHit')} ${+usage.cacheHit.toFixed(1)}%`}</span></>}><TokenUsageDetails usage={usage} /></UsagePopover>
+    <UsagePopover label={t('chatChrome.contextWindow')} trigger={<><svg width="17" height="17" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5" fill="none" stroke="currentColor" strokeWidth="2.5" opacity=".2" /><circle cx="10" cy="10" r="7.5" fill="none" stroke="currentColor" strokeWidth="2.5" strokeDasharray={`${pct * .47124} 47.124`} transform="rotate(-90 10 10)" strokeLinecap="round" /></svg><span>{context.percent == null ? 'Context —' : `${Math.round(context.percent)}%`}</span></>}><ContextDetails context={context} /></UsagePopover>
   </div>;
 }

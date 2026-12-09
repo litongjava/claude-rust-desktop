@@ -9,6 +9,13 @@ import MarkdownRenderer from '../../components/MarkdownRenderer';
 import RequestErrorCard from '../../components/chat/RequestErrorCard';
 import ToolDiffView, { shouldUseDiffView } from '../../components/ToolDiffView';
 import CopyButton from './CopyButton';
+import { useI18n } from '../../hooks/useI18n';
+import type { ToolGroupTitle } from './model';
+
+const GROUP_TITLE_KEYS: Record<ToolGroupTitle, string> = {
+  'Ran commands': 'chatChrome.group_ranCommands', 'Searched files': 'chatChrome.group_searchedFiles',
+  'Read files': 'chatChrome.group_readFiles', 'Edited files': 'chatChrome.group_editedFiles', 'Used tools': 'chatChrome.group_usedTools',
+};
 import ToolOutput from './ToolOutput';
 import { commandStreams, groupWorkSteps, messageSteps, recordId, toolCategory, toolCommand, toolInput, toolOutput, toolStatus, toolDisplayTitle, rawText, type ProcessStep, type ToolCallGroup, type ToolCallGroupItem, type ToolCallStatus } from './model';
 
@@ -89,6 +96,7 @@ function ThinkingRow({ step, last }: { step: ProcessStep; last: boolean }) {
  * only when the group is opened, so long agent runs stay cheap to render.
  */
 const ToolCallGroupView = memo(function ToolCallGroupView({ conversationId, group, message, index, level, live, onInspect }: { conversationId?: string | null; group: ToolCallGroup; message: any; index: number; level: DetailLevel; live: boolean; onInspect?: (id: string) => void }) {
+  const { t } = useI18n();
   const panelId = useId();
   // null follows the group: open while it runs, collapsed once finished.
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
@@ -99,9 +107,9 @@ const ToolCallGroupView = memo(function ToolCallGroupView({ conversationId, grou
     <button type="button" aria-controls={panelId} aria-expanded={open} onClick={() => setUserOpen(!open)}
       className={`flex max-w-full items-center gap-1.5 py-1 text-left text-[13px] ${failed ? 'text-red-500' : 'text-deepseek-textSecondary'} hover:text-deepseek-text`}>
       <ChevronRight size={14} className={`shrink-0 transition-transform ${open ? 'rotate-90' : ''}`} />
-      <span>{group.title}</span>
+      <span>{t(GROUP_TITLE_KEYS[group.title])}</span>
       {calls > 1 && <span className="text-deepseek-textSecondary/70">· {calls}</span>}
-      {group.status === 'running' && <span className="animate-pulse">运行中</span>}
+      {group.status === 'running' && <span className="animate-pulse">{t('chatChrome.running')}</span>}
       {failed && <StatusDot status="error" />}
     </button>
     <GridDisclosure open={open} id={panelId}><div className="ml-[7px] space-y-0.5 pl-2">

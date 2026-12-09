@@ -66,7 +66,7 @@ export default function ConversationWorkspaceBar({ id, projectId, data, error, d
       <div className="ml-auto flex shrink-0 items-center gap-1">
         {data?.is_repository && <button type="button" aria-label={t('sessionGit.viewChanges')} title={t('sessionGit.viewChanges')} onClick={onViewChanges} className="flex items-center gap-1 rounded-md border border-deepseek-border px-2 py-1 font-mono hover:bg-deepseek-hover"><span className="text-green-600">+{data.added.toLocaleString()}</span><span className="text-rose-500">−{data.removed.toLocaleString()}</span></button>}
         <div className="relative flex rounded-md border border-deepseek-border">
-          <button type="button" disabled={!data?.compare_url} title={t('sessionGit.prHint')} onClick={() => action('compare')} className="px-2 py-1 disabled:opacity-40 hover:bg-deepseek-hover">Create PR</button>
+          <button type="button" disabled={!data?.compare_url} title={t('sessionGit.prHint')} onClick={() => action('compare')} className="px-2 py-1 disabled:opacity-40 hover:bg-deepseek-hover">{t('chatChrome.createPr')}</button>
           <button type="button" disabled={!data?.github_url} aria-label={t('sessionGit.prOptions')} onClick={() => setMenu(menu === 'pr' ? null : 'pr')} className="border-l border-deepseek-border px-1 disabled:opacity-40"><ChevronDown size={12} /></button>
           {menu === 'pr' && <div role="menu" className={`${menuClass} !left-auto right-0`}><button role="menuitem" className={item} onClick={() => action('compare')}>{t('sessionGit.prHint')}</button><button role="menuitem" className={item} onClick={() => action('github')}>{t('sessionGit.github')}</button></div>}
         </div>

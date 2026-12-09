@@ -14,13 +14,18 @@ export function readTurn(value: unknown): TurnRecord | undefined {
   return turn;
 }
 
-export function turnLabel(value: unknown): string | null {
+type Translate = (key: string, params?: Record<string, string | number>) => string;
+const ENGLISH: Record<string, string> = { working: 'Working…', workedFor: 'Worked for {duration}', turnFailed: 'Failed', turnCancelled: 'Cancelled' };
+const english: Translate = (key, params) => ENGLISH[key.replace('chatChrome.', '')].replace('{duration}', String(params?.duration ?? ''));
+
+export function turnLabel(value: unknown, t: Translate = english): string | null {
   const turn = readTurn(value);
   if (!turn) return null;
-  if (turn.status === 'running') return 'Working…';
+  if (turn.status === 'running') return t('chatChrome.working');
   const seconds = Math.floor(turn.elapsedMs! / 1000);
   const duration = seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, '0')}s`;
-  return `Worked for ${duration}${turn.status === 'completed' ? '' : ` · ${turn.status === 'failed' ? 'Failed' : 'Cancelled'}`}`;
+  const label = t('chatChrome.workedFor', { duration });
+  return turn.status === 'completed' ? label : `${label} · ${t(turn.status === 'failed' ? 'chatChrome.turnFailed' : 'chatChrome.turnCancelled')}`;
 }
 
 export function applyTurnTiming(messages: any[], value: unknown, assistantId?: string): any[] {
