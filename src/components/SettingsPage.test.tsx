@@ -9,6 +9,10 @@ import zh from '../locales/zh.json';
 import { normalizeGeneralSettings, useGeneralSettingsStore } from '../stores/useGeneralSettingsStore';
 import { useChatStore } from '../stores/useChatStore';
 
+const host = vi.hoisted(() => ({ desktop: false }));
+vi.mock('../services/bridgeConnection', async original => ({ ...(await original<object>()), hasNativeDesktop: () => host.desktop }));
+vi.mock('../utils/tauriAPI', async original => ({ ...(await original<object>()), taskAPI: { listTasks: vi.fn(async () => []) } }));
+
 vi.mock('../api', () => ({
   getUserUsage: vi.fn(async () => ({})),
   getSessions: vi.fn(async () => ({ sessions: [] })),
@@ -19,8 +23,8 @@ vi.mock('../api', () => ({
 vi.mock('./ProviderSettings', () => ({ default: () => null }));
 vi.mock('./ShellSettings', () => ({ default: () => null }));
 vi.mock('./McpSettingsPage', () => ({ default: () => <h2>MCP Servers</h2> }));
-vi.mock('./TaskList', () => ({ default: () => null }));
-vi.mock('./NewTaskModal', () => ({ default: () => null }));
+vi.mock('./TaskList', () => ({ default: ({ onAdd }: { onAdd: () => void }) => <button onClick={onAdd}>Add task</button> }));
+vi.mock('./NewTaskModal', () => ({ default: ({ open, onClose }: { open: boolean; onClose: () => void }) => open ? <div role="dialog" aria-label="New task"><button onClick={onClose}>Close task</button></div> : null }));
 
 function OtherLanguageConsumer() {
   const { t } = useI18n();
@@ -73,6 +77,24 @@ describe('general preferences', () => {
     fireEvent.click(screen.getByRole('button', { name: en.settings.general }));
     expect(screen.queryByRole('navigation', { name: en.customize.title })).not.toBeInTheDocument();
     expect(screen.getByRole('spinbutton', { name: 'Font size' })).toBeInTheDocument();
+  });
+
+  it('explains outside Desktop that scheduled tasks need the Desktop app', async () => {
+    await renderSettings();
+    fireEvent.click(screen.getByRole('button', { name: en.tasks.title }));
+    expect(screen.getByRole('note')).toHaveTextContent(en.tasks.desktopOnly);
+    expect(screen.queryByRole('button', { name: 'Add task' })).not.toBeInTheDocument();
+  });
+
+  it('opens and closes the task editor from the tasks tab', async () => {
+    host.desktop = true;
+    await renderSettings();
+    fireEvent.click(screen.getByRole('button', { name: en.tasks.title }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Add task' }));
+    expect(screen.getByRole('dialog', { name: 'New task' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Close task' }));
+    expect(screen.queryByRole('dialog', { name: 'New task' })).not.toBeInTheDocument();
+    host.desktop = false;
   });
 
   it('places Account first and About after the other navigation items', async () => {

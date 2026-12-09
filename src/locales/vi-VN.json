@@ -298,7 +298,8 @@
     "updateFailed": "Không thể cập nhật tác vụ: {error}",
     "deleteFailed": "Không xóa được tác vụ: {error}",
     "executeFailed": "Không thực thi được tác vụ: {error}",
-    "toggleFailed": "Không chuyển đổi được tác vụ: {error}"
+    "toggleFailed": "Không chuyển đổi được tác vụ: {error}",
+    "desktopOnly": "Scheduled tasks run inside the DeepSeek Code Desktop app. Open this page in Desktop to create or manage them."
   },
   "settings": {
     "title": "Cài đặt",

@@ -298,7 +298,8 @@
     "updateFailed": "Impossibile aggiornare l'attività: {error}",
     "deleteFailed": "Impossibile eliminare l'attività: {error}",
     "executeFailed": "Impossibile eseguire l'attività: {error}",
-    "toggleFailed": "Impossibile alternare l'attività: {error}"
+    "toggleFailed": "Impossibile alternare l'attività: {error}",
+    "desktopOnly": "Scheduled tasks run inside the DeepSeek Code Desktop app. Open this page in Desktop to create or manage them."
   },
   "settings": {
     "title": "Impostazioni",

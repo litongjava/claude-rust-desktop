@@ -45,7 +45,7 @@ export default function TaskList({
 
       <div className="flex-1 overflow-y-auto">
         {tasks.length === 0 ? (
-          <div className="flex flex-col items-center justify-center h-full gap-3 text-deepseek-textSecondary">
+          <div className="flex flex-col items-center justify-center gap-3 py-16 text-deepseek-textSecondary">
             <Clock size={32} className="opacity-40" />
             <p className="text-[13px]">{t('tasks.empty')}</p>
             <button

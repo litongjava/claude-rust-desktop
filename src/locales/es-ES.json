@@ -298,7 +298,8 @@
     "updateFailed": "Error al actualizar la tarea: {error}",
     "deleteFailed": "No se pudo eliminar la tarea: {error}",
     "executeFailed": "Error al ejecutar la tarea: {error}",
-    "toggleFailed": "No se pudo alternar la tarea: {error}"
+    "toggleFailed": "No se pudo alternar la tarea: {error}",
+    "desktopOnly": "Scheduled tasks run inside the DeepSeek Code Desktop app. Open this page in Desktop to create or manage them."
   },
   "settings": {
     "title": "Configuración",

@@ -568,6 +568,7 @@ export interface UpdateTaskRequest {
   cron_expression?: string;
   task_type?: string;
   task_config?: string;
+  conversation_id?: string;
   is_enabled?: boolean;
 }
 
@@ -582,29 +583,39 @@ export interface TaskRunInfo {
   duration_ms: number | null;
 }
 
+// Tauri takes each command parameter as its own camelCase key.
 export const taskAPI = {
   async createTask(request: CreateTaskRequest): Promise<TaskInfo> {
-    return invoke('create_scheduled_task', { request });
+    return invoke('create_scheduled_task', {
+      name: request.name, description: request.description ?? null, cronExpression: request.cron_expression,
+      taskType: request.task_type, taskConfig: request.task_config, conversationId: request.conversation_id ?? null,
+      isEnabled: true,
+    });
   },
 
   async listTasks(): Promise<TaskInfo[]> {
     return invoke('list_scheduled_tasks');
   },
 
-  async updateTask(request: UpdateTaskRequest): Promise<TaskInfo> {
-    return invoke('update_scheduled_task', { request });
+  async updateTask(request: UpdateTaskRequest): Promise<void> {
+    return invoke('update_scheduled_task', {
+      taskId: request.id, name: request.name ?? null, description: request.description ?? null,
+      cronExpression: request.cron_expression ?? null, taskType: request.task_type ?? null,
+      taskConfig: request.task_config ?? null, conversationId: request.conversation_id ?? null,
+      isEnabled: request.is_enabled ?? null,
+    });
   },
 
   async deleteTask(id: string): Promise<void> {
-    return invoke('delete_scheduled_task', { id });
+    return invoke('delete_scheduled_task', { taskId: id });
   },
 
-  async executeNow(id: string): Promise<void> {
-    return invoke('execute_task_now', { id });
+  async executeNow(id: string): Promise<string> {
+    return invoke('execute_task_now', { taskId: id });
   },
 
-  async getTaskRuns(taskId?: string): Promise<TaskRunInfo[]> {
-    return invoke('get_task_runs', { taskId });
+  async getTaskRuns(taskId: string, limit?: number): Promise<TaskRunInfo[]> {
+    return invoke('get_task_runs', { taskId, limit: limit ?? null });
   },
 };
 

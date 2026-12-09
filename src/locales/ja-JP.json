@@ -298,7 +298,8 @@
     "updateFailed": "タスクの更新に失敗しました: {error}",
     "deleteFailed": "タスクの削除に失敗しました: {error}",
     "executeFailed": "タスクの実行に失敗しました: {error}",
-    "toggleFailed": "タスクの切り替えに失敗しました: {error}"
+    "toggleFailed": "タスクの切り替えに失敗しました: {error}",
+    "desktopOnly": "Scheduled tasks run inside the DeepSeek Code Desktop app. Open this page in Desktop to create or manage them."
   },
   "settings": {
     "title": "設定",
