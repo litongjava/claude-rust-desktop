@@ -267,7 +267,8 @@
     "computerUsePermDisabled": "禁用",
     "computerUseDisabled": "Computer Use 已禁用",
     "imIntegration": "IM 接入",
-    "imIntegrationDesc": "IM 接入功能即将上线，敬请期待"
+    "imIntegrationDesc": "IM 接入功能即将上线，敬请期待",
+    "branchChat": "分支对话"
   },
   "projectDialogs": {
     "name": "项目名称",

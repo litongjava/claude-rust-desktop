@@ -228,7 +228,8 @@
     "computerUsePermDisabled": "विकलांग",
     "computerUseDisabled": "कंप्यूटर का उपयोग अक्षम है",
     "imIntegration": "IM एकीकरण",
-    "imIntegrationDesc": "IM एकीकरण सुविधा जल्द ही आ रही है"
+    "imIntegrationDesc": "IM एकीकरण सुविधा जल्द ही आ रही है",
+    "branchChat": "Branched conversation"
   },
   "projectDialogs": {
     "name": "परियोजना का नाम",

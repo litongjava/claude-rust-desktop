@@ -228,7 +228,8 @@
     "computerUsePermDisabled": "ปิดการใช้งาน",
     "computerUseDisabled": "การใช้คอมพิวเตอร์ถูกปิดใช้งาน",
     "imIntegration": "IM บูรณาการ",
-    "imIntegrationDesc": "IM คุณลักษณะการรวมระบบในเร็วๆ นี้"
+    "imIntegrationDesc": "IM คุณลักษณะการรวมระบบในเร็วๆ นี้",
+    "branchChat": "Branched conversation"
   },
   "projectDialogs": {
     "name": "ชื่อโครงการ",

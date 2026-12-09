@@ -228,7 +228,8 @@
     "computerUsePermDisabled": "Desativado",
     "computerUseDisabled": "O uso do computador está desativado",
     "imIntegration": "Integração IM",
-    "imIntegrationDesc": "Recurso de integração IM em breve"
+    "imIntegrationDesc": "Recurso de integração IM em breve",
+    "branchChat": "Branched conversation"
   },
   "projectDialogs": {
     "name": "Nome do projeto",

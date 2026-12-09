@@ -228,7 +228,8 @@
     "computerUsePermDisabled": "Dinonaktifkan",
     "computerUseDisabled": "Penggunaan Komputer dinonaktifkan",
     "imIntegration": "IM Integrasi",
-    "imIntegrationDesc": "IM Fitur integrasi segera hadir"
+    "imIntegrationDesc": "IM Fitur integrasi segera hadir",
+    "branchChat": "Branched conversation"
   },
   "projectDialogs": {
     "name": "Nama proyek",

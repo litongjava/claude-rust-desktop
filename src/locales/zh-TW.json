@@ -267,7 +267,8 @@
     "computerUsePermDisabled": "停用",
     "computerUseDisabled": "Computer Use 已停用",
     "imIntegration": "IM 接入",
-    "imIntegrationDesc": "IM 接入功能即將上線，敬請期待"
+    "imIntegrationDesc": "IM 接入功能即將上線，敬請期待",
+    "branchChat": "分支對話"
   },
   "projectDialogs": {
     "name": "項目名稱",

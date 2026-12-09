@@ -228,7 +228,8 @@
     "computerUsePermDisabled": "Uitgeschakeld",
     "computerUseDisabled": "Computergebruik is uitgeschakeld",
     "imIntegration": "IM Integratie",
-    "imIntegrationDesc": "IM Integratiefunctie binnenkort beschikbaar"
+    "imIntegrationDesc": "IM Integratiefunctie binnenkort beschikbaar",
+    "branchChat": "Branched conversation"
   },
   "projectDialogs": {
     "name": "Projectnaam",

@@ -20,6 +20,13 @@ export interface SidebarChat {
 
 export const chatTitle = (chat: SidebarChat, fallback = "New Chat") =>
   chat.title || chat.first_message?.slice(0, 40) || fallback;
+
+/** The server names branches "<source> (branch)"; long titles truncate that
+ * suffix away, so the sidebar shows an icon instead of the English text. */
+export function splitBranchTitle(title: string): { title: string; branch: boolean } {
+  const base = title.replace(/(?:\s\(branch\))+$/, "");
+  return { title: base || title, branch: base !== title && !!base };
+}
 export function visibleChats(chats: SidebarChat[], mode?: WorkspaceMode) {
   return chats
     .filter(

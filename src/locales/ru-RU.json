@@ -228,7 +228,8 @@
     "computerUsePermDisabled": "Отключено",
     "computerUseDisabled": "Использование компьютера отключено.",
     "imIntegration": "IM Интеграция",
-    "imIntegrationDesc": "IM Функция интеграции скоро появится"
+    "imIntegrationDesc": "IM Функция интеграции скоро появится",
+    "branchChat": "Branched conversation"
   },
   "projectDialogs": {
     "name": "Название проекта",

@@ -228,7 +228,8 @@
     "computerUsePermDisabled": "비활성화됨",
     "computerUseDisabled": "컴퓨터 사용이 비활성화되었습니다.",
     "imIntegration": "IM 통합",
-    "imIntegrationDesc": "IM 통합 기능 출시 예정"
+    "imIntegrationDesc": "IM 통합 기능 출시 예정",
+    "branchChat": "Branched conversation"
   },
   "projectDialogs": {
     "name": "프로젝트 이름",

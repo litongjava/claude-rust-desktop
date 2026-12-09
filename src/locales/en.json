@@ -267,7 +267,8 @@
     "computerUsePermDisabled": "Disabled",
     "computerUseDisabled": "Computer Use is disabled",
     "imIntegration": "IM Integration",
-    "imIntegrationDesc": "IM Integration feature coming soon"
+    "imIntegrationDesc": "IM Integration feature coming soon",
+    "branchChat": "Branched conversation"
   },
   "projectDialogs": {
     "name": "Project name",

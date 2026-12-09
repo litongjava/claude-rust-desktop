@@ -29,6 +29,7 @@ import {
   Settings,
   SquarePen,
   X,
+  GitBranch,
 } from "lucide-react";
 import {
   createProjectConversation,
@@ -46,6 +47,7 @@ import EditProjectDialog from "./EditProjectDialog";
 import TrustProjectDialog from "./TrustProjectDialog";
 import {
   chatTitle as getChatTitle,
+  splitBranchTitle,
   SidebarChat,
   useSidebarPreferences,
   visibleChats,
@@ -533,7 +535,9 @@ export default function SidebarProjects({
     event.preventDefault();
     showPopup(event.currentTarget, kind, id);
   };
-  const chatRow = (chat: SidebarChat, nested = false) => (
+  const chatRow = (chat: SidebarChat, nested = false) => {
+    const label = splitBranchTitle(chatTitle(chat));
+    return (
     <div
       key={chat.id}
       data-session-id={chat.id}
@@ -542,7 +546,7 @@ export default function SidebarProjects({
       <button
         type="button"
         aria-current={activeId === chat.id ? "page" : undefined}
-        title={chatTitle(chat)}
+        title={label.branch ? `${label.title} · ${t("sidebar.branchChat")}` : label.title}
         onContextMenu={(event) => menuClick(event, "chat", chat.id)}
         onClick={() => {
           preferences.markRead(chat.id);
@@ -557,7 +561,8 @@ export default function SidebarProjects({
             className={`h-1.5 w-1.5 shrink-0 rounded-full bg-deepseek-text ${streamingIds.has(chat.id) ? "animate-pulse" : ""}`}
           />
         )}
-        <span className="truncate">{chatTitle(chat)}</span>
+        {label.branch && <GitBranch size={13} className="shrink-0 text-deepseek-textSecondary" aria-label={t("sidebar.branchChat")} />}
+        <span className="truncate">{label.title}</span>
       </button>
       <div className="project-row-actions">
         <button
@@ -580,7 +585,8 @@ export default function SidebarProjects({
         )}
       </div>
     </div>
-  );
+    );
+  };
   const chatList = (list: SidebarChat[], key: string, nested = false) => (
     <>
       {(expandedLists.includes(key) ? list : list.slice(0, 5)).map((chat) =>

@@ -228,7 +228,8 @@
     "computerUsePermDisabled": "Đã tắt",
     "computerUseDisabled": "Việc sử dụng máy tính bị vô hiệu hóa",
     "imIntegration": "IM Tích hợp",
-    "imIntegrationDesc": "IM Tính năng tích hợp sắp ra mắt"
+    "imIntegrationDesc": "IM Tính năng tích hợp sắp ra mắt",
+    "branchChat": "Branched conversation"
   },
   "projectDialogs": {
     "name": "Tên dự án",

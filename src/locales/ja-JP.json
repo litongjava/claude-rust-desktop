@@ -228,7 +228,8 @@
     "computerUsePermDisabled": "無効",
     "computerUseDisabled": "コンピュータの使用は無効になっています",
     "imIntegration": "IM 統合",
-    "imIntegrationDesc": "IM 統合機能が近日公開予定"
+    "imIntegrationDesc": "IM 統合機能が近日公開予定",
+    "branchChat": "Branched conversation"
   },
   "projectDialogs": {
     "name": "プロジェクト名",

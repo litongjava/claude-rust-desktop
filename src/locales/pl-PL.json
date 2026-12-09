@@ -228,7 +228,8 @@
     "computerUsePermDisabled": "[0138] Wyłączone",
     "computerUseDisabled": "[0139] Korzystanie z komputera jest wyłączone",
     "imIntegration": "IM Integracja",
-    "imIntegrationDesc": "IM Funkcja integracji już wkrótce"
+    "imIntegrationDesc": "IM Funkcja integracji już wkrótce",
+    "branchChat": "Branched conversation"
   },
   "projectDialogs": {
     "name": "[0142] Nazwa projektu",
