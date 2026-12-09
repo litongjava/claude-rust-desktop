@@ -15,17 +15,13 @@ export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElemen
 }
 
 const variantStyles: Record<ButtonVariant, string> = {
-  primary: 'bg-accent text-accent-on hover:bg-accent-hover active:opacity-80 disabled:opacity-50',
-  secondary: 'bg-white dark:bg-deepseek-input text-deepseek-text border border-black/10 dark:border-white/10 hover:bg-gray-50 dark:hover:bg-deepseek-hover active:bg-gray-100 dark:active:bg-deepseek-hover/80 disabled:opacity-50',
-  ghost: 'bg-transparent text-deepseek-text hover:bg-deepseek-hover active:bg-deepseek-hover/80 disabled:opacity-50',
-  danger: 'bg-red-500 text-white hover:bg-red-600 active:bg-red-700 disabled:opacity-50',
+  primary: 'btn-primary',
+  secondary: 'btn-secondary',
+  ghost: 'btn-ghost',
+  danger: 'btn-danger',
 };
 
-const sizeStyles: Record<ButtonSize, string> = {
-  sm: 'px-2.5 py-1.5 text-[12px] gap-1',
-  md: 'px-3.5 py-2 text-[14px] gap-1.5',
-  lg: 'px-5 py-2.5 text-[15px] gap-2',
-};
+const sizeStyles: Record<ButtonSize, string> = { sm: 'btn-sm', md: '', lg: 'h-10 px-4 text-[14px]' };
 
 const Button: React.FC<ButtonProps> = ({
   variant = 'primary',
@@ -38,11 +34,10 @@ const Button: React.FC<ButtonProps> = ({
   disabled,
   ...props
 }) => {
-  const baseClasses = 'inline-flex items-center justify-center font-medium rounded-lg transition-all duration-200 cursor-pointer select-none focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:ring-offset-2 dark:focus:ring-offset-claude-bg';
 
   return (
     <button
-      className={`${baseClasses} ${variantStyles[variant]} ${sizeStyles[size]} ${className}`}
+      className={`btn ${variantStyles[variant]} ${sizeStyles[size]} ${className}`}
       disabled={disabled || isLoading}
       {...props}
     >

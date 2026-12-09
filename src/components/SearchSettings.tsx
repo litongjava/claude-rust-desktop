@@ -84,7 +84,7 @@ export default function SearchSettings() {
       <h3 className="text-[14px] font-semibold text-deepseek-text">{t('searchSettings.title')}</h3>
       <p className="mt-1 text-[12px] leading-[18px] text-deepseek-textSecondary">{t('searchSettings.description')}</p>
     </div>
-    {error && <div role="alert" className="rounded-lg border border-danger/30 bg-danger-subtle px-3 py-2 text-[13px] text-danger">{error}</div>}
+    {error && <div role="alert" className="alert-danger">{error}</div>}
     {!loaded && !busy && <button type="button" onClick={() => void load()} className="text-sm text-deepseek-text underline">{t('searchSettings.reload')}</button>}
     <form onSubmit={save} className="surface-card space-y-4 p-4">
       <fieldset disabled={!loaded || busy || testing || keyBusy} className="space-y-4 disabled:opacity-60">
@@ -103,8 +103,8 @@ export default function SearchSettings() {
         <p className="text-xs text-deepseek-textSecondary">{t('searchSettings.testHint')}</p>
         <div className="flex items-center justify-end gap-3 border-t border-deepseek-border pt-4">
           <span role="status" className="flex-1 text-xs text-deepseek-textSecondary">{notice}</span>
-          <button type="button" onClick={event => { if (event.currentTarget.form?.reportValidity()) void testSearch(); }} className="h-9 rounded-md border border-deepseek-border bg-deepseek-input px-3.5 text-[13px] font-medium text-deepseek-text transition-colors hover:bg-deepseek-hover">{testing ? t('searchSettings.testing') : t('searchSettings.test')}</button>
-          <button type="submit" className="h-9 rounded-md bg-accent px-3.5 text-[13px] font-medium text-accent-on transition-colors hover:bg-accent-hover">{busy ? t('searchSettings.saving') : t('searchSettings.save')}</button>
+          <button type="button" onClick={event => { if (event.currentTarget.form?.reportValidity()) void testSearch(); }} className="btn btn-secondary">{testing ? t('searchSettings.testing') : t('searchSettings.test')}</button>
+          <button type="submit" className="btn btn-primary">{busy ? t('searchSettings.saving') : t('searchSettings.save')}</button>
         </div>
       </fieldset>
     </form>

@@ -75,14 +75,14 @@ export default function ShellSettings() {
       <label className="block space-y-1.5 text-[13px] font-medium"><span>{t('shellSettings.bashPath')}</span>
         <input className={control} value={settings.bashPath || ''} placeholder={t('shellSettings.detected')} onChange={event => edit({ bashPath: event.target.value || null })} />
       </label>
-      {isTauriApp && <button type="button" onClick={() => void browse()} className={secondaryButton}>{t('shellSettings.browse')}</button>}
+      {isTauriApp && <button type="button" onClick={() => void browse()} className="btn btn-secondary">{t('shellSettings.browse')}</button>}
       <p className="text-[12px] text-deepseek-textTertiary">{t('shellSettings.precedence')}</p>
       {wsl && <div className="space-y-3 rounded-md border border-deepseek-border bg-deepseek-subtle p-3">
         <label className="block space-y-1.5 text-[13px] font-medium"><span>{t('shellSettings.distribution')}</span>
           <input required className={control} list="shell-wsl-distributions" value={settings.wsl.distribution || ''} onChange={event => edit({ wsl: { ...settings.wsl, distribution: event.target.value || null } })} />
         </label>
         <datalist id="shell-wsl-distributions">{distributions.map(value => <option key={value} value={value}>{value}</option>)}</datalist>
-        <button type="button" className={secondaryButton} onClick={() => void detect()}>{t('shellSettings.detectWsl')}</button>
+        <button type="button" className="btn btn-secondary" onClick={() => void detect()}>{t('shellSettings.detectWsl')}</button>
         <label className="block space-y-1.5 text-[13px] font-medium"><span>{t('shellSettings.wslBash')}</span>
           <input required className={control} value={settings.wsl.bashPath} onChange={event => edit({ wsl: { ...settings.wsl, bashPath: event.target.value } })} />
         </label>

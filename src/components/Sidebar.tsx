@@ -342,7 +342,7 @@ const Sidebar = ({ overlay = false, isCollapsed, toggleSidebar, refreshTrigger, 
         </div>}
         {!isCollapsed && (
           <div className="flex-shrink-0 px-3 pt-3">
-            <div className="flex rounded-lg bg-[var(--bg-mode-tabs)] p-[3px]" role="group" aria-label={t('sidebar.workspaceMode')}>
+            <div className="segmented" role="group" aria-label={t('sidebar.workspaceMode')}>
               {[
                 { id: 'home' as const, icon: <Home size={14} />, label: t('sidebar.homeMode') },
                 { id: 'code' as const, icon: <IconCode size={14} />, label: t('sidebar.code') },
@@ -353,7 +353,7 @@ const Sidebar = ({ overlay = false, isCollapsed, toggleSidebar, refreshTrigger, 
                     setActiveTab(tab.id === 'code' ? 'code' : lastHomeMode);
                     handleNewChat();
                   }}
-                  className={`flex-1 flex items-center justify-center gap-1.5 h-7 px-1.5 rounded-md text-[13px] transition-colors ${activeSection === tab.id ? 'bg-[var(--bg-mode-tab-active)] text-deepseek-text font-medium shadow-xs' : 'text-deepseek-textSecondary hover:text-deepseek-text'}`}>
+                  className="segmented-item flex-1 px-1.5">
                   {tab.icon}{tab.label}
                 </button>
               ))}
@@ -523,7 +523,7 @@ const Sidebar = ({ overlay = false, isCollapsed, toggleSidebar, refreshTrigger, 
 
       <Modal isOpen={showLogoutConfirm} onClose={() => setShowLogoutConfirm(false)} size="sm" title={t('sidebar.logoutConfirm')}
         footer={<>
-          <button type="button" onClick={() => setShowLogoutConfirm(false)} className="h-9 rounded-md border border-deepseek-border bg-deepseek-input px-3.5 text-[13px] font-medium text-deepseek-text transition-colors hover:bg-deepseek-hover">
+          <button type="button" onClick={() => setShowLogoutConfirm(false)} className="btn btn-secondary">
             {t('sidebar.cancelLogout')}
           </button>
           <button type="button" onClick={() => { setShowLogoutConfirm(false); logout(); }} className="h-9 rounded-md bg-danger px-3.5 text-[13px] font-medium text-white transition-colors hover:bg-danger-hover">
@@ -535,7 +535,7 @@ const Sidebar = ({ overlay = false, isCollapsed, toggleSidebar, refreshTrigger, 
       </Modal>
 
       {showHelpModal && <Modal isOpen onClose={() => setShowHelpModal(false)} size="sm" title={t('sidebar.supportTitle')}
-        footer={<button type="button" onClick={() => setShowHelpModal(false)} className="h-9 rounded-md border border-deepseek-border bg-deepseek-input px-3.5 text-[13px] font-medium text-deepseek-text transition-colors hover:bg-deepseek-hover">{t('sidebar.close')}</button>}
+        footer={<button type="button" onClick={() => setShowHelpModal(false)} className="btn btn-secondary">{t('sidebar.close')}</button>}
       >
         <div className="mb-4 divide-y divide-deepseek-border rounded-lg border border-deepseek-border text-[13px]">
           <div className="flex items-center justify-between gap-4 px-3 py-2.5">

@@ -127,7 +127,7 @@ const CodeWorkspace: React.FC = () => {
       <div className="max-w-sm text-center">
         <FolderX size={28} className="mx-auto mb-3 text-deepseek-textTertiary" />
         <p className="text-[13px] text-deepseek-textSecondary">{t('codeWorkspace.noProjects')}</p>
-        <button onClick={() => navigate('/projects')} className="mt-4 h-9 rounded-md bg-accent px-3.5 text-[13px] font-medium text-accent-on hover:bg-accent-hover">{t('codeWorkspace.openProjects')}</button>
+        <button onClick={() => navigate('/projects')} className="btn btn-primary mt-4">{t('codeWorkspace.openProjects')}</button>
       </div>
     </div>;
   }
@@ -146,7 +146,7 @@ const CodeWorkspace: React.FC = () => {
         {status && <span role="status" className={`text-[12px] ${status.tone === 'error' ? 'text-danger' : 'text-success'}`}>{status.text}</span>}
         {active && dirty(active) && <span className="text-[12px] text-deepseek-textSecondary">{t('codeWorkspace.unsaved')}</span>}
         <button onClick={() => void save()} disabled={!active || !dirty(active) || saving} title={t('codeWorkspace.saveShortcut')}
-          className="inline-flex h-8 items-center gap-1.5 rounded-md bg-accent px-3 text-[13px] font-medium text-accent-on transition-colors hover:bg-accent-hover disabled:bg-deepseek-btnHover disabled:text-deepseek-textTertiary">
+          className="btn btn-primary btn-sm">
           {saving ? <Loader2 size={13} className="animate-spin" /> : <Save size={13} />}{saving ? t('codeWorkspace.saving') : t('codeWorkspace.save')}
         </button>
       </div>
@@ -177,7 +177,7 @@ const CodeWorkspace: React.FC = () => {
           ) : active.status === 'loading' ? (
             <p role="status" className="p-4 text-[13px] text-deepseek-textSecondary">{t('codeWorkspace.loading')}</p>
           ) : active.status === 'error' ? (
-            <p role="alert" className="m-4 rounded-lg border border-danger/30 bg-danger-subtle px-3 py-2 text-[13px] text-danger">{t('codeWorkspace.loadFailed', { message: active.error || '' })}</p>
+            <p role="alert" className="alert-danger m-4">{t('codeWorkspace.loadFailed', { message: active.error || '' })}</p>
           ) : (
             <div className="flex min-h-0 flex-1 flex-col">
               {active.status === 'readonly' && <p className="border-b border-deepseek-border bg-warning-subtle px-4 py-1.5 text-[12px] text-warning">{t('codeWorkspace.readOnly')}</p>}

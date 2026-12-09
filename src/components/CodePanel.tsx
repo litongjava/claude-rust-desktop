@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { X, Code, Eye, Download, Copy, Check, ChevronDown, ChevronRight, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
+import { X, Code, Eye, Download, Copy, Check, ChevronDown, PanelLeftClose, PanelLeftOpen } from 'lucide-react';
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
 import { oneLight, vscDarkPlus } from 'react-syntax-highlighter/dist/esm/styles/prism';
 import MarkdownRenderer from './MarkdownRenderer';
@@ -9,7 +9,9 @@ import PdfPreview from './PdfPreview';
 import { DocumentInfo } from './DocumentCard';
 import { copyToClipboard } from '../utils/clipboard';
 import { buildArtifactHtml } from '../utils/artifactRenderer';
-import { getFileSystemTree, readFileContent, writeFileContent, type FsFileNode } from '../api';
+import { getFileSystemTree, readFileContent, writeFileContent, type FsFileNode, type FsTreeResponse } from '../api';
+import FileTree from '../features/rightSidebar/files/FileTree';
+import { useFileTree } from '../features/rightSidebar/files/useFileTree';
 import { getErrorMessage } from '../utils/errorHelpers';
 
 /* ── Artifact Preview (sandboxed iframe) ── */
@@ -70,91 +72,10 @@ function fsNodeToDoc(node: FsFileNode): DocumentInfo {
   };
 }
 
-/* ── File Tree ── */
-const FileTree: React.FC<{
-  tree: FsFileNode[];
-  loading: boolean;
-  error: string | null;
-  expandedPaths: Set<string>;
-  selectedPath: string | null;
-  onToggle: (path: string) => void;
-  onSelect: (node: FsFileNode) => void;
-  onRefresh: () => void;
-}> = ({ tree, loading, error, expandedPaths, selectedPath, onToggle, onSelect, onRefresh }) => {
-  return (
-    <div className="flex flex-col h-full text-[13px]">
-      <div className="flex items-center justify-between px-3 py-2 border-b border-deepseek-border">
-        <span className="text-[11px] font-semibold text-deepseek-textSecondary uppercase tracking-wide">Explorer</span>
-        <button onClick={onRefresh} className="text-[11px] text-deepseek-textSecondary hover:text-deepseek-text transition-colors px-2 py-0.5 rounded hover:bg-deepseek-hover">Refresh</button>
-      </div>
-      <div className="flex-1 overflow-y-auto overflow-x-hidden py-1">
-        {loading ? (
-          <div className="flex items-center justify-center py-8 text-deepseek-textSecondary text-[12px]">Loading...</div>
-        ) : error ? (
-          <div className="px-3 py-4 text-red-600 dark:text-red-400 text-[12px]">{error}</div>
-        ) : tree.length === 0 ? (
-          <div className="px-3 py-4 text-deepseek-textSecondary text-[12px]">
-            <p className="mb-2">No files loaded</p>
-            <button onClick={onRefresh} className="text-deepseek-text hover:underline">Load project files</button>
-          </div>
-        ) : (
-          tree.filter(n => !n.is_dir || !IGNORED_DIRS.has(n.name)).map(node => (
-            <TreeNode key={node.path} node={node} depth={0} selectedPath={selectedPath} onSelect={onSelect} expandedPaths={expandedPaths} onToggle={onToggle} />
-          ))
-        )}
-      </div>
-    </div>
-  );
-};
-
-function findNode(nodes: FsFileNode[], path: string): FsFileNode | undefined {
-  for (const node of nodes) {
-    if (node.path === path) return node;
-    const found = node.children && findNode(node.children, path);
-    if (found) return found;
-  }
-  return undefined;
-}
-
-function replaceChildren(nodes: FsFileNode[], path: string, children: FsFileNode[]): FsFileNode[] {
-  return nodes.map(node => node.path === path ? { ...node, children }
-    : node.children ? { ...node, children: replaceChildren(node.children, path, children) } : node);
-}
-
-const TreeNode: React.FC<{
-  node: FsFileNode; depth: number; selectedPath: string | null;
-  onSelect: (n: FsFileNode) => void; expandedPaths: Set<string>; onToggle: (p: string) => void;
-}> = ({ node, depth, selectedPath, onSelect, expandedPaths, onToggle }) => {
-  const isExpanded = expandedPaths.has(node.path);
-  const isSelected = selectedPath === node.path;
-  // Directories past the listed depth have no `children` yet; they load on expand.
-  const hasChildren = node.is_dir && (node.children === undefined || node.children.length > 0);
-  const ext = node.name.split('.').pop()?.toLowerCase() || '';
-
-  return (
-    <div>
-      <div
-        className={`flex items-center gap-1 py-0.5 pr-2 rounded cursor-pointer select-none transition-colors text-deepseek-text ${isSelected ? 'bg-deepseek-hover' : 'hover:bg-deepseek-hover'}`}
-        style={{ paddingLeft: `${depth * 16 + 4}px` }}
-        onClick={(e) => { e.stopPropagation(); node.is_dir ? onToggle(node.path) : onSelect(node); }}
-      >
-        <span className="w-4 h-4 flex-shrink-0 flex items-center justify-center">
-          {node.is_dir ? (hasChildren ? (isExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />) : null) : null}
-        </span>
-        <span className="text-[11px] text-deepseek-textSecondary flex-shrink-0 font-mono font-bold w-5 text-center">
-          {node.is_dir ? '📁' : (ext === 'tsx' || ext === 'ts' ? 'TS' : ext === 'jsx' || ext === 'js' ? 'JS' : ext?.toUpperCase().slice(0, 2) || '📄')}
-        </span>
-        <span className="text-[12px] truncate leading-none">{node.name}</span>
-      </div>
-      {node.is_dir && isExpanded && node.children && (
-        <div>
-          {node.children.filter(c => !c.is_dir || !IGNORED_DIRS.has(c.name)).map(c => (
-            <TreeNode key={c.path} node={c} depth={depth + 1} selectedPath={selectedPath} onSelect={onSelect} expandedPaths={expandedPaths} onToggle={onToggle} />
-          ))}
-        </div>
-      )}
-    </div>
-  );
+/** Lists one directory level, hiding build output and VCS folders. */
+const listDir = async (path?: string, depth?: number): Promise<FsTreeResponse> => {
+  const res = await getFileSystemTree(path, depth);
+  return { ...res, tree: (Array.isArray(res.tree) ? res.tree : []).filter(n => !n.is_dir || !IGNORED_DIRS.has(n.name)) };
 };
 
 /* ── Tab content renderer ── */
@@ -221,7 +142,6 @@ const TabContent: React.FC<{ doc: DocumentInfo; isDark: boolean }> = ({ doc, isD
   );
 };
 
-/* ── Main CodePanel ── */
 interface CodePanelProps {
   document: DocumentInfo;
   onClose: () => void;
@@ -232,10 +152,16 @@ const CodePanel: React.FC<CodePanelProps> = ({ document: initialDoc, onClose }) 
   const [activeTabId, setActiveTabId] = useState(initialDoc.id);
   const [showFileTree, setShowFileTree] = useState(false);
   const treeRequested = useRef(false);
-  const [tree, setTree] = useState<FsFileNode[]>([]);
-  const [treeLoading, setTreeLoading] = useState(true);
-  const [treeError, setTreeError] = useState<string | null>(null);
-  const [expandedPaths, setExpandedPaths] = useState<Set<string>>(new Set());
+  // The tree root is the Bridge's default folder, resolved by the first listing.
+  const [treeRoot, setTreeRoot] = useState<string | null>(null);
+  const [rootError, setRootError] = useState<string | null>(null);
+  const seed = useRef<FsTreeResponse | null>(null);
+  const loadDir = useCallback((path?: string, depth?: number) => {
+    const first = seed.current;
+    seed.current = null;
+    return first && first.path === path ? Promise.resolve(first) : listDir(path, depth);
+  }, []);
+  const tree = useFileTree(treeRoot, loadDir);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [showCopyMenu, setShowCopyMenu] = useState(false);
@@ -277,38 +203,24 @@ const CodePanel: React.FC<CodePanelProps> = ({ document: initialDoc, onClose }) 
 
   const activeTab = tabs.find(t => t.id === activeTabId) || tabs[0];
 
-  const loadTree = useCallback(async (dirPath?: string) => {
-    setTreeLoading(true);
-    setTreeError(null);
+  const resolveRoot = useCallback(async () => {
+    setRootError(null);
     try {
-      // Two levels up front; deeper folders load when opened instead of scanning the whole tree.
-      const res = await getFileSystemTree(dirPath, 2);
-      setTree(res.tree);
-      if (res.tree.length > 0) {
-        const firstDir = res.tree.find(n => n.is_dir);
-        if (firstDir) setExpandedPaths(new Set([firstDir.path]));
-      }
+      const res = await listDir('', 1);
+      seed.current = res;
+      setTreeRoot(res.path);
     } catch (e: unknown) {
-      setTreeError(getErrorMessage(e) || 'Failed to load file tree');
-    } finally {
-      setTreeLoading(false);
+      setRootError(getErrorMessage(e) || 'Failed to load file tree');
     }
   }, []);
 
   useEffect(() => {
     if (!showFileTree || treeRequested.current) return;
     treeRequested.current = true;
-    void loadTree();
-  }, [showFileTree, loadTree]);
+    void resolveRoot();
+  }, [showFileTree, resolveRoot]);
 
-  const toggleDir = useCallback((path: string) => {
-    const opening = !expandedPaths.has(path);
-    setExpandedPaths(prev => { const next = new Set(prev); if (next.has(path)) next.delete(path); else next.add(path); return next; });
-    if (!opening || !findNode(tree, path) || findNode(tree, path)!.children !== undefined) return;
-    getFileSystemTree(path, 2)
-      .then(res => setTree(prev => replaceChildren(prev, path, Array.isArray(res.tree) ? res.tree : [])))
-      .catch(() => setTree(prev => replaceChildren(prev, path, [])));
-  }, [expandedPaths, tree]);
+  const rootState = treeRoot ? tree.dirs[treeRoot] : undefined;
 
   const handleFileSelect = async (node: FsFileNode) => {
     if (node.is_dir) return;
@@ -381,16 +293,17 @@ const CodePanel: React.FC<CodePanelProps> = ({ document: initialDoc, onClose }) 
       {/* File Tree Sidebar */}
       {showFileTree && (
         <div role="region" aria-label="Document file tree" className="w-[220px] flex-shrink-0 border-r border-deepseek-border bg-deepseek-sidebar text-deepseek-text flex flex-col">
-          <FileTree
-            tree={tree}
-            loading={treeLoading}
-            error={treeError}
-            expandedPaths={expandedPaths}
-            selectedPath={selectedPath}
-            onToggle={toggleDir}
-            onSelect={handleFileSelect}
-            onRefresh={() => loadTree()}
-          />
+          <div className="flex items-center justify-between border-b border-deepseek-border px-3 py-2">
+            <span className="section-label">Explorer</span>
+            <button onClick={() => treeRoot ? tree.refresh() : void resolveRoot()} className="btn-ghost rounded px-2 py-0.5 text-[11px]">Refresh</button>
+          </div>
+          <div className="min-h-0 flex-1 overflow-auto py-1 text-[13px]">
+            {rootError ? <p role="alert" className="px-3 py-4 text-[12px] text-danger">{rootError}</p>
+              : !treeRoot || !rootState || (rootState.status === 'loading' && !rootState.entries) ? <p role="status" className="py-8 text-center text-[12px] text-deepseek-textSecondary">Loading...</p>
+              : rootState.status === 'error' ? <p role="alert" className="px-3 py-4 text-[12px] text-danger">{rootState.message}</p>
+              : rootState.entries?.length === 0 ? <p className="px-3 py-4 text-[12px] text-deepseek-textSecondary">No files loaded</p>
+              : <FileTree root={treeRoot} dirs={tree.dirs} expanded={tree.expanded} selectedPath={selectedPath} onToggle={tree.toggle} onSetExpanded={tree.setDirExpanded} onOpenFile={handleFileSelect} />}
+          </div>
         </div>
       )}
 

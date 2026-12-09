@@ -9,7 +9,7 @@ export default function SecureContextDialog() {
   const close = useSecureContextNotice((state) => state.close);
   return (
     <Modal isOpen={feature !== null} onClose={close} title={t('secureContext.title')} size="sm" className="max-w-[92vw]" showCloseButton={false}
-      footer={<button type="button" onClick={close} className="h-9 rounded-md bg-accent px-3.5 text-[13px] font-medium text-accent-on transition-colors hover:bg-accent-hover">{t('common.close')}</button>}
+      footer={<button type="button" onClick={close} className="btn btn-primary">{t('common.close')}</button>}
     >
       <div role="alert" className="text-[13px] text-deepseek-text">
         <p>{feature ? t(`secureContext.${feature}`) : ''}</p>

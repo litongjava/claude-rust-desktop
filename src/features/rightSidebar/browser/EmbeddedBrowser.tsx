@@ -21,7 +21,6 @@ const FRAME_SANDBOX = 'allow-scripts allow-same-origin allow-forms allow-popups 
 
 interface Navigation { url: string; id: number }
 
-const iconButton = 'flex-shrink-0 rounded-md p-1 text-deepseek-textSecondary transition-colors hover:bg-deepseek-btn-hover hover:text-deepseek-text disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent';
 
 /**
  * Iframe browser for the right sidebar. Back and Forward walk the pages opened
@@ -91,19 +90,19 @@ export default function EmbeddedBrowser({ initialUrl, navigation, onUrlChange, o
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex-shrink-0 space-y-1 border-b border-deepseek-border px-2 py-1.5">
         <div className="flex items-start gap-0.5">
-          <button type="button" className={iconButton} onClick={() => go(-1)} disabled={index <= 0} aria-label={t('rightSidebar.browserBack')} title={t('rightSidebar.browserBack')}>
+          <button type="button" className="btn-icon p-1" onClick={() => go(-1)} disabled={index <= 0} aria-label={t('rightSidebar.browserBack')} title={t('rightSidebar.browserBack')}>
             <ArrowLeft size={15} aria-hidden="true" />
           </button>
-          <button type="button" className={iconButton} onClick={() => go(1)} disabled={index >= history.length - 1} aria-label={t('rightSidebar.browserForward')} title={t('rightSidebar.browserForward')}>
+          <button type="button" className="btn-icon p-1" onClick={() => go(1)} disabled={index >= history.length - 1} aria-label={t('rightSidebar.browserForward')} title={t('rightSidebar.browserForward')}>
             <ArrowRight size={15} aria-hidden="true" />
           </button>
-          <button type="button" className={iconButton} onClick={() => setFrameKey(key => key + 1)} aria-label={t('rightSidebar.browserReload')} title={t('rightSidebar.browserReload')}>
+          <button type="button" className="btn-icon p-1" onClick={() => setFrameKey(key => key + 1)} aria-label={t('rightSidebar.browserReload')} title={t('rightSidebar.browserReload')}>
             <RefreshCw size={15} className={loading ? 'animate-spin' : ''} aria-hidden="true" />
           </button>
           <AddressBar value={currentUrl} onNavigate={navigate} className="ml-1 flex-1" />
         </div>
         <div className="flex items-center gap-0.5">
-          <button type="button" className={iconButton} onClick={() => setZoom(z => Math.max(MIN_ZOOM, z - ZOOM_STEP))} disabled={zoom <= MIN_ZOOM} aria-label={t('rightSidebar.browserZoomOut')} title={t('rightSidebar.browserZoomOut')}>
+          <button type="button" className="btn-icon p-1" onClick={() => setZoom(z => Math.max(MIN_ZOOM, z - ZOOM_STEP))} disabled={zoom <= MIN_ZOOM} aria-label={t('rightSidebar.browserZoomOut')} title={t('rightSidebar.browserZoomOut')}>
             <ZoomOut size={14} aria-hidden="true" />
           </button>
           <button
@@ -115,7 +114,7 @@ export default function EmbeddedBrowser({ initialUrl, navigation, onUrlChange, o
           >
             {zoomPercent}%
           </button>
-          <button type="button" className={iconButton} onClick={() => setZoom(z => Math.min(MAX_ZOOM, z + ZOOM_STEP))} disabled={zoom >= MAX_ZOOM} aria-label={t('rightSidebar.browserZoomIn')} title={t('rightSidebar.browserZoomIn')}>
+          <button type="button" className="btn-icon p-1" onClick={() => setZoom(z => Math.min(MAX_ZOOM, z + ZOOM_STEP))} disabled={zoom >= MAX_ZOOM} aria-label={t('rightSidebar.browserZoomIn')} title={t('rightSidebar.browserZoomIn')}>
             <ZoomIn size={14} aria-hidden="true" />
           </button>
           <div className="flex-1" />
@@ -130,7 +129,7 @@ export default function EmbeddedBrowser({ initialUrl, navigation, onUrlChange, o
             <span className="truncate">{t('rightSidebar.browserOpenExternal')}</span>
           </button>
           {onClose && (
-            <button type="button" className={iconButton} onClick={onClose} aria-label={t('rightSidebar.browserClosePage')} title={t('rightSidebar.browserClosePage')}>
+            <button type="button" className="btn-icon p-1" onClick={onClose} aria-label={t('rightSidebar.browserClosePage')} title={t('rightSidebar.browserClosePage')}>
               <X size={14} aria-hidden="true" />
             </button>
           )}
@@ -146,7 +145,7 @@ export default function EmbeddedBrowser({ initialUrl, navigation, onUrlChange, o
               {t('rightSidebar.browserOpenExternalShort')}
             </button>
           </p>
-          <button type="button" className={iconButton} onClick={() => setHintDismissed(true)} aria-label={t('rightSidebar.browserDismissHint')} title={t('rightSidebar.browserDismissHint')}>
+          <button type="button" className="btn-icon p-1" onClick={() => setHintDismissed(true)} aria-label={t('rightSidebar.browserDismissHint')} title={t('rightSidebar.browserDismissHint')}>
             <X size={13} aria-hidden="true" />
           </button>
         </div>

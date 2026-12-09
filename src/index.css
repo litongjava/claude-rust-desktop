@@ -960,6 +960,29 @@ html.dark .glass-panel {
  * and empty states, so every page has the same rhythm.
  */
 @layer components {
+  /* Buttons: one definition shared by the Button component and plain <button>s. */
+  .btn {
+    @apply inline-flex h-9 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-3.5 text-[13px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .btn-sm { @apply h-8 px-3; }
+  .btn-primary { @apply bg-accent text-accent-on hover:bg-accent-hover; }
+  .btn-secondary { @apply border border-deepseek-border bg-deepseek-input text-deepseek-text hover:bg-deepseek-hover; }
+  .btn-ghost { @apply text-deepseek-textSecondary hover:bg-deepseek-hover hover:text-deepseek-text; }
+  .btn-danger { @apply bg-danger text-white hover:bg-danger-hover; }
+  .btn-icon {
+    @apply inline-flex shrink-0 items-center justify-center rounded-md p-1.5 text-deepseek-textSecondary transition-colors hover:bg-deepseek-hover hover:text-deepseek-text disabled:opacity-40;
+  }
+  .btn-icon-danger { @apply hover:bg-danger-subtle hover:text-danger; }
+  .alert-danger { @apply rounded-lg border border-danger/30 bg-danger-subtle px-3 py-2 text-[13px] text-danger; }
+  .alert-warning { @apply rounded-lg border border-warning/30 bg-warning-subtle px-3 py-2 text-[13px] text-warning; }
+  /* Segmented control; the active item is the one with aria-pressed or aria-selected. */
+  .segmented { @apply flex gap-0.5 rounded-lg bg-[var(--bg-mode-tabs)] p-[3px]; }
+  .segmented-item {
+    @apply flex h-7 items-center justify-center gap-1.5 rounded-md px-3 text-[13px] text-deepseek-textSecondary transition-colors hover:text-deepseek-text;
+  }
+  .segmented-item[aria-pressed='true'], .segmented-item[aria-selected='true'] {
+    @apply bg-[var(--bg-mode-tab-active)] font-medium text-deepseek-text shadow-xs;
+  }
   .page-title {
     font-family: var(--font-ui);
     font-size: 22px;

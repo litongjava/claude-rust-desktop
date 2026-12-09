@@ -37,7 +37,7 @@ export default function GeneralPreferences({ chatFont }: { chatFont?: React.Reac
   const modeLabel = (mode: string) => mode[0].toUpperCase() + mode.slice(1);
   return (
     <section>
-      {(openError || settings.saveError) && <p role="alert" className="mb-4 rounded-lg border border-danger/30 bg-danger-subtle px-3 py-2 text-[13px] text-danger">{openError || settings.saveError}</p>}
+      {(openError || settings.saveError) && <p role="alert" className="alert-danger mb-4">{openError || settings.saveError}</p>}
       <SettingsSection
         title={t('settingsUi.preferences')}
         actions={hasNativeDesktop() && <button type="button" disabled={opening} className="h-7 rounded-md border border-deepseek-border bg-deepseek-input px-2.5 text-[12px] font-medium text-deepseek-text transition-colors hover:bg-deepseek-hover disabled:opacity-50" onClick={async () => {
@@ -69,10 +69,10 @@ export default function GeneralPreferences({ chatFont }: { chatFont?: React.Reac
 
       <SettingsSection title={t('settings.appearance')}>
         <SettingsRow label={t('settingsUi.theme')}>
-          <div role="group" aria-label={t('settings.appearance')} className="flex rounded-lg bg-[var(--bg-mode-tabs)] p-[3px]">
+          <div role="group" aria-label={t('settings.appearance')} className="segmented">
             {([{ value: 'light', icon: Sun }, { value: 'dark', icon: Moon }, { value: 'system', icon: Monitor }] as const).map(({ value, icon: Icon }) => (
               <button key={value} type="button" aria-pressed={settings.theme === value} onClick={() => settings.update({ theme: value })}
-                className={`flex h-7 items-center gap-1.5 rounded-md px-3 text-[13px] transition-colors ${settings.theme === value ? 'bg-[var(--bg-mode-tab-active)] font-medium text-deepseek-text shadow-xs' : 'text-deepseek-textSecondary hover:text-deepseek-text'}`}>
+                className="segmented-item">
                 <Icon size={14} /><span>{t(`general.${value}`)}</span>
               </button>
             ))}

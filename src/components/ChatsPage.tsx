@@ -7,9 +7,6 @@ import { useWorkspaceModeStore, conversationWorkspaceMode } from '../stores/useW
 import { useI18n } from '../hooks/useI18n';
 import Modal from './ui/Modal';
 
-const secondaryButton = 'h-9 rounded-md border border-deepseek-border bg-deepseek-input px-3.5 text-[13px] font-medium text-deepseek-text transition-colors hover:bg-deepseek-hover';
-const primaryButton = 'h-9 rounded-md bg-accent px-3.5 text-[13px] font-medium text-accent-on transition-colors hover:bg-accent-hover disabled:opacity-50';
-const dangerButton = 'h-9 rounded-md bg-danger px-3.5 text-[13px] font-medium text-white transition-opacity hover:opacity-90';
 
 /** Relative time in the interface language, falling back to a date after a week. */
 export function formatRelativeTime(dateStr: string, locale: string, now = Date.now()): string {
@@ -173,7 +170,7 @@ const ChatsPage = () => {
       <div className="max-w-[800px] mx-auto px-4 py-8 md:px-8 md:py-12">
         <div className="flex items-center justify-between mb-6">
           <h1 className="page-title">{t('chatsPage.title')}</h1>
-          <button onClick={() => navigate('/')} className={`${primaryButton} flex items-center gap-1.5`}>
+          <button onClick={() => navigate('/')} className="btn btn-primary">
             <Plus size={15} strokeWidth={2.25} />
             {t('chatsPage.newChat')}
           </button>
@@ -315,8 +312,8 @@ const ChatsPage = () => {
         title={t('chatsPage.renameTitle')}
         size="sm"
         footer={<>
-          <button className={secondaryButton} onClick={() => setRenameChat(null)}>{t('chatsPage.cancel')}</button>
-          <button className={primaryButton} disabled={!renameChat?.title.trim()} onClick={handleRenameSubmit}>{t('chatsPage.save')}</button>
+          <button className="btn btn-secondary" onClick={() => setRenameChat(null)}>{t('chatsPage.cancel')}</button>
+          <button className="btn btn-primary" disabled={!renameChat?.title.trim()} onClick={handleRenameSubmit}>{t('chatsPage.save')}</button>
         </>}
       >
         <input
@@ -336,8 +333,8 @@ const ChatsPage = () => {
         title={deleteIds && deleteIds.length > 1 ? t('chatsPage.deleteSelectedTitle', { count: deleteIds.length }) : t('chatsPage.deleteTitle')}
         size="sm"
         footer={<>
-          <button className={secondaryButton} onClick={() => setDeleteIds(null)}>{t('chatsPage.cancel')}</button>
-          <button className={dangerButton} onClick={confirmDelete}>{t('chatsPage.delete')}</button>
+          <button className="btn btn-secondary" onClick={() => setDeleteIds(null)}>{t('chatsPage.cancel')}</button>
+          <button className="btn btn-danger" onClick={confirmDelete}>{t('chatsPage.delete')}</button>
         </>}
       >
         <p className="text-[13px] text-deepseek-textSecondary">{t('chatsPage.deleteHint')}</p>
