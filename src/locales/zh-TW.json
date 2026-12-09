@@ -1262,5 +1262,28 @@
     "dont_ask_desc": "允許已授權操作，拒絕需要詢問權限的操作",
     "bypass_permissions": "全託管模式",
     "bypass_permissions_desc": "自動允許未設定的操作；仍遵循明確的拒絕和詢問規則"
+  },
+  "fileActions": {
+    "copyPath": "複製路徑",
+    "pathCopied": "路徑已複製。",
+    "copyFailed": "無法複製路徑。",
+    "saved": "檔案已儲存。",
+    "sameFile": "來源與目標是同一個檔案，未做變更。",
+    "unavailable": "本機檔案操作無法使用。",
+    "toolbar": "檔案操作",
+    "search": "在檔案中搜尋",
+    "diff": "檢視檔案差異",
+    "hideTree": "隱藏檔案樹",
+    "showTree": "顯示檔案樹",
+    "revealTitle": "在系統檔案管理員中顯示",
+    "open": "開啟",
+    "chooseMethod": "選擇開啟方式",
+    "dismiss": "關閉開啟方式",
+    "openWith": "開啟方式",
+    "defaultApp": "預設應用程式",
+    "terminal": "終端機",
+    "openInFolder": "在資料夾中開啟",
+    "saveAs": "另存新檔…",
+    "terminalTitle": "在此檔案所在資料夾開啟系統終端機"
   }
 }

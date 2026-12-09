@@ -1262,5 +1262,28 @@
     "dont_ask_desc": "允许已授权操作，拒绝需要询问权限的操作",
     "bypass_permissions": "全托管模式",
     "bypass_permissions_desc": "自动允许未配置的操作；仍遵循明确的拒绝和询问规则"
+  },
+  "fileActions": {
+    "copyPath": "复制路径",
+    "pathCopied": "路径已复制。",
+    "copyFailed": "无法复制路径。",
+    "saved": "文件已保存。",
+    "sameFile": "源文件与目标是同一个文件，未做更改。",
+    "unavailable": "本机文件操作不可用。",
+    "toolbar": "文件操作",
+    "search": "在文件中搜索",
+    "diff": "查看文件差异",
+    "hideTree": "隐藏文件树",
+    "showTree": "显示文件树",
+    "revealTitle": "在系统文件管理器中显示",
+    "open": "打开",
+    "chooseMethod": "选择打开方式",
+    "dismiss": "关闭打开方式",
+    "openWith": "打开方式",
+    "defaultApp": "默认应用",
+    "terminal": "终端",
+    "openInFolder": "在文件夹中打开",
+    "saveAs": "另存为…",
+    "terminalTitle": "在此文件所在文件夹打开系统终端"
   }
 }

@@ -1262,5 +1262,28 @@
     "dont_ask_desc": "Allow pre-approved actions; deny actions that need permission",
     "bypass_permissions": "Bypass permissions",
     "bypass_permissions_desc": "Approve unconfigured actions; explicit deny and ask rules still apply"
+  },
+  "fileActions": {
+    "copyPath": "Copy path",
+    "pathCopied": "Path copied.",
+    "copyFailed": "Could not copy path.",
+    "saved": "File saved.",
+    "sameFile": "Source and destination are the same file; nothing changed.",
+    "unavailable": "Native file actions are unavailable.",
+    "toolbar": "File actions",
+    "search": "Search In Files",
+    "diff": "View file diff",
+    "hideTree": "Hide file tree",
+    "showTree": "Show file tree",
+    "revealTitle": "Reveal file in system file manager",
+    "open": "Open",
+    "chooseMethod": "Choose opening method",
+    "dismiss": "Dismiss opening methods",
+    "openWith": "Open file with",
+    "defaultApp": "Default app",
+    "terminal": "Terminal",
+    "openInFolder": "Open in folder",
+    "saveAs": "Save as…",
+    "terminalTitle": "Open external system terminal at this file’s folder"
   }
 }
