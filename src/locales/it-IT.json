@@ -691,7 +691,8 @@
     "howCanIHelp": "Come posso aiutarti oggi?",
     "describeSkillAction": "Descrivi cosa vuoi che {name} faccia...",
     "searchChatsProjects": "Cerca chat e progetti",
-    "createProject": "Crea progetto"
+    "createProject": "Crea progetto",
+    "skillOff": "Off"
   },
   "agentSettings": {
     "save": "Save",

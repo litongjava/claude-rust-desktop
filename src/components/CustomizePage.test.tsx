@@ -107,6 +107,17 @@ describe('Customize management', () => {
     expect(screen.getByRole('switch')).toHaveAttribute('aria-checked', 'true');
   });
 
+  it('labels disabled skills, shows full names on hover and opens a skill from the keyboard', async () => {
+    vi.mocked(api.getSkills).mockResolvedValue({ skills: [skill, { ...skill, id: 'on', name: 'enabled-skill', enabled: true }] });
+    await openSkills();
+    const off = screen.getByRole('button', { name: /^review/ });
+    expect(off).toHaveAttribute('title', 'review · Off');
+    expect(off).toHaveTextContent('Off');
+    expect(screen.getByRole('button', { name: /^enabled-skill/ })).not.toHaveTextContent('Off');
+    await act(async () => fireEvent.keyDown(off, { key: 'Enter' }));
+    expect(screen.getByText('Actual instructions')).toBeInTheDocument();
+  });
+
   it('shows list errors rather than an empty success and supports retry', async () => {
     vi.mocked(api.getSkills).mockRejectedValueOnce(new Error('Bridge unavailable'));
     await openSkills();

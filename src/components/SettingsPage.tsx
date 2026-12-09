@@ -316,7 +316,8 @@ const SettingsPage = ({ onCreateWithDeepSeek }: { onCreateWithDeepSeek?: () => v
     <div className="flex-1 flex flex-col min-h-0 h-full overflow-hidden bg-deepseek-bg text-deepseek-text">
       <div className="flex flex-1 min-h-0 flex-col overflow-hidden md:flex-row">
         {/* Navigation: a scrollable tab row on phones, a sidebar on wider screens. */}
-        <nav aria-label={t('settings.title')} className="settings-navigation flex w-full flex-shrink-0 flex-row gap-0.5 overflow-x-auto border-b border-deepseek-border px-3 py-2 md:w-[232px] md:flex-col md:overflow-x-visible md:overflow-y-auto md:border-b-0 md:border-r md:px-3 md:py-5">
+        {/* Customize brings its own navigation and back button; a second nav column would squeeze its detail pane. */}
+        {tab !== 'customize' && <nav aria-label={t('settings.title')} className="settings-navigation flex w-full flex-shrink-0 flex-row gap-0.5 overflow-x-auto border-b border-deepseek-border px-3 py-2 md:w-[232px] md:flex-col md:overflow-x-visible md:overflow-y-auto md:border-b-0 md:border-r md:px-3 md:py-5">
           <button
             onClick={() => navigate('/')}
             className="mb-3 hidden h-7 items-center gap-1.5 rounded-md px-2 text-[12px] text-deepseek-textSecondary transition-colors hover:bg-deepseek-hover hover:text-deepseek-text md:flex"
@@ -331,7 +332,7 @@ const SettingsPage = ({ onCreateWithDeepSeek }: { onCreateWithDeepSeek?: () => v
               <item.icon size={15} className={tab === item.id ? 'text-accent' : 'text-deepseek-textSecondary'} />{item.label}
             </button>
           ))}
-        </nav>
+        </nav>}
 
         {/* Right Content Area */}
         <div className={`flex-1 min-w-0 ${tab === 'customize' ? 'overflow-hidden' : 'overflow-y-auto'}`}>

@@ -6,6 +6,7 @@ import {
   Settings, Check, MessageSquare, ClipboardList, Upload, Github, X, FolderPlus, Server, Puzzle, Wrench } from 'lucide-react';
 import AgentCustomization from './AgentCustomization';
 import MarkdownRenderer, { CodeBlock } from './MarkdownRenderer';
+import { stripFrontmatter } from '../utils/frontmatter';
 import { getSkills, getSkillDetail, getSkillFile, createSkill, updateSkill, deleteSkill, toggleSkill, getGithubStatus, getGithubAuthUrl, disconnectGithub } from '../api';
 import searchIconImg from '../assets/icons/search-icon.png';
 import skillsImg from '../assets/icons/skills.png';
@@ -63,6 +64,10 @@ const FileTreeNode: React.FC<FileTreeNodeProps> = ({
   return (
     <div className="select-none overflow-hidden">
       <div
+        role="button"
+        tabIndex={0}
+        aria-current={isSelected ? 'true' : undefined}
+        title={isEnabled ? skill.name : `${skill.name} · ${t('customize.skillOff')}`}
         onClick={(e) => {
           if (isSelected && detail?.id === skill.id) {
             onExpand(e);
@@ -70,21 +75,27 @@ const FileTreeNode: React.FC<FileTreeNodeProps> = ({
             selectSkill(skill.id);
           }
         }}
+        onKeyDown={(e) => {
+          if (e.key !== 'Enter' && e.key !== ' ') return;
+          e.preventDefault();
+          (e.currentTarget as HTMLElement).click();
+        }}
         className={`flex items-center gap-3 px-3 py-2 rounded-lg cursor-pointer transition-colors ${isSelected ? 'bg-deepseek-hover' : 'hover:bg-deepseek-hover/50'}`}
       >
         <div className="flex items-center justify-center w-[24px] h-[24px] rounded-md border border-deepseek-border bg-black/5 dark:bg-[#30302E] flex-shrink-0">
           <img
             src={skillsImg}
             className={`w-[15.5px] h-[15.5px] ${isEnabled ? 'dark:invert opacity-90' : 'dark:invert opacity-30 invert-[0.3]'}`}
-            alt="skill"
+            alt=""
           />
         </div>
 
         <div className="flex-1 min-w-0">
-          <span className={`truncate text-[14px] ${isEnabled ? 'text-deepseek-text font-medium' : 'text-[#262624] dark:text-[#6B6B68]'}`}>
+          <span className={`block truncate text-[14px] ${isEnabled ? 'text-deepseek-text font-medium' : 'text-deepseek-textSecondary'}`}>
             {skill.name}
           </span>
         </div>
+        {!isEnabled && <span className="sr-only">{t('customize.skillOff')}</span>}
 
         {isSelected && (
           <ChevronRight size={16} className={`text-deepseek-textSecondary transition-transform duration-300 ease-[cubic-bezier(0.4,0,0.2,1)] ${isExpanded && hasFiles ? 'rotate-90' : ''}`} />
@@ -801,7 +812,7 @@ const CustomizePage = ({ onCreateWithDeepSeek, onBack }: { onCreateWithDeepSeek?
                 <div className="p-6 min-h-[400px]">
                   {viewMode === 'preview' ? (
                     <div className="prose prose-sm max-w-none dark:prose-invert">
-                      <MarkdownRenderer content={selectedFile === 'SKILL.md' ? (detail.content || '') : (fileContent || '')} />
+                      <MarkdownRenderer content={stripFrontmatter(selectedFile === 'SKILL.md' ? (detail.content || '') : (fileContent || ''))} />
                     </div>
                   ) : (
                     <div className="mx-auto w-full">

@@ -730,7 +730,8 @@
     "howCanIHelp": "我今天能幫你什麼？",
     "describeSkillAction": "描述你想讓 {name} 做什麼...",
     "searchChatsProjects": "搜尋對話與項目",
-    "createProject": "建立項目"
+    "createProject": "建立項目",
+    "skillOff": "已停用"
   },
   "agentSettings": {
     "save": "儲存",

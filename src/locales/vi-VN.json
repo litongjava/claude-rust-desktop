@@ -691,7 +691,8 @@
     "howCanIHelp": "Hôm nay tôi có thể giúp gì cho bạn?",
     "describeSkillAction": "Hãy mô tả những gì bạn muốn {name} làm...",
     "searchChatsProjects": "Tìm kiếm cuộc trò chuyện và dự án",
-    "createProject": "Tạo dự án"
+    "createProject": "Tạo dự án",
+    "skillOff": "Off"
   },
   "agentSettings": {
     "save": "Save",

@@ -691,7 +691,8 @@
     "howCanIHelp": "Apa yang bisa saya bantu hari ini?",
     "describeSkillAction": "Jelaskan apa yang Anda ingin {name} lakukan...",
     "searchChatsProjects": "Cari obrolan dan proyek",
-    "createProject": "Buat proyek"
+    "createProject": "Buat proyek",
+    "skillOff": "Off"
   },
   "agentSettings": {
     "save": "Save",

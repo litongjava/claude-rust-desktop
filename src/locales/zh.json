@@ -730,7 +730,8 @@
     "howCanIHelp": "今天我能帮你什么？",
     "describeSkillAction": "描述你想让 {name} 做什么...",
     "searchChatsProjects": "搜索对话和项目",
-    "createProject": "创建项目"
+    "createProject": "创建项目",
+    "skillOff": "已停用"
   },
   "agentSettings": {
     "save": "保存",

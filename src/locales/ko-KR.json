@@ -691,7 +691,8 @@
     "howCanIHelp": "오늘은 무엇을 도와드릴까요?",
     "describeSkillAction": "{name}이 하고 싶은 일을 설명하세요...",
     "searchChatsProjects": "채팅 및 프로젝트 검색",
-    "createProject": "프로젝트 생성"
+    "createProject": "프로젝트 생성",
+    "skillOff": "Off"
   },
   "agentSettings": {
     "save": "Save",
