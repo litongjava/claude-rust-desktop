@@ -1375,5 +1375,15 @@
     "httpSession": "本会话内允许",
     "httpProject": "本项目内允许",
     "httpUser": "对此用户的所有项目允许"
+  },
+  "responseFooter": {
+    "actions": "回复操作",
+    "copy": "复制回复",
+    "good": "回复不错",
+    "bad": "回复不好",
+    "branch": "从这里分支出新对话",
+    "branchFailed": "无法创建分支对话，请重试。",
+    "stopped": "已停止",
+    "stoppedTitle": "这条回复在完成前被你停止了"
   }
 }

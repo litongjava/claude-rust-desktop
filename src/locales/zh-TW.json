@@ -1375,5 +1375,15 @@
     "httpSession": "本工作階段內允許",
     "httpProject": "本專案內允許",
     "httpUser": "對此使用者的所有專案允許"
+  },
+  "responseFooter": {
+    "actions": "回覆操作",
+    "copy": "複製回覆",
+    "good": "回覆不錯",
+    "bad": "回覆不好",
+    "branch": "從這裡分支出新對話",
+    "branchFailed": "無法建立分支對話，請重試。",
+    "stopped": "已停止",
+    "stoppedTitle": "這則回覆在完成前被你停止了"
   }
 }

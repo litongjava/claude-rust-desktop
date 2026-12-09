@@ -1375,5 +1375,15 @@
     "httpSession": "Allow for this session",
     "httpProject": "Allow for this project",
     "httpUser": "Allow across projects for this user"
+  },
+  "responseFooter": {
+    "actions": "Response actions",
+    "copy": "Copy response",
+    "good": "Good response",
+    "bad": "Bad response",
+    "branch": "Branch into a new conversation",
+    "branchFailed": "Unable to branch conversation. Please try again.",
+    "stopped": "Stopped",
+    "stoppedTitle": "You stopped this reply before it finished"
   }
 }

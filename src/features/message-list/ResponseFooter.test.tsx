@@ -12,6 +12,14 @@ beforeEach(() => {
   writeText.mockClear();
 });
 describe('response footer', () => {
+  it('marks a reply the user stopped, and only that one', () => {
+    const turn = { turnId: 't', startedAt: '2026-10-14T12:00:00Z', endedAt: '2026-10-14T12:00:05Z', elapsedMs: 5000 };
+    const view = render(<ResponseFooter message={{ ...message, turn: { ...turn, status: 'cancelled' } }} index={1} />);
+    expect(screen.getByTitle('You stopped this reply before it finished')).toHaveTextContent('Stopped');
+    view.unmount();
+    render(<ResponseFooter message={{ ...message, turn: { ...turn, status: 'completed' } }} index={1} />);
+    expect(screen.queryByText('Stopped')).toBeNull();
+  });
   it('copies answer text and branches at the clicked response', async () => {
     const onBranch = vi.fn();
     render(<ResponseFooter message={message} index={1} onBranch={onBranch} />);
