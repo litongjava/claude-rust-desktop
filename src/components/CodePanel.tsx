@@ -107,13 +107,28 @@ const FileTree: React.FC<{
   );
 };
 
+function findNode(nodes: FsFileNode[], path: string): FsFileNode | undefined {
+  for (const node of nodes) {
+    if (node.path === path) return node;
+    const found = node.children && findNode(node.children, path);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+function replaceChildren(nodes: FsFileNode[], path: string, children: FsFileNode[]): FsFileNode[] {
+  return nodes.map(node => node.path === path ? { ...node, children }
+    : node.children ? { ...node, children: replaceChildren(node.children, path, children) } : node);
+}
+
 const TreeNode: React.FC<{
   node: FsFileNode; depth: number; selectedPath: string | null;
   onSelect: (n: FsFileNode) => void; expandedPaths: Set<string>; onToggle: (p: string) => void;
 }> = ({ node, depth, selectedPath, onSelect, expandedPaths, onToggle }) => {
   const isExpanded = expandedPaths.has(node.path);
   const isSelected = selectedPath === node.path;
-  const hasChildren = node.is_dir && node.children && node.children.length > 0;
+  // Directories past the listed depth have no `children` yet; they load on expand.
+  const hasChildren = node.is_dir && (node.children === undefined || node.children.length > 0);
   const ext = node.name.split('.').pop()?.toLowerCase() || '';
 
   return (
@@ -266,7 +281,8 @@ const CodePanel: React.FC<CodePanelProps> = ({ document: initialDoc, onClose }) 
     setTreeLoading(true);
     setTreeError(null);
     try {
-      const res = await getFileSystemTree(dirPath);
+      // Two levels up front; deeper folders load when opened instead of scanning the whole tree.
+      const res = await getFileSystemTree(dirPath, 2);
       setTree(res.tree);
       if (res.tree.length > 0) {
         const firstDir = res.tree.find(n => n.is_dir);
@@ -284,6 +300,15 @@ const CodePanel: React.FC<CodePanelProps> = ({ document: initialDoc, onClose }) 
     treeRequested.current = true;
     void loadTree();
   }, [showFileTree, loadTree]);
+
+  const toggleDir = useCallback((path: string) => {
+    const opening = !expandedPaths.has(path);
+    setExpandedPaths(prev => { const next = new Set(prev); if (next.has(path)) next.delete(path); else next.add(path); return next; });
+    if (!opening || !findNode(tree, path) || findNode(tree, path)!.children !== undefined) return;
+    getFileSystemTree(path, 2)
+      .then(res => setTree(prev => replaceChildren(prev, path, Array.isArray(res.tree) ? res.tree : [])))
+      .catch(() => setTree(prev => replaceChildren(prev, path, [])));
+  }, [expandedPaths, tree]);
 
   const handleFileSelect = async (node: FsFileNode) => {
     if (node.is_dir) return;
@@ -362,7 +387,7 @@ const CodePanel: React.FC<CodePanelProps> = ({ document: initialDoc, onClose }) 
             error={treeError}
             expandedPaths={expandedPaths}
             selectedPath={selectedPath}
-            onToggle={(path) => setExpandedPaths(prev => { const next = new Set(prev); if (next.has(path)) next.delete(path); else next.add(path); return next; })}
+            onToggle={toggleDir}
             onSelect={handleFileSelect}
             onRefresh={() => loadTree()}
           />

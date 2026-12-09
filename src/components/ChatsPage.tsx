@@ -1,89 +1,57 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { getConversations, deleteConversation, updateConversation, getProjects, Project } from '../api';
-import { Search, Plus, MoreHorizontal, Star, Pencil, Trash, X, Minus, Check } from 'lucide-react';
 import { createPortal } from 'react-dom';
-import { IconProjects } from './Icons';
+import { Search, Plus, MoreHorizontal, Pencil, Trash2, X, Minus, Check, FolderInput, MessageSquare } from 'lucide-react';
+import { getConversations, deleteConversation, updateConversation, getProjects, Project } from '../api';
 import { useWorkspaceModeStore, conversationWorkspaceMode } from '../stores/useWorkspaceModeStore';
+import { useI18n } from '../hooks/useI18n';
+import Modal from './ui/Modal';
 
-const RenameModal = ({ isOpen, onClose, onSave, initialTitle }: { isOpen: boolean; onClose: () => void; onSave: (newTitle: string) => void; initialTitle: string; }) => {
-  const [title, setTitle] = useState(initialTitle);
-  const inputRef = useRef<HTMLInputElement>(null);
+const secondaryButton = 'h-9 rounded-md border border-deepseek-border bg-deepseek-input px-3.5 text-[13px] font-medium text-deepseek-text transition-colors hover:bg-deepseek-hover';
+const primaryButton = 'h-9 rounded-md bg-accent px-3.5 text-[13px] font-medium text-accent-on transition-colors hover:bg-accent-hover disabled:opacity-50';
+const dangerButton = 'h-9 rounded-md bg-danger px-3.5 text-[13px] font-medium text-white transition-opacity hover:opacity-90';
 
-  useEffect(() => {
-    if (isOpen) {
-      setTitle(initialTitle);
-      setTimeout(() => {
-        if (inputRef.current) {
-          inputRef.current.focus();
-          inputRef.current.select();
-        }
-      }, 50);
-    }
-  }, [isOpen, initialTitle]);
+/** Relative time in the interface language, falling back to a date after a week. */
+export function formatRelativeTime(dateStr: string, locale: string, now = Date.now()): string {
+  if (!dateStr) return '';
+  const time = new Date(dateStr).getTime();
+  if (Number.isNaN(time)) return '';
+  const seconds = Math.round((time - now) / 1000);
+  const format = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' });
+  const abs = Math.abs(seconds);
+  if (abs < 60) return format.format(0, 'second');
+  if (abs < 3600) return format.format(Math.round(seconds / 60), 'minute');
+  if (abs < 86400) return format.format(Math.round(seconds / 3600), 'hour');
+  if (abs < 604800) return format.format(Math.round(seconds / 86400), 'day');
+  return new Date(time).toLocaleDateString(locale);
+}
 
-  if (!isOpen) return null;
-
-  return createPortal(
-    <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/40" onClick={onClose}>
-      <div
-        className="bg-deepseek-input rounded-2xl shadow-xl w-[400px] p-6 animate-fade-in"
-        onClick={e => e.stopPropagation()}
-      >
-        <h3 className="text-[18px] font-semibold text-deepseek-text mb-4">Rename chat</h3>
-        <input
-          ref={inputRef}
-          type="text"
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') {
-              e.preventDefault();
-              if (title.trim()) onSave(title.trim());
-            } else if (e.key === 'Escape') {
-              onClose();
-            }
-          }}
-          className="w-full px-3 py-2 bg-transparent border border-deepseek-border rounded-lg text-deepseek-text focus:outline-none focus:border-blue-500 mb-6 text-[15px]"
-        />
-        <div className="flex justify-end gap-3">
-          <button
-            onClick={onClose}
-            className="px-4 py-2 text-[14px] font-medium text-deepseek-text hover:bg-deepseek-hover rounded-lg transition-colors"
-          >
-            Cancel
-          </button>
-          <button
-            onClick={() => {
-              if (title.trim()) onSave(title.trim());
-            }}
-            disabled={!title.trim()}
-            className="px-4 py-2 text-[14px] font-medium text-white bg-[#333333] hover:bg-[#1a1a1a] dark:bg-[#FFFFFF] dark:text-black dark:hover:bg-[#e5e5e5] rounded-lg transition-colors disabled:opacity-50"
-          >
-            Save
-          </button>
-        </div>
-      </div>
-    </div>,
-    document.body
-  );
-};
+function Checkbox({ state }: { state: 'on' | 'off' | 'mixed' }) {
+  return state === 'off'
+    ? <span className="block h-4 w-4 rounded-xs border border-deepseek-borderStrong bg-deepseek-input" />
+    : <span className="flex h-4 w-4 items-center justify-center rounded-xs bg-accent text-accent-on">{state === 'on' ? <Check size={12} strokeWidth={3} /> : <Minus size={12} strokeWidth={3} />}</span>;
+}
 
 const ChatsPage = () => {
+  const { t, locale } = useI18n();
   const workspaceMode = useWorkspaceModeStore(s => s.mode);
   const navigate = useNavigate();
   const [chats, setChats] = useState<any[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
   const [loading, setLoading] = useState(true);
+  const [notice, setNotice] = useState('');
   const [activeMenuId, setActiveMenuId] = useState<string | null>(null);
-  const [menuPosition, setMenuPosition] = useState<{ top: number, left: number } | null>(null);
-  const [showRenameModal, setShowRenameModal] = useState(false);
-  const [renameChatId, setRenameChatId] = useState<string | null>(null);
-  const [renameInitialTitle, setRenameInitialTitle] = useState('');
-
-  // Selection Mode State
+  const [menuPosition, setMenuPosition] = useState<{ top: number; left: number } | null>(null);
+  const [renameChat, setRenameChat] = useState<{ id: string; title: string } | null>(null);
+  const [deleteIds, setDeleteIds] = useState<string[] | null>(null);
   const [isSelectionMode, setIsSelectionMode] = useState(false);
   const [selectedChatIds, setSelectedChatIds] = useState<Set<string>>(new Set());
+  const [showProjectPicker, setShowProjectPicker] = useState(false);
+  const [projectList, setProjectList] = useState<Project[]>([]);
+  const [pickerPos, setPickerPos] = useState<{ top: number; left: number } | null>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const projectBtnRef = useRef<HTMLButtonElement>(null);
+
   useEffect(() => {
     setSelectedChatIds(new Set());
     setIsSelectionMode(false);
@@ -91,129 +59,88 @@ const ChatsPage = () => {
     setShowProjectPicker(false);
   }, [workspaceMode]);
 
-  // Add to project state
-  const [showProjectPicker, setShowProjectPicker] = useState(false);
-  const [projectList, setProjectList] = useState<Project[]>([]);
-
-  const menuRef = useRef<HTMLDivElement>(null);
-  const projectPickerRef = useRef<HTMLDivElement>(null);
-  const projectBtnRef = useRef<HTMLButtonElement>(null);
-  const [pickerPos, setPickerPos] = useState<{ top: number; left: number } | null>(null);
-
-  useEffect(() => {
-    fetchChats();
-
-    const handleClickOutside = (event: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
-        setActiveMenuId(null);
-      }
-    };
-    document.addEventListener('mousedown', handleClickOutside);
-
-    return () => {
-      document.removeEventListener('mousedown', handleClickOutside);
-    };
-  }, []);
-
   const fetchChats = async () => {
     try {
       const data = await getConversations();
-      if (Array.isArray(data)) {
-        setChats(data);
-      }
+      if (Array.isArray(data)) setChats(data);
     } catch (e) {
-      console.error("Failed to fetch chats", e);
+      console.error('Failed to fetch chats', e);
     } finally {
       setLoading(false);
     }
   };
 
+  useEffect(() => {
+    fetchChats();
+    const handleClickOutside = (event: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) setActiveMenuId(null);
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
   const handleMenuClick = (e: React.MouseEvent, chat: any) => {
     e.stopPropagation();
     const rect = e.currentTarget.getBoundingClientRect();
-    setMenuPosition({
-      top: rect.bottom + 4,
-      left: rect.right - 200, // Align right edge roughly
-    });
+    setMenuPosition({ top: rect.bottom + 4, left: rect.right - 180 });
     setActiveMenuId(chat.id);
   };
 
-  const handleDeleteChat = async (id: string) => {
+  const confirmDelete = async () => {
+    if (!deleteIds) return;
+    const ids = new Set(deleteIds);
     try {
-      await deleteConversation(id);
-      setChats(chats.filter(c => c.id !== id));
-      setActiveMenuId(null);
+      await Promise.all(deleteIds.map(id => deleteConversation(id)));
+      setChats(prev => prev.filter(c => !ids.has(c.id)));
+      setSelectedChatIds(new Set());
+      setIsSelectionMode(false);
     } catch (err) {
-      console.error(err);
+      console.error('Failed to delete chats:', err);
+      fetchChats();
     }
+    setDeleteIds(null);
   };
 
-  const handleRenameClick = (chat: any) => {
-    setRenameChatId(chat.id);
-    setRenameInitialTitle(chat.title || 'New Chat');
-    setShowRenameModal(true);
-    setActiveMenuId(null);
-  };
-
-  const handleRenameSubmit = async (newTitle: string) => {
-    if (!renameChatId) return;
+  const handleRenameSubmit = async () => {
+    if (!renameChat || !renameChat.title.trim()) return;
+    const { id } = renameChat;
+    const title = renameChat.title.trim();
+    setRenameChat(null);
     try {
-      setChats(chats.map(c => c.id === renameChatId ? { ...c, title: newTitle } : c));
-      await updateConversation(renameChatId, { title: newTitle });
+      setChats(prev => prev.map(c => c.id === id ? { ...c, title } : c));
+      await updateConversation(id, { title });
     } catch (err) {
       console.error('Failed to rename chat:', err);
       fetchChats();
     }
-    setShowRenameModal(false);
-    setRenameChatId(null);
   };
 
-  // Selection Mode Handlers
   const toggleSelectionMode = () => {
     setIsSelectionMode(!isSelectionMode);
     setSelectedChatIds(new Set());
+    setNotice('');
   };
 
   const toggleChatSelection = (id: string) => {
-    const newSelected = new Set(selectedChatIds);
-    if (newSelected.has(id)) {
-      newSelected.delete(id);
-    } else {
-      newSelected.add(id);
-    }
-    setSelectedChatIds(newSelected);
+    const next = new Set(selectedChatIds);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    setSelectedChatIds(next);
   };
+
+  const modeChats = chats.filter(chat => (conversationWorkspaceMode(chat) === 'code') === (workspaceMode === 'code'));
+  const filteredChats = modeChats.filter(chat =>
+    (chat.title || t('chatsPage.untitled')).toLowerCase().includes(searchQuery.toLowerCase())
+  );
 
   const handleSelectAll = () => {
-    if (selectedChatIds.size === filteredChats.length) {
-      setSelectedChatIds(new Set());
-    } else {
-      setSelectedChatIds(new Set(filteredChats.map(c => c.id)));
-    }
-  };
-
-  const handleDeleteSelected = async () => {
-    if (selectedChatIds.size === 0) return;
-    if (!confirm(`Delete ${selectedChatIds.size} chats?`)) return;
-
-    try {
-      await Promise.all(Array.from(selectedChatIds).map(id => deleteConversation(id)));
-      setChats(prev => prev.filter(c => !selectedChatIds.has(c.id)));
-      setSelectedChatIds(new Set());
-      setIsSelectionMode(false);
-    } catch (err) {
-      console.error('Failed to delete selected chats:', err);
-    }
+    setSelectedChatIds(selectedChatIds.size === filteredChats.length ? new Set() : new Set(filteredChats.map(c => c.id)));
   };
 
   const handleAddToProject = async () => {
     if (selectedChatIds.size === 0) return;
     try {
       const projects = await getProjects();
-      if (projects.length === 0) {
-        alert('暂无项目，请先在 Projects 页面创建一个项目');
-        return;
-      }
+      if (projects.length === 0) { setNotice(t('chatsPage.noProjects')); return; }
       setProjectList(projects);
       if (projectBtnRef.current) {
         const rect = projectBtnRef.current.getBoundingClientRect();
@@ -227,12 +154,8 @@ const ChatsPage = () => {
 
   const handleMoveToProject = async (projectId: string) => {
     try {
-      await Promise.all(
-        Array.from(selectedChatIds).map(id =>
-          updateConversation(id, { project_id: projectId })
-        )
-      );
-      // Remove moved chats from the list (they're now project chats)
+      await Promise.all(Array.from(selectedChatIds).map(id => updateConversation(id, { project_id: projectId })));
+      // Moved chats now belong to the project, not this list.
       setChats(prev => prev.filter(c => !selectedChatIds.has(c.id)));
       setSelectedChatIds(new Set());
       setIsSelectionMode(false);
@@ -242,242 +165,183 @@ const ChatsPage = () => {
     }
   };
 
-  const modeChats = chats.filter(chat => (conversationWorkspaceMode(chat) === 'code') === (workspaceMode === 'code'));
-  const filteredChats = modeChats.filter(chat =>
-    (chat.title || 'New Chat').toLowerCase().includes(searchQuery.toLowerCase())
-  );
-
-  const formatTimeAgo = (dateStr: string) => {
-    if (!dateStr) return '';
-    const date = new Date(dateStr);
-    const now = new Date();
-    const diffInSeconds = Math.floor((now.getTime() - date.getTime()) / 1000);
-
-    if (diffInSeconds < 60) return 'just now';
-    if (diffInSeconds < 3600) return `${Math.floor(diffInSeconds / 60)} minutes ago`;
-    if (diffInSeconds < 86400) return `${Math.floor(diffInSeconds / 3600)} hours ago`;
-    if (diffInSeconds < 604800) return `${Math.floor(diffInSeconds / 86400)} days ago`;
-    return date.toLocaleDateString();
-  };
+  const selectionState = selectedChatIds.size === 0 ? 'off' : selectedChatIds.size === filteredChats.length ? 'on' : 'mixed';
+  const menuChat = chats.find(c => c.id === activeMenuId);
 
   return (
     <div className="flex-1 h-full bg-deepseek-bg overflow-y-auto">
       <div className="max-w-[800px] mx-auto px-4 py-8 md:px-8 md:py-12">
-        <div className="flex items-center justify-between mb-8">
-          <h1
-            className="page-title"
-          >
-            Chats
-          </h1>
-          <button
-            onClick={() => navigate('/')}
-            className="flex items-center gap-2 px-3.5 py-1.5 bg-accent text-accent-on hover:bg-accent-hover rounded-lg transition-colors font-medium"
-            style={{ fontSize: '14px' }}
-          >
-            <Plus size={16} strokeWidth={2.5} />
-            New chat
+        <div className="flex items-center justify-between mb-6">
+          <h1 className="page-title">{t('chatsPage.title')}</h1>
+          <button onClick={() => navigate('/')} className={`${primaryButton} flex items-center gap-1.5`}>
+            <Plus size={15} strokeWidth={2.25} />
+            {t('chatsPage.newChat')}
           </button>
         </div>
 
-        <div className="relative mb-6">
-          <div className="absolute inset-y-0 left-3 flex items-center pointer-events-none">
-            <Search className="h-5 w-5 text-deepseek-textSecondary opacity-80" />
-          </div>
+        <div className="relative mb-4">
+          <Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-deepseek-textTertiary" />
           <input
-            type="text"
-            placeholder="Search your chats..."
+            type="search"
+            aria-label={t('chatsPage.search')}
+            placeholder={t('chatsPage.search')}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full pl-10 pr-4 py-3 bg-white dark:bg-deepseek-input border border-gray-200 dark:border-deepseek-border rounded-xl text-deepseek-text placeholder-deepseek-textSecondary focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500 transition-all text-[15px]"
+            className="field-control h-10 pl-9 text-[14px]"
           />
         </div>
 
-        {/* Action Bar / Selection Bar */}
         {isSelectionMode ? (
-          <div className="flex items-center justify-between mb-4 bg-transparent animate-fade-in h-8">
-            <div className="flex items-center gap-4">
-              <button
-                onClick={handleSelectAll}
-                className="flex items-center justify-center w-5 h-5 rounded bg-blue-600 text-white hover:bg-blue-700 transition-colors"
-              >
-                {selectedChatIds.size > 0 && selectedChatIds.size === filteredChats.length ? (
-                  <Check size={14} strokeWidth={3} />
-                ) : selectedChatIds.size > 0 ? (
-                  <Minus size={14} strokeWidth={3} />
-                ) : (
-                  <div className="w-5 h-5 border border-gray-300 rounded bg-white dark:bg-deepseek-input"></div>
-                )}
+          <div className="mb-2 flex h-9 items-center justify-between animate-fade-in">
+            <div className="flex items-center gap-3">
+              <button onClick={handleSelectAll} aria-label={t('chatsPage.selectAll')} className="flex h-7 w-7 items-center justify-center rounded-md hover:bg-deepseek-hover">
+                <Checkbox state={selectionState} />
               </button>
-              <span className="text-[13px] text-deepseek-textSecondary">
-                {selectedChatIds.size} selected
-              </span>
-              <div className="flex items-center gap-2 ml-2">
+              <span className="text-[13px] text-deepseek-textSecondary">{t('chatsPage.selected', { count: selectedChatIds.size })}</span>
+              <div className="ml-1 flex items-center gap-1">
                 <button
                   ref={projectBtnRef}
-                  className="p-1 text-deepseek-textSecondary hover:text-deepseek-text transition-colors"
-                  title="Add to project"
+                  disabled={!selectedChatIds.size}
+                  className="flex h-8 items-center gap-1.5 rounded-md px-2 text-[13px] text-deepseek-textSecondary transition-colors hover:bg-deepseek-hover hover:text-deepseek-text disabled:opacity-40"
                   onClick={handleAddToProject}
                 >
-                  <IconProjects size={24} className="dark:invert" />
+                  <FolderInput size={15} />{t('chatsPage.addToProject')}
                 </button>
-                {showProjectPicker && pickerPos && createPortal(
-                  <>
-                    <div className="fixed inset-0 z-[90]" onClick={() => setShowProjectPicker(false)} />
-                    <div ref={projectPickerRef} className="fixed w-[240px] bg-white dark:bg-[#2A2928] border border-deepseek-border rounded-xl shadow-lg py-1.5 z-[100]" style={{ top: pickerPos.top, left: pickerPos.left }}>
-                      <div className="px-3 py-2 text-[12px] font-medium text-deepseek-textSecondary border-b border-deepseek-border">
-                        移动到项目
-                      </div>
-                      {projectList.map(p => (
-                        <button
-                          key={p.id}
-                          onClick={() => handleMoveToProject(p.id)}
-                          className="w-full text-left px-3 py-2.5 text-[14px] text-deepseek-text hover:bg-black/5 dark:hover:bg-white/5 transition-colors truncate"
-                        >
-                          {p.name}
-                        </button>
-                      ))}
-                    </div>
-                  </>,
-                  document.body
-                )}
                 <button
-                  onClick={handleDeleteSelected}
-                  className="p-1 text-[#B9382C] hover:opacity-80 transition-opacity"
-                  title="Delete selected"
+                  disabled={!selectedChatIds.size}
+                  onClick={() => setDeleteIds(Array.from(selectedChatIds))}
+                  className="flex h-8 items-center gap-1.5 rounded-md px-2 text-[13px] text-danger transition-colors hover:bg-danger-subtle disabled:opacity-40"
                 >
-                  <Trash size={18} />
+                  <Trash2 size={15} />{t('chatsPage.deleteSelected')}
                 </button>
               </div>
             </div>
-            <button
-              onClick={toggleSelectionMode}
-              className="text-deepseek-textSecondary hover:text-deepseek-text transition-colors"
-            >
-              <X size={20} />
+            <button onClick={toggleSelectionMode} aria-label={t('chatsPage.exitSelection')} className="rounded-md p-1.5 text-deepseek-textSecondary transition-colors hover:bg-deepseek-hover hover:text-deepseek-text">
+              <X size={16} />
             </button>
           </div>
         ) : (
-          <div className="flex items-center gap-2 mb-4 text-[13px] text-deepseek-textSecondary h-8">
-            <span>{modeChats.length} chats with DeepSeek Code</span>
-            <button onClick={toggleSelectionMode} className="text-blue-600 hover:underline">Select</button>
+          <div className="mb-2 flex h-9 items-center justify-between text-[13px] text-deepseek-textSecondary">
+            <span>{modeChats.length === 1 ? t('chatsPage.countOne') : t('chatsPage.count', { count: modeChats.length })}</span>
+            {modeChats.length > 0 && <button onClick={toggleSelectionMode} className="rounded-md px-2 py-1 font-medium text-accent-text hover:bg-accent-subtle">{t('chatsPage.select')}</button>}
           </div>
         )}
+        {notice && <div role="status" className="mb-3 rounded-lg border border-deepseek-border bg-deepseek-sidebar px-3 py-2 text-[13px] text-deepseek-textSecondary">{notice}</div>}
 
-        <div className="space-y-0">
+        {showProjectPicker && pickerPos && createPortal(
+          <>
+            <div className="fixed inset-0 z-[90]" onClick={() => setShowProjectPicker(false)} />
+            <div role="menu" className="fixed z-[100] w-[240px] rounded-lg border border-deepseek-border bg-deepseek-input py-1 shadow-elev-lg" style={{ top: pickerPos.top, left: pickerPos.left }}>
+              <div className="section-label px-3 py-1.5">{t('chatsPage.addToProject')}</div>
+              {projectList.map(p => (
+                <button key={p.id} role="menuitem" onClick={() => handleMoveToProject(p.id)} className="w-full truncate px-3 py-2 text-left text-[13px] text-deepseek-text transition-colors hover:bg-deepseek-hover">
+                  {p.name}
+                </button>
+              ))}
+            </div>
+          </>,
+          document.body
+        )}
+
+        <div className="surface-card overflow-hidden">
           {loading ? (
-            <div className="py-8 text-center text-deepseek-textSecondary">Loading chats...</div>
+            <div className="py-10 text-center text-[13px] text-deepseek-textSecondary">{t('chatsPage.loading')}</div>
           ) : filteredChats.length === 0 ? (
-            <div className="py-8 text-center text-deepseek-textSecondary">No chats found</div>
+            <div className="flex flex-col items-center gap-2 py-12 text-center text-[13px] text-deepseek-textSecondary">
+              <MessageSquare size={22} className="text-deepseek-textTertiary" />
+              {modeChats.length === 0 ? t('chatsPage.empty') : t('chatsPage.noMatch')}
+            </div>
           ) : (
-            filteredChats.map((chat) => {
-              const isSelected = selectedChatIds.has(chat.id);
-              return (
-                <div
-                  key={chat.id}
-                  onClick={() => {
-                    if (isSelectionMode) {
-                      toggleChatSelection(chat.id);
-                    } else {
-                      navigate(`/chat/${chat.id}`);
-                    }
-                  }}
-                  className={`
-                    group relative py-4 border-b border-[#DAD9D4] dark:border-deepseek-border px-4 -mx-4 cursor-pointer transition-colors flex items-center
-                    ${isSelected ? 'bg-[#EBF1F5] dark:bg-blue-900/20' : 'hover:bg-[#F5F4ED] dark:hover:bg-deepseek-hover'}
-                  `}
-                >
-                  {/* Checkbox (Always visible in selection mode, or on hover) */}
-                  <div
-                    className={`
-                      absolute left-4 transition-all duration-200 flex items-center justify-center
-                      ${isSelectionMode ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}
-                    `}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      if (isSelectionMode) {
-                        toggleChatSelection(chat.id);
-                      } else {
-                        // Enter selection mode and select this one
-                        setIsSelectionMode(true);
-                        setSelectedChatIds(new Set([chat.id]));
-                      }
-                    }}
+            <ul className="divide-y divide-deepseek-border">
+              {filteredChats.map((chat) => {
+                const isSelected = selectedChatIds.has(chat.id);
+                return (
+                  <li
+                    key={chat.id}
+                    onClick={() => isSelectionMode ? toggleChatSelection(chat.id) : navigate(`/chat/${chat.id}`)}
+                    className={`group relative flex cursor-pointer items-center gap-3 px-4 py-3 transition-colors ${isSelected ? 'bg-accent-subtle' : 'hover:bg-deepseek-hover'}`}
                   >
-                    {isSelected ? (
-                      <div className="w-5 h-5 rounded bg-blue-600 flex items-center justify-center text-white">
-                        <Check size={14} strokeWidth={3} />
-                      </div>
-                    ) : (
-                      <div className="w-5 h-5 border border-gray-300 rounded bg-white dark:bg-deepseek-input hover:border-gray-400"></div>
-                    )}
-                  </div>
-
-                  <div className={`flex-1 transition-all duration-200 ${isSelectionMode ? 'pl-8' : 'pl-0 group-hover:pl-8'}`}>
-                    <div className="flex justify-between items-baseline mb-1">
-                      <h3 className="text-[16px] font-medium text-deepseek-text truncate pr-4 flex-1">
-                        {chat.title || 'Untitled'}
-                      </h3>
-                    </div>
-                    <div className="text-[13px] text-deepseek-textSecondary">
-                      Last message {formatTimeAgo(chat.updated_at || chat.created_at)}
-                    </div>
-                  </div>
-
-                  {/* Right menu dots (Only visible in normal mode) */}
-                  {!isSelectionMode && (
                     <button
-                      onClick={(e) => handleMenuClick(e, chat)}
-                      className={`absolute right-4 p-1.5 rounded-md text-deepseek-textSecondary hover:text-deepseek-text hover:bg-black/5 dark:hover:bg-white/10 transition-all ${activeMenuId === chat.id ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}`}
+                      type="button"
+                      aria-label={chat.title || t('chatsPage.untitled')}
+                      aria-pressed={isSelected}
+                      className={`shrink-0 transition-opacity ${isSelectionMode ? 'opacity-100' : 'w-0 overflow-hidden opacity-0 group-hover:w-auto group-hover:opacity-100'}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (!isSelectionMode) setIsSelectionMode(true);
+                        toggleChatSelection(chat.id);
+                      }}
                     >
-                      <MoreHorizontal size={20} />
+                      <Checkbox state={isSelected ? 'on' : 'off'} />
                     </button>
-                  )}
-                </div>
-              );
-            })
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-[14px] font-medium text-deepseek-text">{chat.title || t('chatsPage.untitled')}</div>
+                      <div className="mt-0.5 text-[12px] text-deepseek-textTertiary">
+                        {t('chatsPage.updated', { time: formatRelativeTime(chat.updated_at || chat.created_at, locale) })}
+                      </div>
+                    </div>
+                    {!isSelectionMode && (
+                      <button
+                        aria-label={t('chatsPage.more')}
+                        onClick={(e) => handleMenuClick(e, chat)}
+                        className={`shrink-0 rounded-md p-1.5 text-deepseek-textSecondary transition-all hover:bg-deepseek-btnHover hover:text-deepseek-text ${activeMenuId === chat.id ? 'opacity-100' : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'}`}
+                      >
+                        <MoreHorizontal size={16} />
+                      </button>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
           )}
         </div>
       </div>
 
-      {/* Context Menu */}
-      {activeMenuId && menuPosition && !isSelectionMode && (
-        <div
-          ref={menuRef}
-          className="fixed z-50 bg-deepseek-input border border-deepseek-border rounded-xl shadow-[0_4px_12px_rgba(0,0,0,0.08)] py-1.5 flex flex-col w-[200px]"
-          style={{ top: menuPosition.top, left: menuPosition.left }}
-        >
-          <button className="flex items-center gap-3 px-3 py-2 hover:bg-deepseek-hover text-left w-full transition-colors group">
-            <Star size={16} className="text-deepseek-textSecondary group-hover:text-deepseek-text" />
-            <span className="text-[13px] text-deepseek-text">Star</span>
+      {menuChat && menuPosition && !isSelectionMode && (
+        <div ref={menuRef} role="menu" className="fixed z-50 flex w-[180px] flex-col rounded-lg border border-deepseek-border bg-deepseek-input py-1 shadow-elev-lg" style={{ top: menuPosition.top, left: menuPosition.left }}>
+          <button role="menuitem" onClick={() => { setRenameChat({ id: menuChat.id, title: menuChat.title || '' }); setActiveMenuId(null); }} className="flex items-center gap-2.5 px-3 py-2 text-left text-[13px] text-deepseek-text transition-colors hover:bg-deepseek-hover">
+            <Pencil size={14} className="text-deepseek-textSecondary" />{t('chatsPage.rename')}
           </button>
-          <button
-            onClick={() => handleRenameClick(chats.find(c => c.id === activeMenuId))}
-            className="flex items-center gap-3 px-3 py-2 hover:bg-deepseek-hover text-left w-full transition-colors group"
-          >
-            <Pencil size={16} className="text-deepseek-textSecondary group-hover:text-deepseek-text" />
-            <span className="text-[13px] text-deepseek-text">Rename</span>
-          </button>
-          <div className="h-[1px] bg-deepseek-border my-1 mx-3" />
-          <button
-            onClick={() => handleDeleteChat(activeMenuId)}
-            className="flex items-center gap-3 px-3 py-2 hover:bg-deepseek-hover text-left w-full transition-colors group"
-          >
-            <Trash size={16} className="text-[#B9382C]" />
-            <span className="text-[13px] text-[#B9382C]">Delete</span>
+          <div className="mx-2 my-1 h-px bg-deepseek-border" />
+          <button role="menuitem" onClick={() => { setDeleteIds([menuChat.id]); setActiveMenuId(null); }} className="flex items-center gap-2.5 px-3 py-2 text-left text-[13px] text-danger transition-colors hover:bg-danger-subtle">
+            <Trash2 size={14} />{t('chatsPage.delete')}
           </button>
         </div>
       )}
 
-      {/* Rename Modal */}
-      <RenameModal
-        isOpen={showRenameModal}
-        onClose={() => {
-          setShowRenameModal(false);
-          setRenameChatId(null);
-        }}
-        onSave={handleRenameSubmit}
-        initialTitle={renameInitialTitle}
-      />
+      <Modal
+        isOpen={!!renameChat}
+        onClose={() => setRenameChat(null)}
+        title={t('chatsPage.renameTitle')}
+        size="sm"
+        footer={<>
+          <button className={secondaryButton} onClick={() => setRenameChat(null)}>{t('chatsPage.cancel')}</button>
+          <button className={primaryButton} disabled={!renameChat?.title.trim()} onClick={handleRenameSubmit}>{t('chatsPage.save')}</button>
+        </>}
+      >
+        <input
+          autoFocus
+          aria-label={t('chatsPage.renameTitle')}
+          value={renameChat?.title || ''}
+          onFocus={e => e.currentTarget.select()}
+          onChange={e => setRenameChat(prev => prev && { ...prev, title: e.target.value })}
+          onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); handleRenameSubmit(); } }}
+          className="field-control"
+        />
+      </Modal>
+
+      <Modal
+        isOpen={!!deleteIds}
+        onClose={() => setDeleteIds(null)}
+        title={deleteIds && deleteIds.length > 1 ? t('chatsPage.deleteSelectedTitle', { count: deleteIds.length }) : t('chatsPage.deleteTitle')}
+        size="sm"
+        footer={<>
+          <button className={secondaryButton} onClick={() => setDeleteIds(null)}>{t('chatsPage.cancel')}</button>
+          <button className={dangerButton} onClick={confirmDelete}>{t('chatsPage.delete')}</button>
+        </>}
+      >
+        <p className="text-[13px] text-deepseek-textSecondary">{t('chatsPage.deleteHint')}</p>
+      </Modal>
     </div>
   );
 };

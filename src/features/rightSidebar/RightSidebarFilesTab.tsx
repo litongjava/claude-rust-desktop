@@ -66,7 +66,7 @@ function WorkspaceFiles({ scope, activeFile, active }: { scope: WorkspaceScope; 
   </div>;
 }
 
-function WorkspaceTree({ scope, root, revision, selected, onOpen }: { scope: WorkspaceScope; root: WorkspaceRoot; revision: number; selected: string | null; onOpen: (path: string) => void }) {
+export function WorkspaceTree({ scope, root, revision, selected, onOpen }: { scope: WorkspaceScope; root: WorkspaceRoot; revision: number; selected: string | null; onOpen: (path: string) => void }) {
   const { t } = useI18n();
   const [truncated, setTruncated] = useState(false);
   const load = useCallback(async (path = ''): Promise<FsTreeResponse> => {

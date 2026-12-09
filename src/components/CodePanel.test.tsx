@@ -41,3 +41,17 @@ it('keeps the preview readable after a tree failure and permits a real retry', a
   await waitFor(() => expect(screen.getByText('No files loaded')).toBeVisible());
   expect(getFileSystemTree).toHaveBeenCalledTimes(2);
 });
+
+it('lists two levels first and loads deeper folders only when opened', async () => {
+  vi.mocked(getFileSystemTree)
+    .mockResolvedValueOnce({ success: true, path: '/home', tree: [
+      { name: 'repo', path: '/home/repo', is_dir: true, size: 0, children: [{ name: 'src', path: '/home/repo/src', is_dir: true, size: 0 }] },
+    ] })
+    .mockResolvedValueOnce({ success: true, path: '/home/repo/src', tree: [{ name: 'main.rs', path: '/home/repo/src/main.rs', is_dir: false, size: 3 }] });
+  render(<CodePanel document={doc} onClose={vi.fn()} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Show file tree' }));
+  fireEvent.click(await screen.findByText('src'));
+  expect(await screen.findByText('main.rs')).toBeVisible();
+  expect(getFileSystemTree).toHaveBeenNthCalledWith(1, undefined, 2);
+  expect(getFileSystemTree).toHaveBeenNthCalledWith(2, '/home/repo/src', 2);
+});
