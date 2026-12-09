@@ -767,6 +767,8 @@
     "onDemandTool": "按需載入 {name}",
     "loadingHint": "啟用：每次模型請求都包含此工具。按需載入：允許模型透過 ToolLoad 在需要時載入；兩個開關互不影響。",
     "coreDefault": "預設核心",
+    "fileEditAutoBadge": "依模型自動選擇",
+    "fileEditHint": "統一控制檔案編輯能力：OpenAI/GPT 系列模型自動使用 ApplyPatch，其他模型自動使用 Edit + Write。",
     "toolLoadDisabledHint": "關閉「啟用」後，新工作階段無法透過 ToolLoad 載入其他工具，建議保持開啟。",
     "enableTool": "啟用 {name}",
     "editTool": "編輯 {name}",

@@ -126,7 +126,9 @@ export function AgentCustomization({ section }: { section: AgentCustomizationSec
         customization: server,
         builtin_tools: previous.builtin_tools.map(tool => {
           const saved = server.tool_loading[tool.name];
-          return saved ? { ...tool, enabled: saved.enabled, on_demand: saved.on_demand } : tool;
+          if (saved) return { ...tool, enabled: saved.enabled, on_demand: saved.on_demand };
+          if (tool.name === 'FileEdit') return { ...tool, enabled: tool.default_enabled, on_demand: tool.default_on_demand };
+          return tool;
         }),
       } : previous);
       setDraft(previous => {
@@ -203,6 +205,7 @@ export function AgentCustomization({ section }: { section: AgentCustomizationSec
       <div className="divide-y divide-deepseek-border rounded-lg border border-deepseek-border">
         {tools.map(tool => {
           const loading = loadingOf(tool);
+          const isFileEdit = tool.name === 'FileEdit';
           const edited = draft.tool_descriptions[tool.name];
           return <div key={tool.name} className="space-y-2 p-3">
             <div className="flex items-start gap-3">
@@ -210,6 +213,7 @@ export function AgentCustomization({ section }: { section: AgentCustomizationSec
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-mono text-sm">{tool.name}</span>
                   {tool.core && <span className="rounded bg-deepseek-hover px-1.5 py-0.5 text-xs text-deepseek-textSecondary">{t('agentSettings.coreDefault')}</span>}
+                  {isFileEdit && <span className="rounded bg-deepseek-hover px-1.5 py-0.5 text-xs text-deepseek-textSecondary">{t('agentSettings.fileEditAutoBadge')}</span>}
                   {edited !== undefined && <span className="text-xs text-deepseek-textSecondary">{t('agentSettings.modified')}</span>}
                 </div>
                 <div className="mt-2 flex flex-wrap items-center gap-x-5 gap-y-1 text-sm">
@@ -222,12 +226,13 @@ export function AgentCustomization({ section }: { section: AgentCustomizationSec
                     <span>{t('agentSettings.onDemand')}</span>
                   </label>
                 </div>
+                {isFileEdit && <p className="mt-1 text-xs text-deepseek-textSecondary">{t('agentSettings.fileEditHint')}</p>}
                 <p className="mt-1 text-xs text-deepseek-textSecondary">{t('agentSettings.loadingHint')}</p>
                 {tool.name === 'ToolLoad' && !loading.enabled && <p className="mt-1 text-xs text-amber-600">{t('agentSettings.toolLoadDisabledHint')}</p>}
               </div>
-              <button aria-label={t('agentSettings.editToolDescription', { name: tool.name })} className="rounded p-1 hover:bg-deepseek-hover" onClick={() => setEditingTool(editingTool === tool.name ? null : tool.name)}><Pencil size={14} /></button>
+              {!isFileEdit && <button aria-label={t('agentSettings.editToolDescription', { name: tool.name })} className="rounded p-1 hover:bg-deepseek-hover" onClick={() => setEditingTool(editingTool === tool.name ? null : tool.name)}><Pencil size={14} /></button>}
             </div>
-            {editingTool === tool.name && <div className="space-y-2">
+            {!isFileEdit && editingTool === tool.name && <div className="space-y-2">
               <textarea aria-label={t('agentSettings.descriptionLabel', { name: tool.name })} rows={8} className={`${inputClass} font-mono text-xs`} value={edited ?? tool.description} onChange={e => setDescription(tool.name, e.target.value)} />
               {edited !== undefined && <button className={secondaryClass} onClick={() => setDescription(tool.name, null)}><RotateCcw size={14} className="mr-1 inline" />{t('agentSettings.restoreDescription')}</button>}
             </div>}

@@ -728,6 +728,8 @@
     "onDemandTool": "تحميل {name} عند الطلب",
     "loadingHint": "تفعيل: تُرسل الأداة مع كل طلب. تحميل عند الطلب: يتيح للنموذج تحميلها عبر ToolLoad عند الحاجة؛ المفتاحان مستقلان.",
     "coreDefault": "النواة الافتراضية",
+    "fileEditAutoBadge": "تلقائي حسب النموذج",
+    "fileEditHint": "إعداد موحّد لتحرير الملفات: يستخدم ApplyPatch تلقائيًا لنماذج OpenAI/GPT وEdit + Write للنماذج الأخرى.",
     "toolLoadDisabledHint": "عند إيقاف تفعيل، لن تتمكن الجلسات الجديدة من تحميل أدوات أخرى عبر ToolLoad. يُنصح بإبقائه مفعّلًا.",
     "enableTool": "Enable {name}",
     "editTool": "Edit {name}",

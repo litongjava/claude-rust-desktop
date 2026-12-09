@@ -728,6 +728,8 @@
     "onDemandTool": "Ładuj {name} na żądanie",
     "loadingHint": "Włącz dołącza narzędzie do każdego żądania. Ładuj na żądanie pozwala modelowi wczytać je przez ToolLoad; oba przełączniki są niezależne.",
     "coreDefault": "Domyślny rdzeń",
+    "fileEditAutoBadge": "Automatycznie wg modelu",
+    "fileEditHint": "Ujednolicone ustawienie edycji plików: automatycznie używa ApplyPatch dla modeli z rodziny OpenAI/GPT oraz Edit + Write dla pozostałych modeli.",
     "toolLoadDisabledHint": "Bez opcji Włącz nowe sesje nie mogą wczytać innych narzędzi przez ToolLoad. Zaleca się pozostawienie jej włączonej.",
     "enableTool": "Enable {name}",
     "editTool": "Edit {name}",

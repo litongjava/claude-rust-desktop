@@ -728,6 +728,8 @@
     "onDemandTool": "{name} isteğe bağlı yükle",
     "loadingHint": "Etkinleştir, aracı her istekte gönderir. İsteğe bağlı yükle, modelin gerektiğinde ToolLoad ile yüklemesini sağlar; iki anahtar bağımsızdır.",
     "coreDefault": "Varsayılan çekirdek",
+    "fileEditAutoBadge": "Modele göre otomatik",
+    "fileEditHint": "Birleşik dosya düzenleme ayarı: OpenAI/GPT ailesi modeller için otomatik olarak ApplyPatch, diğer modeller için Edit + Write kullanır.",
     "toolLoadDisabledHint": "Etkinleştir kapalıyken yeni oturumlar ToolLoad ile başka araçları yükleyemez. Açık bırakılması önerilir.",
     "enableTool": "Enable {name}",
     "editTool": "Edit {name}",

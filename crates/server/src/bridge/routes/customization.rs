@@ -37,23 +37,42 @@ async fn read() -> ApiResult {
     let saved = customization::load(&data).map_err(|error| failure(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     // The effective switches come from core so the settings page never keeps a
     // copy of the core list or of the legacy `disabled_tools` rule.
-    let tools: Vec<Value> = builtin_tool_catalog()
-        .into_iter()
-        .map(|tool| {
-            let loading = saved.loading(&tool.name);
-            let default = customization::default_loading(&tool.name);
-            let core = customization::is_core_tool(&tool.name);
-            json!({
-                "name": tool.name,
-                "description": tool.description,
-                "core": core,
-                "default_enabled": default.enabled,
-                "default_on_demand": default.on_demand,
-                "enabled": loading.enabled,
-                "on_demand": loading.on_demand,
-            })
-        })
-        .collect();
+    // The three model-selected edit tools (`ApplyPatch`, `Edit`, `Write`) are
+    // unified under `FileEdit` so `EditToolProfile` decides per model.
+    let mut tools: Vec<Value> = Vec::new();
+    let mut emitted_file_edit = false;
+    for tool in builtin_tool_catalog() {
+        if customization::is_file_edit_member(&tool.name) {
+            if !emitted_file_edit {
+                emitted_file_edit = true;
+                let loading = saved.file_edit_loading();
+                let default = customization::default_loading(customization::FILE_EDIT_TOOL_NAME);
+                let core = customization::is_core_tool(customization::FILE_EDIT_TOOL_NAME);
+                tools.push(json!({
+                    "name": customization::FILE_EDIT_TOOL_NAME,
+                    "description": "Unified file editing setting: automatically selects ApplyPatch for OpenAI-family models and Edit + Write for other models.",
+                    "core": core,
+                    "default_enabled": default.enabled,
+                    "default_on_demand": default.on_demand,
+                    "enabled": loading.enabled,
+                    "on_demand": loading.on_demand,
+                }));
+            }
+            continue;
+        }
+        let loading = saved.loading(&tool.name);
+        let default = customization::default_loading(&tool.name);
+        let core = customization::is_core_tool(&tool.name);
+        tools.push(json!({
+            "name": tool.name,
+            "description": tool.description,
+            "core": core,
+            "default_enabled": default.enabled,
+            "default_on_demand": default.on_demand,
+            "enabled": loading.enabled,
+            "on_demand": loading.on_demand,
+        }));
+    }
     Ok(Json(json!({
         "customization": saved,
         "default_system_prompt": default_system_prompt(PromptProfile::Code, &runtime_assistant_name(&data)),

@@ -786,6 +786,8 @@
     "onDemandTool": "Load {name} on demand",
     "loadingHint": "Enable sends the tool with every request. Load on demand lets the model load it with ToolLoad when needed; the two switches are independent.",
     "coreDefault": "Core default",
+    "fileEditAutoBadge": "Auto by model",
+    "fileEditHint": "Unified file editing setting: automatically uses ApplyPatch for OpenAI/GPT-family models and Edit + Write for other models.",
     "toolLoadDisabledHint": "New sessions cannot load other tools through ToolLoad while Enable is off. Keeping it on is recommended.",
     "enableTool": "Enable {name}",
     "editTool": "Edit {name}",

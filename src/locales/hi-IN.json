@@ -728,6 +728,8 @@
     "onDemandTool": "{name} को मांग पर लोड करें",
     "loadingHint": "सक्षम करें: हर अनुरोध में यह टूल भेजा जाता है। मांग पर लोड करें: मॉडल इसे ToolLoad से ज़रूरत पर लोड कर सकता है; दोनों स्विच स्वतंत्र हैं।",
     "coreDefault": "डिफ़ॉल्ट कोर",
+    "fileEditAutoBadge": "मॉडल के अनुसार स्वतः",
+    "fileEditHint": "एकीकृत फ़ाइल संपादन सेटिंग: OpenAI/GPT मॉडल के लिए स्वतः ApplyPatch और अन्य मॉडल के लिए Edit + Write का उपयोग करती है।",
     "toolLoadDisabledHint": "सक्षम बंद रहने पर नए सत्र ToolLoad से अन्य टूल नहीं लोड कर पाएंगे। इसे चालू रखने की सलाह है।",
     "enableTool": "Enable {name}",
     "editTool": "Edit {name}",

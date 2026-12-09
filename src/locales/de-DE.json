@@ -728,6 +728,8 @@
     "onDemandTool": "{name} bei Bedarf laden",
     "loadingHint": "Aktivieren sendet das Werkzeug mit jeder Anfrage. Bei Bedarf laden erlaubt dem Modell, es über ToolLoad zu laden; die beiden Schalter sind unabhängig.",
     "coreDefault": "Standardkern",
+    "fileEditAutoBadge": "Automatisch je Modell",
+    "fileEditHint": "Einheitliche Dateibearbeitung: Verwendet automatisch ApplyPatch für OpenAI-/GPT-Modelle und Edit + Write für andere Modelle.",
     "toolLoadDisabledHint": "Ohne Aktivieren können neue Sitzungen keine weiteren Werkzeuge über ToolLoad laden. Aktiviert lassen wird empfohlen.",
     "enableTool": "Enable {name}",
     "editTool": "Edit {name}",

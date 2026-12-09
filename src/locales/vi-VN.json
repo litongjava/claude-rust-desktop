@@ -728,6 +728,8 @@
     "onDemandTool": "Tải {name} theo yêu cầu",
     "loadingHint": "Bật sẽ gửi công cụ này trong mọi yêu cầu. Tải theo yêu cầu cho phép mô hình tải nó bằng ToolLoad; hai công tắc độc lập.",
     "coreDefault": "Lõi mặc định",
+    "fileEditAutoBadge": "Tự động theo mô hình",
+    "fileEditHint": "Cài đặt chỉnh sửa tệp thống nhất: tự động dùng ApplyPatch cho các mô hình dòng OpenAI/GPT và Edit + Write cho các mô hình khác.",
     "toolLoadDisabledHint": "Nếu tắt Bật, phiên mới không thể tải công cụ khác qua ToolLoad. Nên giữ bật.",
     "enableTool": "Enable {name}",
     "editTool": "Edit {name}",

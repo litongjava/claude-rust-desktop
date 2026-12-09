@@ -728,6 +728,8 @@
     "onDemandTool": "{name} op verzoek laden",
     "loadingHint": "Inschakelen stuurt het gereedschap mee met elk verzoek. Op verzoek laden laat het model het met ToolLoad laden; de twee schakelaars zijn onafhankelijk.",
     "coreDefault": "Standaardkern",
+    "fileEditAutoBadge": "Automatisch per model",
+    "fileEditHint": "Gecombineerde bestandsbewerkingsinstelling: gebruikt automatisch ApplyPatch voor OpenAI/GPT-modellen en Edit + Write voor andere modellen.",
     "toolLoadDisabledHint": "Zonder Inschakelen kunnen nieuwe sessies geen andere gereedschappen via ToolLoad laden. Aanbevolen ingeschakeld te laten.",
     "enableTool": "Enable {name}",
     "editTool": "Edit {name}",

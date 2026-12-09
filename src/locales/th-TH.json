@@ -728,6 +728,8 @@
     "onDemandTool": "โหลด {name} ตามต้องการ",
     "loadingHint": "เปิดใช้จะแนบเครื่องมือนี้ในทุกคำขอ โหลดตามต้องการให้โมเดลโหลดผ่าน ToolLoad เมื่อจำเป็น สวิตช์ทั้งสองทำงานแยกกัน",
     "coreDefault": "แกนหลักค่าเริ่มต้น",
+    "fileEditAutoBadge": "อัตโนมัติตามโมเดล",
+    "fileEditHint": "การตั้งค่าการแก้ไขไฟล์แบบรวม: ใช้ ApplyPatch อัตโนมัติสำหรับโมเดลตระกูล OpenAI/GPT และใช้ Edit + Write สำหรับโมเดลอื่น",
     "toolLoadDisabledHint": "หากปิดใช้งาน เซสชันใหม่จะโหลดเครื่องมืออื่นผ่าน ToolLoad ไม่ได้ แนะนำให้เปิดไว้",
     "enableTool": "Enable {name}",
     "editTool": "Edit {name}",

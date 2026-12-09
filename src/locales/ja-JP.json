@@ -728,6 +728,8 @@
     "onDemandTool": "{name} をオンデマンドで読み込む",
     "loadingHint": "有効：すべてのリクエストでこのツールを送信します。オンデマンド読み込み：必要に応じて ToolLoad で読み込めます。2 つのスイッチは独立しています。",
     "coreDefault": "コア既定",
+    "fileEditAutoBadge": "モデルに応じて自動選択",
+    "fileEditHint": "統合ファイル編集設定：OpenAI/GPT 系モデルでは自動的に ApplyPatch を、その他のモデルでは Edit + Write を使用します。",
     "toolLoadDisabledHint": "有効をオフにすると、新しいセッションは ToolLoad で他のツールを読み込みできません。オンのままをおすすめします。",
     "enableTool": "Enable {name}",
     "editTool": "Edit {name}",

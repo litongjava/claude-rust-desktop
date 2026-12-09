@@ -728,6 +728,8 @@
     "onDemandTool": "Cargar {name} a pedido",
     "loadingHint": "Activar incluye la herramienta en cada solicitud. Cargar a pedido permite que el modelo la cargue con ToolLoad; los dos interruptores son independientes.",
     "coreDefault": "Núcleo predeterminado",
+    "fileEditAutoBadge": "Automático según modelo",
+    "fileEditHint": "Configuración unificada de edición de archivos: usa automáticamente ApplyPatch para modelos de la familia OpenAI/GPT y Edit + Write para otros modelos.",
     "toolLoadDisabledHint": "Sin «Activar», las sesiones nuevas no pueden cargar otras herramientas con ToolLoad. Se recomienda mantenerlo activado.",
     "enableTool": "Enable {name}",
     "editTool": "Edit {name}",

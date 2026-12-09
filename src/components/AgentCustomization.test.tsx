@@ -302,4 +302,37 @@ describe('shared draft between entries', () => {
     expect(await screen.findByLabelText(zh.agentSettings.promptText)).toHaveValue('UNSAVED PROMPT');
     expect(screen.getByText(zh.agentSettings.save)).not.toBeDisabled();
   });
+
+  it('renders FileEdit auto badge/hint, hides description edit, and syncs when server clears default entry', async () => {
+    vi.mocked(customizationApi.load).mockResolvedValue({
+      customization: {
+        ...JSON.parse(JSON.stringify(empty)),
+        tool_loading: { FileEdit: { enabled: false, on_demand: true } },
+      },
+      default_system_prompt: 'BUILT IN PROMPT',
+      builtin_tools: [
+        builtin('FileEdit', 'Unified file editing setting', true, false, true),
+        builtin('Read', 'Reads a file', true, true, true),
+      ],
+    } as never);
+    // Server removes the explicit FileEdit entry when restored to default (enabled: true, on_demand: true).
+    vi.mocked(customizationApi.save).mockResolvedValue(JSON.parse(JSON.stringify(empty)) as never);
+
+    render(<AgentCustomization section="tools" />);
+    const enable = await screen.findByLabelText(named(zh.agentSettings.enableTool, 'FileEdit'));
+    expect(enable).not.toBeChecked();
+    expect(screen.getByText(zh.agentSettings.fileEditAutoBadge)).toBeInTheDocument();
+    expect(screen.getByText(zh.agentSettings.fileEditHint)).toBeInTheDocument();
+    expect(screen.queryByLabelText(named(zh.agentSettings.editToolDescription, 'FileEdit'))).not.toBeInTheDocument();
+    expect(screen.getByLabelText(named(zh.agentSettings.editToolDescription, 'Read'))).toBeInTheDocument();
+
+    fireEvent.click(enable);
+    expect(enable).toBeChecked();
+    fireEvent.click(screen.getByText(zh.agentSettings.save));
+    await waitFor(() => expect(saved().tool_loading).toEqual({ FileEdit: { enabled: true, on_demand: true } }));
+    await screen.findByRole('status');
+    // After server clears FileEdit back to default, the checkbox stays checked and save disables.
+    expect(screen.getByLabelText(named(zh.agentSettings.enableTool, 'FileEdit'))).toBeChecked();
+    expect(screen.getByText(zh.agentSettings.save)).toBeDisabled();
+  });
 });
