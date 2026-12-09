@@ -415,18 +415,18 @@ describe('work details and inspect', () => {
     render(<WorkDetails message={sample()} index={1} live={false} />);
     openGroups();
     if (level !== 'verbose') fireEvent.click(screen.getByRole('button', { name: /列出文件/ }));
-    const commandCopy = screen.getByRole('button', { name: '复制命令' });
-    const outputCopy = screen.getByRole('button', { name: '复制输出' });
+    const commandCopy = screen.getByRole('button', { name: 'Copy command' });
+    const outputCopy = screen.getByRole('button', { name: 'Copy output' });
     expect(commandCopy).toHaveTextContent('');
     expect(outputCopy).toHaveTextContent('');
     await act(async () => { fireEvent.click(commandCopy); });
     expect(writeText).toHaveBeenLastCalledWith('Get-ChildItem\nGet-Date');
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '复制输出' })); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Copy output' })); });
     expect(writeText).toHaveBeenLastCalledWith(output);
-    expect(screen.getAllByText('已复制')).toHaveLength(2);
-    expect(commandCopy).toHaveAttribute('title', '已复制');
-    expect(outputCopy).toHaveAttribute('title', '已复制');
-    expect(screen.getAllByText('已复制').every(element => element.classList.contains('sr-only'))).toBe(true);
+    expect(screen.getAllByText('Copied')).toHaveLength(2);
+    expect(commandCopy).toHaveAttribute('title', 'Copied');
+    expect(outputCopy).toHaveAttribute('title', 'Copied');
+    expect(screen.getAllByText('Copied').every(element => element.classList.contains('sr-only'))).toBe(true);
   });
   it.each([
     { status: 'done', result: { exit_code: 0 }, failed: false },
@@ -439,7 +439,7 @@ describe('work details and inspect', () => {
     const view = render(<WorkDetails message={message} index={1} live={false} />);
     openGroups();
     const row = screen.getByRole('button', { name: /列出文件/ });
-    expect(within(row).getByRole('img', { name: failed ? '运行失败' : '运行成功' })).toHaveClass(failed ? 'bg-red-500' : 'bg-green-500');
+    expect(within(row).getByRole('img', { name: failed ? 'Failed' : 'Succeeded' })).toHaveClass(failed ? 'bg-red-500' : 'bg-green-500');
     expect(row.classList.contains('text-red-500')).toBe(failed);
     expect(buildTrace([message]).find(r => r.role === 'tool')?.status).toBe(failed ? 'error' : 'done');
     view.unmount();
@@ -448,7 +448,7 @@ describe('work details and inspect', () => {
     render(<WorkDetails message={message} index={1} live={false} />);
     const group = screen.getByRole('button', { name: /Ran commands · 2/ });
     // The collapsed header stays quiet unless something failed.
-    expect(within(group).queryByRole('img', { name: '运行失败' }) !== null).toBe(failed);
+    expect(within(group).queryByRole('img', { name: 'Failed' }) !== null).toBe(failed);
     expect(group.classList.contains('text-red-500')).toBe(failed);
   });
   it('compact groups consecutive shell calls and keeps commentary visible', () => {
@@ -468,7 +468,7 @@ describe('work details and inspect', () => {
     // Mixed tools share one group, open while it runs.
     expect(screen.getByRole('button', { name: /Used tools · 4/ })).toHaveAttribute('aria-expanded', 'true');
     expect(screen.queryByRole('button', { name: 'Inspect' })).not.toBeInTheDocument();
-    for (const row of screen.getAllByRole('button', { name: /^运行成功 (Pwsh|Bash) ·/ })) fireEvent.click(row);
+    for (const row of screen.getAllByRole('button', { name: /^Succeeded (Pwsh|Bash) ·/ })) fireEvent.click(row);
     const buttons = screen.getAllByRole('button', { name: 'Inspect' });
     expect(buttons).toHaveLength(2);
     fireEvent.click(buttons[1]);
@@ -485,7 +485,7 @@ describe('work details and inspect', () => {
     expect(screen.getByLabelText('stdout').querySelector('pre')?.textContent).toBe('名称    内存\nQQ      0.67\n');
     expect(screen.getByLabelText('stderr').querySelector('pre')?.textContent).toBe('错误信息\n  行 17\n');
     expect(screen.queryByText(/exit_code|"success"|"shell"/)).not.toBeInTheDocument();
-    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '复制输出' })); });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Copy output' })); });
     expect(writeText).toHaveBeenLastCalledWith('名称    内存\nQQ      0.67\n\n错误信息\n  行 17\n');
     view.unmount();
     render(<TrajectoryView messages={[message]} loading={false} focusId="message:0/tool:t1" />);

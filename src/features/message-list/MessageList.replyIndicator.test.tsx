@@ -12,7 +12,7 @@ const baseProps = {
 describe('reply indicator', () => {
   it('shows the indicator while the running answer has no text yet', () => {
     render(<MessageList {...baseProps} loading messages={[{ role: 'user', content: 'Question' }, { role: 'assistant', content: '' }]} />);
-    expect(screen.getByRole('status')).toHaveTextContent('Working on it...');
+    expect(screen.getByRole('status')).toHaveTextContent('Working…');
   });
 
   it('keeps the indicator while the model is thinking without visible output', () => {
@@ -20,7 +20,7 @@ describe('reply indicator', () => {
       { role: 'user', content: 'Question' },
       { role: 'assistant', content: '', thinking: 'Reasoning in progress', isThinking: true },
     ]} />);
-    expect(screen.getByRole('status')).toHaveTextContent('Working on it...');
+    expect(screen.getByRole('status')).toHaveTextContent('Working…');
   });
 
   it('renders the indicator for the running answer in reading mode', () => {
@@ -29,7 +29,7 @@ describe('reply indicator', () => {
       { role: 'assistant', content: '', thinking: 'Reasoning in progress', isThinking: true },
     ]} />);
     expect(container.querySelector('[data-message-index="1"]')).toBeInTheDocument();
-    expect(screen.getByRole('status')).toHaveTextContent('Working on it...');
+    expect(screen.getByRole('status')).toHaveTextContent('Working…');
     expect(screen.queryByText('Reasoning in progress')).not.toBeInTheDocument();
   });
 });

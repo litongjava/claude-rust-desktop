@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { Check, Copy, X } from 'lucide-react';
 import { copyToClipboard } from '../../utils/clipboard';
+import { useI18n } from '../../hooks/useI18n';
 
-export default function CopyButton({ text, label = '复制' }: { text: string; label?: string }) {
+export default function CopyButton({ text, label: labelProp }: { text: string; label?: string }) {
+  const { t } = useI18n();
+  const label = labelProp ?? t('toolPanel.copy');
   const [feedback, setFeedback] = useState({ state: 'idle' as 'idle' | 'done' | 'error', sequence: 0 });
   const { state } = feedback;
   const request = useRef(0);
@@ -27,7 +30,7 @@ export default function CopyButton({ text, label = '复制' }: { text: string; l
     const animation = icon.animate(frames, { duration: 600, easing: 'linear' });
     return () => animation.cancel();
   }, [feedback]);
-  const feedbackLabel = state === 'done' ? '已复制' : state === 'error' ? '复制失败' : label;
+  const feedbackLabel = state === 'done' ? t('toolPanel.copied') : state === 'error' ? t('toolPanel.copyFailed') : label;
   return <button ref={button} type="button" aria-label={label} title={feedbackLabel} className={`inline-flex shrink-0 items-center justify-center rounded p-1.5 text-xs hover:bg-deepseek-hover focus-visible:ring-2 focus-visible:ring-blue-400 ${state === 'error' ? 'text-red-500' : 'text-deepseek-textSecondary'}`}
     onClick={async event => {
       event.stopPropagation();

@@ -1,6 +1,9 @@
+import { useI18n } from '../../hooks/useI18n';
 import { commandStreams, rawText, toolCategory, webFetchContent, gitAddContent } from './model';
 
-export default function ToolOutput({ name, result, empty = '(无输出)', showLabels = true }: { name: string; result: unknown; empty?: string; showLabels?: boolean }) {
+export default function ToolOutput({ name, result, empty: emptyProp, showLabels = true }: { name: string; result: unknown; empty?: string; showLabels?: boolean }) {
+  const { t } = useI18n();
+  const empty = emptyProp ?? t('toolPanel.noOutput');
   const streams = toolCategory(name) === 'Ran commands' ? commandStreams(result) : null;
   const preClass = 'max-h-[400px] overflow-auto font-mono text-xs leading-relaxed';
   const webContent = webFetchContent(name, result);

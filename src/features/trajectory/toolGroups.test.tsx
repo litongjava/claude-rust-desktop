@@ -83,7 +83,7 @@ describe('collapsible tool-call groups', () => {
     const group = () => screen.getByRole('button', { name: /^Ran commands/ });
     expect(group()).toHaveAttribute('aria-expanded', 'true');
     expect(group()).toHaveTextContent('Running');
-    expect(within(screen.getByRole('button', { name: /Bash · Step 2/ })).getByRole('img', { name: '运行中' })).toBeInTheDocument();
+    expect(within(screen.getByRole('button', { name: /Bash · Step 2/ })).getByRole('img', { name: 'Running' })).toBeInTheDocument();
 
     // A third call streams in: the same group grows instead of being recreated.
     const grown = { ...running, toolCalls: [...running.toolCalls, command(3, { status: 'running', result: undefined })],
@@ -113,7 +113,7 @@ describe('collapsible tool-call groups', () => {
     fireEvent.click(group);
     fireEvent.click(screen.getByRole('button', { name: /Bash · Step 1/ }));
     expect(screen.getByText('permission denied')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Bash · Step 2/ })).toHaveTextContent('已中断');
+    expect(screen.getByRole('button', { name: /Bash · Step 2/ })).toHaveTextContent('Interrupted');
   });
 
   it('only changes presentation: the message and its steps are untouched', () => {

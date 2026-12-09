@@ -1247,7 +1247,15 @@
     "unknownProvider": "未知供应商",
     "unknownModel": "未知模型",
     "usageNotReported": "供应商未报告这些消息的 token 用量。",
-    "usagePartial": "{total} 次请求中有 {measured} 次报告了用量。"
+    "usagePartial": "{total} 次请求中有 {measured} 次报告了用量。",
+    "compacted": "以上内容已压缩",
+    "showLess": "收起",
+    "showMore": "展开",
+    "resend": "重新发送",
+    "edit": "编辑",
+    "turnDuration": "本轮耗时",
+    "researching": "研究中…",
+    "chartAlt": "图表 {n}"
   },
   "permissionMode": {
     "ask_permissions": "询问权限",
@@ -1285,5 +1293,25 @@
     "openInFolder": "在文件夹中打开",
     "saveAs": "另存为…",
     "terminalTitle": "在此文件所在文件夹打开系统终端"
+  },
+  "toolPanel": {
+    "statusError": "运行失败",
+    "statusDone": "运行成功",
+    "statusRunning": "运行中",
+    "statusInterrupted": "已中断",
+    "failed": "失败",
+    "noArgs": "(无参数)",
+    "copyCommand": "复制命令",
+    "copyArgs": "复制参数",
+    "copyOutput": "复制输出",
+    "waitingOutput": "等待输出…",
+    "noOutput": "(无输出)",
+    "noTiming": "耗时未记录",
+    "result": "结果",
+    "copy": "复制",
+    "copied": "已复制",
+    "copyFailed": "复制失败",
+    "noChanges": "没有改动。",
+    "diffTruncated": "差异已截断"
   }
 }

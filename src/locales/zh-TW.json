@@ -1247,7 +1247,15 @@
     "unknownProvider": "未知供應商",
     "unknownModel": "未知模型",
     "usageNotReported": "供應商未回報這些訊息的 token 用量。",
-    "usagePartial": "{total} 次請求中有 {measured} 次回報了用量。"
+    "usagePartial": "{total} 次請求中有 {measured} 次回報了用量。",
+    "compacted": "以上內容已壓縮",
+    "showLess": "收合",
+    "showMore": "展開",
+    "resend": "重新傳送",
+    "edit": "編輯",
+    "turnDuration": "本輪耗時",
+    "researching": "研究中…",
+    "chartAlt": "圖表 {n}"
   },
   "permissionMode": {
     "ask_permissions": "詢問權限",
@@ -1285,5 +1293,25 @@
     "openInFolder": "在資料夾中開啟",
     "saveAs": "另存新檔…",
     "terminalTitle": "在此檔案所在資料夾開啟系統終端機"
+  },
+  "toolPanel": {
+    "statusError": "執行失敗",
+    "statusDone": "執行成功",
+    "statusRunning": "執行中",
+    "statusInterrupted": "已中斷",
+    "failed": "失敗",
+    "noArgs": "(無參數)",
+    "copyCommand": "複製命令",
+    "copyArgs": "複製參數",
+    "copyOutput": "複製輸出",
+    "waitingOutput": "等待輸出…",
+    "noOutput": "(無輸出)",
+    "noTiming": "耗時未記錄",
+    "result": "結果",
+    "copy": "複製",
+    "copied": "已複製",
+    "copyFailed": "複製失敗",
+    "noChanges": "沒有變更。",
+    "diffTruncated": "差異已截斷"
   }
 }

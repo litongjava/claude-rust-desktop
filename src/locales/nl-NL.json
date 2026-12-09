@@ -1247,7 +1247,15 @@
     "unknownProvider": "Unknown provider",
     "unknownModel": "Unknown model",
     "usageNotReported": "The provider has not reported token usage for these messages.",
-    "usagePartial": "Usage reported for {measured} of {total} requests."
+    "usagePartial": "Usage reported for {measured} of {total} requests.",
+    "compacted": "Context compacted above this point",
+    "showLess": "Show less",
+    "showMore": "Show more",
+    "resend": "Resend",
+    "edit": "Edit",
+    "turnDuration": "Turn duration",
+    "researching": "Researching…",
+    "chartAlt": "Chart {n}"
   },
   "permissionMode": {
     "ask_permissions": "Ask permissions",
@@ -1285,5 +1293,25 @@
     "openInFolder": "Open in folder",
     "saveAs": "Save as…",
     "terminalTitle": "Open external system terminal at this file’s folder"
+  },
+  "toolPanel": {
+    "statusError": "Failed",
+    "statusDone": "Succeeded",
+    "statusRunning": "Running",
+    "statusInterrupted": "Interrupted",
+    "failed": "Failed",
+    "noArgs": "(no arguments)",
+    "copyCommand": "Copy command",
+    "copyArgs": "Copy arguments",
+    "copyOutput": "Copy output",
+    "waitingOutput": "Waiting for output…",
+    "noOutput": "(no output)",
+    "noTiming": "Duration not recorded",
+    "result": "Result",
+    "copy": "Copy",
+    "copied": "Copied",
+    "copyFailed": "Copy failed",
+    "noChanges": "No changes.",
+    "diffTruncated": "Diff truncated"
   }
 }

@@ -12,9 +12,9 @@ describe('CopyButton feedback', () => {
     vi.mocked(copyToClipboard).mockResolvedValue(true);
     const view = render(<CopyButton text="sample" />);
     await act(async () => { fireEvent.click(screen.getByRole('button')); });
-    expect(screen.getByRole('button')).toHaveAttribute('title', '已复制');
+    expect(screen.getByRole('button')).toHaveAttribute('title', 'Copied');
     act(() => vi.advanceTimersByTime(1800));
-    expect(screen.getByRole('button')).toHaveAttribute('title', '复制');
+    expect(screen.getByRole('button')).toHaveAttribute('title', 'Copy');
     await act(async () => { fireEvent.click(screen.getByRole('button')); });
     view.unmount();
     expect(vi.getTimerCount()).toBe(0);
@@ -30,7 +30,7 @@ describe('CopyButton feedback', () => {
       render(<CopyButton text="sample" />);
       await act(async () => { fireEvent.click(screen.getByRole('button')); });
       expect(animate).not.toHaveBeenCalled();
-      expect(screen.getByRole('button')).toHaveAttribute('title', '已复制');
+      expect(screen.getByRole('button')).toHaveAttribute('title', 'Copied');
     } finally {
       SVGElement.prototype.animate = original;
       vi.unstubAllGlobals();
@@ -45,9 +45,9 @@ describe('CopyButton feedback', () => {
     act(() => vi.advanceTimersByTime(1500));
     await act(async () => { fireEvent.click(screen.getByRole('button')); });
     act(() => vi.advanceTimersByTime(500));
-    expect(screen.getByRole('button')).toHaveAttribute('title', '已复制');
+    expect(screen.getByRole('button')).toHaveAttribute('title', 'Copied');
     act(() => vi.advanceTimersByTime(1300));
-    expect(screen.getByRole('button')).toHaveAttribute('title', '复制');
+    expect(screen.getByRole('button')).toHaveAttribute('title', 'Copy');
   });
 
   it('ignores stale clipboard results and results after unmount', async () => {
@@ -58,7 +58,7 @@ describe('CopyButton feedback', () => {
     fireEvent.click(screen.getByRole('button'));
     await act(async () => { fireEvent.click(screen.getByRole('button')); });
     await act(async () => finish(true));
-    expect(screen.getByRole('button')).toHaveAttribute('title', '复制失败');
+    expect(screen.getByRole('button')).toHaveAttribute('title', 'Copy failed');
     vi.mocked(copyToClipboard).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
     fireEvent.click(screen.getByRole('button'));
     view.unmount();
@@ -72,6 +72,6 @@ describe('CopyButton feedback', () => {
     render(<CopyButton text="sample" />);
     await act(async () => { fireEvent.click(screen.getByRole('button')); });
     act(() => vi.advanceTimersByTime(5000));
-    expect(screen.getByRole('button')).toHaveAttribute('title', '复制失败');
+    expect(screen.getByRole('button')).toHaveAttribute('title', 'Copy failed');
   });
 });

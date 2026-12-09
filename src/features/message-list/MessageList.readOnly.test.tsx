@@ -11,8 +11,8 @@ it('retains readable output and copy but removes edit, resend, branch, feedback 
   expect(screen.getByText('Tool details')).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Copy response' })).toBeTruthy();
   expect(screen.queryByRole('textbox')).toBeNull();
-  expect(screen.queryByTitle('编辑')).toBeNull();
-  expect(screen.queryByTitle('重新发送')).toBeNull();
+  expect(screen.queryByTitle('Edit')).toBeNull();
+  expect(screen.queryByTitle('Resend')).toBeNull();
   expect(screen.queryByRole('button', { name: 'Branch into a new conversation' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Good response' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Apply' })).toBeNull();

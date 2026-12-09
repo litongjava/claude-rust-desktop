@@ -113,7 +113,7 @@ const MessageList = React.memo<MessageListProps>(({
           {(msg.is_summary === 1 || msg.is_compact_boundary) && (
             <div className="flex items-center gap-3 mb-5 mt-2">
               <div className="flex-1 h-px bg-deepseek-border" />
-              <span className="text-[12px] text-deepseek-textSecondary whitespace-nowrap">Context compacted above this point</span>
+              <span className="text-[12px] text-deepseek-textSecondary whitespace-nowrap">{i18n.t('chatChrome.compacted')}</span>
               <div className="flex-1 h-px bg-deepseek-border" />
             </div>
           )}
@@ -215,7 +215,7 @@ const MessageList = React.memo<MessageListProps>(({
                       return (
                         <div className="bg-[#F0EEE7] dark:bg-deepseek-btnHover rounded-b-2xl px-3.5 pb-3 pt-1 -mt-[1px] relative" style={{ borderTopLeftRadius: 0, borderTopRightRadius: 0 }}>
                           <button onClick={() => onToggleExpand(idx)} className="text-[13px] text-deepseek-textSecondary hover:text-deepseek-text transition-colors">
-                            {expandedMessages.has(idx) ? 'Show less' : 'Show more'}
+                            {i18n.t(expandedMessages.has(idx) ? 'chatChrome.showLess' : 'chatChrome.showMore')}
                           </button>
                         </div>
                       );
@@ -228,8 +228,8 @@ const MessageList = React.memo<MessageListProps>(({
                     <span className="text-[12px] tabular-nums text-deepseek-textSecondary mr-1">{formatMessageTime(msg.created_at)}</span>
                   )}
                   <div className="message-actions flex items-center gap-0.5 opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-within:opacity-100">
-                    {!readOnly && <button onClick={() => onResend?.(msg.content, idx)} className="p-1 text-deepseek-textSecondary hover:text-deepseek-text hover:bg-deepseek-hover rounded transition-colors" title="重新发送"><RotateCcw size={14} /></button>}
-                    {!readOnly && <button onClick={() => onEdit?.(msg.content, idx)} className="p-1 text-deepseek-textSecondary hover:text-deepseek-text hover:bg-deepseek-hover rounded transition-colors" title="编辑"><Pencil size={14} /></button>}
+                    {!readOnly && <button onClick={() => onResend?.(msg.content, idx)} className="p-1 text-deepseek-textSecondary hover:text-deepseek-text hover:bg-deepseek-hover rounded transition-colors" title={i18n.t('chatChrome.resend')} aria-label={i18n.t('chatChrome.resend')}><RotateCcw size={14} /></button>}
+                    {!readOnly && <button onClick={() => onEdit?.(msg.content, idx)} className="p-1 text-deepseek-textSecondary hover:text-deepseek-text hover:bg-deepseek-hover rounded transition-colors" title={i18n.t('chatChrome.edit')} aria-label={i18n.t('chatChrome.edit')}><Pencil size={14} /></button>}
                     <CopyButton key={`${conversationId}:${idx}`} text={extractTextContent(msg.content)} />
                   </div>
                 </div>}
@@ -237,7 +237,7 @@ const MessageList = React.memo<MessageListProps>(({
             )
           ) : (
             <div className="text-deepseek-text text-[16.5px] leading-normal mt-2">
-              {!readingMode && timingLabel && <div className="mb-4 text-sm tabular-nums text-deepseek-textSecondary" aria-label="Turn duration">{timingLabel}<div className="mt-3 h-px w-full bg-deepseek-border" /></div>}
+              {!readingMode && timingLabel && <div className="mb-4 text-sm tabular-nums text-deepseek-textSecondary" aria-label={i18n.t('chatChrome.turnDuration')}>{timingLabel}<div className="mt-3 h-px w-full bg-deepseek-border" /></div>}
               {/* Research badge */}
               {!readingMode && msg.research && (
                 <button
@@ -253,7 +253,7 @@ const MessageList = React.memo<MessageListProps>(({
                     <div className="text-[12.5px] font-medium text-[#2E7CF6] leading-tight">
                       {msg.research.completed
                         ? `Research complete · ${(msg.research.sources || []).length} sources`
-                        : msg.research.phase_label || 'Researching...'}
+                        : msg.research.phase_label || i18n.t('chatChrome.researching')}
                     </div>
                     {msg.research.plan?.title && (
                       <div className="text-[11px] text-[#2E7CF6]/70 leading-tight mt-0.5 truncate max-w-[400px]">
@@ -356,7 +356,7 @@ const MessageList = React.memo<MessageListProps>(({
                 <div className="my-3 space-y-2">
                   {(msg as any).codeImages.map((url: string, i: number) => (
                     <div key={i} className="rounded-lg overflow-hidden">
-                      <img src={withAuthToken(url)} alt={`图表 ${i + 1}`} className="max-w-full" />
+                      <img src={withAuthToken(url)} alt={i18n.t('chatChrome.chartAlt', { n: i + 1 })} className="max-w-full" />
                     </div>
                   ))}
                 </div>
@@ -364,7 +364,8 @@ const MessageList = React.memo<MessageListProps>(({
               {loading && idx === messages.length - 1 && !msg.content && !msg.searchStatus && normalizeDocumentDrafts(msg).length === 0 && !(msg.toolCalls && msg.toolCalls.length > 0) && (
                 <div role="status" className="flex items-center gap-2 ml-1 text-[14px] text-deepseek-textSecondary font-sans">
                   <span aria-hidden="true" className="shrink-0"><DeepSeekCodeLogo breathe style={{ width: '40px', height: '40px' }} /></span>
-                  <span>Working on it...</span>
+                  {/* The turn heading above already says it is working; keep the text for screen readers only. */}
+                  <span className={timingLabel ? 'sr-only' : ''}>{i18n.t('chatChrome.working')}</span>
                 </div>
               )}
               {loading && idx === messages.length - 1 && !msg.isThinking && (msg.content || (msg.searchStatus && msg.content)) && (

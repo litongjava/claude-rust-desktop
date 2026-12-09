@@ -18,7 +18,7 @@ it('keeps the answer, expands raw error text and copies status with details', as
   expect(screen.getByText('Status: 400')).toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: '复制错误详情' }));
   expect(copyToClipboard).toHaveBeenCalledWith(`${detail}\nStatus: 400`);
-  expect(screen.getByText('已复制')).toBeInTheDocument();
+  expect(screen.getByText('Copied')).toBeInTheDocument();
   await user.click(screen.getByRole('button', { name: '收起详情' }));
   expect(screen.queryByText(detail)).not.toBeInTheDocument();
 });
