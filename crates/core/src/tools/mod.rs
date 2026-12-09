@@ -2421,6 +2421,24 @@ pub(crate) async fn tool_bash_async(
 
     // Expose `dc-glob`, `dc-grep`, and `dc-read` to non-`brush` host shells via
     // lightweight PATH shims forwarding to `dcl tool <name>`.
+    let _brush_mcp_bridge = if brush_needs_subprocess && !detach {
+        match brush_mcp::current() {
+            Some(ctx) => match brush_mcp::start_bridge(ctx).await {
+                Ok(bridge) => {
+                    cmd.env(brush_mcp::BRUSH_MCP_ADDR_ENV, &bridge.addr);
+                    cmd.env(brush_mcp::BRUSH_MCP_TOKEN_ENV, &bridge.token);
+                    Some(bridge)
+                }
+                Err(err) => {
+                    tracing::debug!(%err, "Could not start brush MCP loopback bridge");
+                    None
+                }
+            },
+            None => None,
+        }
+    } else {
+        None
+    };
     if resolved.wsl.is_none() {
         if let Some(shim_dir) = crate::runtime::resolve_default_data_dir()
             .ok()

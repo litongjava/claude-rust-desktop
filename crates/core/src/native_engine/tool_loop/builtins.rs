@@ -6,6 +6,9 @@ pub(super) fn take_read_image(
     tool_name: &str,
     value: &mut Value,
 ) -> Option<std::result::Result<(String, McpOutput), String>> {
+    if tool_name == "Bash" {
+        return take_brush_mcp_images(value);
+    }
     if matches!(tool_name, "computer_use" | "computer_control" | "cua_js") {
         return take_computer_use_screenshot(tool_name, value);
     }
@@ -15,6 +18,41 @@ pub(super) fn take_read_image(
     let image = value.as_object_mut()?.remove("image")?;
     let text = value["content"].as_str().unwrap_or_default().to_owned();
     let transport = json!({"content":[{"type":"image","mimeType":image["media_type"],"data":image["data"]},{"type":"text","text":text}]});
+    Some(
+        McpOutput::from_transport(&transport)
+            .map(|content| (text, content))
+            .map_err(|error| format!("Error: {error:#}")),
+    )
+}
+
+fn take_brush_mcp_images(
+    value: &mut Value,
+) -> Option<std::result::Result<(String, McpOutput), String>> {
+    let raw_images = value.as_object_mut()?.remove("__brush_images")?;
+    let images = raw_images.as_array()?;
+    if images.is_empty() {
+        return None;
+    }
+    let text = serde_json::to_string_pretty(value).unwrap_or_default();
+    let mut blocks = Vec::with_capacity(images.len() + 1);
+    for img in images {
+        let (Some(mime_type), Some(data)) = (
+            img.get("mime_type").and_then(Value::as_str),
+            img.get("data_base64").and_then(Value::as_str),
+        ) else {
+            continue;
+        };
+        blocks.push(json!({
+            "type": "image",
+            "mimeType": mime_type,
+            "data": data
+        }));
+    }
+    if blocks.is_empty() {
+        return None;
+    }
+    blocks.push(json!({"type": "text", "text": text}));
+    let transport = json!({"content": blocks});
     Some(
         McpOutput::from_transport(&transport)
             .map(|content| (text, content))
@@ -477,6 +515,7 @@ impl ToolLoopExecutor {
         } else {
             None
         };
+        let brush_mcp_handle = brush_mcp_ctx.clone();
         let mut run = Box::pin(crate::tools::brush_mcp::scope(
             brush_mcp_ctx,
             crate::tools::path_scope::with_edit_session(
@@ -517,6 +556,16 @@ impl ToolLoopExecutor {
             run.await
         };
         if let Ok(value) = result.as_mut() {
+            if tool_name == "Bash" {
+                if let Some(ctx) = &brush_mcp_handle {
+                    let images = ctx.take_images();
+                    if !images.is_empty() {
+                        if let Some(object) = value.as_object_mut() {
+                            object.insert("__brush_images".into(), json!(images));
+                        }
+                    }
+                }
+            }
             if let Some(commit) = value
                 .as_object_mut()
                 .and_then(|object| object.remove("__cwd_commit"))

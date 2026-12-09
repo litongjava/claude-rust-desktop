@@ -186,42 +186,70 @@ fn run_exec_role(args: &[OsString]) -> i32 {
         // lifecycle; wrapping children in a kill-on-close BrushJob here would
         // immediately kill detached daemons (e.g. `dsb server start`) as soon as
         // the launcher command exits.
-        let launcher = JobProcessLauncher { job: None };
-        let mut builder = Shell::builder_with_extensions::<BrushExtensions>()
-            .shell_name("brush".to_string())
-            .process_launcher(launcher)
-            .profile(ProfileLoadBehavior::Skip)
-            .rc(RcLoadBehavior::Skip)
-            .working_dir(cwd)
-            .default_builtins(brush_builtins::BuiltinSet::BashMode);
-        if pipefail {
-            builder = builder.enable_option("pipefail");
-        }
-        let existing = brush_builtins::default_builtins::<BrushExtensions>(
-            brush_builtins::BuiltinSet::BashMode,
-        );
-        for name in bundled_utility_names() {
-            if !existing.contains_key(&name) {
-                builder = builder.builtin(name, Registration::of::<BundledCoreutil>());
+        let bridge_ctx = match (
+            std::env::var(super::brush_mcp::BRUSH_MCP_ADDR_ENV),
+            std::env::var(super::brush_mcp::BRUSH_MCP_TOKEN_ENV),
+        ) {
+            (Ok(addr), Ok(token)) if !addr.is_empty() && !token.is_empty() => {
+                super::brush_mcp::connect_bridge(&addr, &token)
+                    .await
+                    .ok()
+                    .flatten()
             }
-        }
-        for name in DC_TOOL_BUILTINS {
-            builder = builder.builtin(name, Registration::of::<DcToolBuiltin>());
-        }
-        let mut shell = match builder.build().await {
-            Ok(s) => s,
-            Err(err) => {
-                eprintln!("brush: failed to initialize shell: {err}");
-                return 1;
-            }
+            _ => None,
         };
-        match shell.run_dash_c_command(script).await {
-            Ok(res) => u8::from(res.exit_code) as i32,
-            Err(err) => {
-                eprintln!("brush: {err}");
-                1
+        super::brush_mcp::scope(bridge_ctx, async move {
+            let launcher = JobProcessLauncher { job: None };
+            let mut builder = Shell::builder_with_extensions::<BrushExtensions>()
+                .shell_name("brush".to_string())
+                .process_launcher(launcher)
+                .profile(ProfileLoadBehavior::Skip)
+                .rc(RcLoadBehavior::Skip)
+                .working_dir(cwd)
+                .default_builtins(brush_builtins::BuiltinSet::BashMode);
+            if pipefail {
+                builder = builder.enable_option("pipefail");
             }
-        }
+            let existing = brush_builtins::default_builtins::<BrushExtensions>(
+                brush_builtins::BuiltinSet::BashMode,
+            );
+            let bundled = bundled_utility_names();
+            for name in &bundled {
+                if !existing.contains_key(name) {
+                    builder = builder.builtin(name.clone(), Registration::of::<BundledCoreutil>());
+                }
+            }
+            for name in DC_TOOL_BUILTINS {
+                builder = builder.builtin(name, Registration::of::<DcToolBuiltin>());
+            }
+            for name in mcp_command_names_for_shell(&existing, &bundled) {
+                builder = builder.builtin(name, Registration::of::<McpToolBuiltin>());
+            }
+            let mut shell = match builder.build().await {
+                Ok(s) => s,
+                Err(err) => {
+                    eprintln!("brush: failed to initialize shell: {err}");
+                    return 1;
+                }
+            };
+            for key in [
+                super::brush_mcp::BRUSH_MCP_ADDR_ENV,
+                super::brush_mcp::BRUSH_MCP_TOKEN_ENV,
+                "DEEPSEEK_CODE_WORKER_TOKEN",
+                "DEEPSEEK_CODE_WORKER_URL",
+                "DEEPSEEK_CODE_BRIDGE_TOKEN",
+            ] {
+                let _ = shell.env_mut().unset(key);
+            }
+            match shell.run_dash_c_command(script).await {
+                Ok(res) => u8::from(res.exit_code) as i32,
+                Err(err) => {
+                    eprintln!("brush: {err}");
+                    1
+                }
+            }
+        })
+        .await
     })
 }
 
@@ -340,11 +368,24 @@ struct JobProcessLauncher {
     job: Option<Arc<BrushJob>>,
 }
 
+/// Short-lived CLI clients that auto-spawn a persistent host daemon (e.g. `adb`
+/// spawning `adb fork-server server` on TCP 5037 without `CREATE_BREAKAWAY_FROM_JOB`).
+/// Leaving them out of the kill-on-close `BrushJob` keeps the daemon alive across calls.
+fn is_persistent_daemon_client(program: &Path) -> bool {
+    program
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .is_some_and(|stem| stem.eq_ignore_ascii_case("adb"))
+}
+
 impl ProcessLauncher for JobProcessLauncher {
     fn spawn(&self, request: LaunchRequest) -> std::result::Result<ChildProcess, std::io::Error> {
+        let keep_daemon_alive = is_persistent_daemon_client(&request.program);
         let child = DefaultProcessLauncher.spawn(request)?;
-        if let (Some(job), Some(pid)) = (&self.job, child.pid()) {
-            job.assign_pid(pid);
+        if !keep_daemon_alive {
+            if let (Some(job), Some(pid)) = (&self.job, child.pid()) {
+                job.assign_pid(pid);
+            }
         }
         Ok(child)
     }
@@ -1879,7 +1920,7 @@ mobile-mcp__mobile_take_screenshot
         let plan_denied = path_scope::with_permissions(
             Some(pm),
             brush_mcp::scope(
-                Some(mcp_ctx),
+                Some(mcp_ctx.clone()),
                 execute(
                     "mobile-mcp__mobile_click_on_screen_at_coordinates --device-id emulator-5554 --x 1 --y 2",
                     dir.path(),
@@ -1896,5 +1937,41 @@ mobile-mcp__mobile_take_screenshot
             "stderr={}",
             plan_denied.stderr
         );
+
+        // 4. Image captured during brush execution is queued on BrushMcpContext for multimodal Bash output.
+        let captured = mcp_ctx.take_images();
+        assert_eq!(captured.len(), 1);
+        assert_eq!(captured[0].mime_type, "image/png");
+        assert!(captured[0].path.is_some());
+
+        // 5. Loopback bridge forwards list/call, enforces host permissions, and captures images on the host.
+        let bridge = brush_mcp::start_bridge(mcp_ctx.clone()).await.unwrap();
+        let bridged_ctx = brush_mcp::connect_bridge(&bridge.addr, &bridge.token)
+            .await
+            .unwrap()
+            .expect("bridged context should list tools");
+        let bridged_out = brush_mcp::scope(
+            Some(bridged_ctx),
+            execute(
+                "mobile-mcp__mobile_list_available_devices && mobile-mcp__mobile_take_screenshot",
+                dir.path(),
+                Duration::from_secs(10),
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(bridged_out.exit_code, 0, "stderr={}", bridged_out.stderr);
+        assert!(bridged_out.stdout.contains("emulator-5554"));
+        assert!(bridged_out.stdout.contains("attached to this Bash result"));
+        let host_captured = mcp_ctx.take_images();
+        assert_eq!(host_captured.len(), 1);
+        assert_eq!(host_captured[0].mime_type, "image/png");
+        drop(bridge);
+
+        // 6. Persistent daemon clients (`adb` / `adb.exe`) are exempted from kill-on-close BrushJob.
+        assert!(is_persistent_daemon_client(Path::new("adb")));
+        assert!(is_persistent_daemon_client(Path::new(r"D:\Android\sdk\platform-tools\adb.exe")));
+        assert!(!is_persistent_daemon_client(Path::new("python.exe")));
     }
 }

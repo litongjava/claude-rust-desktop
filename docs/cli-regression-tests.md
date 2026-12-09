@@ -941,10 +941,10 @@ cargo test --locked -p deepseek-code-cli --test worker_sessions session_worker::
 
 ### N4. 内置 `brush` 中的 MCP 工具命令（`<server>__<tool>`）
 
-- `cargo test --locked -p deepseek-code-core --lib brush_mcp`：验证 `mcp__` 前缀剥离、按 JSON Schema 类型的 `--key value`/`--flag`/`--no-flag`/重复数组转换、单位置参数绑定、`--json`/`--stdin` 与 flag 覆盖、必填与未知参数报错、以及文本/错误/图片输出格式化。
-- `cargo test --locked -p deepseek-code-core --lib brush_shell`：验证进程内 `brush`（含 `$(...)` 命令替换与管道子任务 `CarryTaskSpawner`）串行调用多个 `<server>__<tool>` 命令、`--help`、二进制/图片块自动落盘、`isError` 退出码 `1` 短路 `&&`，以及 `PlanMode` 下放行只读 MCP、拒绝非只读 MCP（退出码 `126`）。
-- `cargo test --locked -p deepseek-code-core --lib shell_tool_description`：验证默认 `brush` 的工具说明包含 `<server>__<tool>` 串行调用引导。
-- 真机/实服务手工补充：启用某个 stdio MCP（如 `mobile-mcp`）后，在单次 `Bash`（默认 `brush`）调用中串行组合多个 `<server>__<tool>` 命令（含 `--help`、`--key val`、`--stdin` 和返回图片的命令），核对仅消耗 1 次 tool call 且图片不会以原始 base64 撑爆 stdout。
+- `cargo test --locked -p deepseek-code-core --lib brush_mcp`：验证 `mcp__` 前缀剥离、按 JSON Schema 类型的 `--key value`/`--flag`/`--no-flag`/重复数组转换、单位置参数绑定、`--json`/`--stdin` 与 flag 覆盖、必填与未知参数报错、图片附件上限（最近 2 张）及文本/错误/图片输出格式化。
+- `cargo test --locked -p deepseek-code-core --lib brush_shell`：验证进程内 `brush`（含 `$(...)` 命令替换与管道子任务 `CarryTaskSpawner`）串行调用多个 `<server>__<tool>` 命令、`--help`、图片自动落盘并作为多模态附件附着到 `Bash` 结果、`isError` 退出码 `1` 短路 `&&`、`PlanMode` 下放行只读 MCP 并拒绝非只读 MCP（退出码 `126`）、沙箱子进程回环 MCP 桥转发，以及 `adb` 不被前台 `BrushJob` 误杀。
+- `cargo test --locked -p deepseek-code-core --lib shell_tool_description`：验证默认 `brush` 的工具说明包含 `<server>__<tool>` 串行调用、图片自动附着与优先使用 `--ref` 的引导。
+- 真机/实服务手工补充：启用某个 stdio MCP（如 `mobile-mcp`）后，在单次 `Bash`（默认 `brush`）调用中串行组合多个 `<server>__<tool>` 命令（含 `--help`、`--key val`、`--stdin` 和返回图片的命令），核对仅消耗 1 次 tool call、图片既落盘又自动以多模态块回传给模型，且首次 `adb connect` 启动的 `adb` daemon 跨轮存活。
 
 ### O. 内置 skill-creator
 

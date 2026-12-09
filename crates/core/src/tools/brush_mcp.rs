@@ -1,30 +1,58 @@
-//! Exposes active `mcp__<server>__<tool>` tools as in-process `brush` shell
-//! builtins named `<server>__<tool>`, with JSON Schema-driven CLI argument
-//! conversion, JSON/stdin fallback, permission checks, and binary/image
-//! persistence so models can chain multiple MCP calls with pipes and `&&`.
+//! Exposes active `mcp__<server>__<tool>` tools as `brush` shell builtins
+//! named `<server>__<tool>`, with JSON Schema-driven CLI argument conversion,
+//! JSON/stdin fallback, permission checks, multimodal image attachment, and an
+//! ephemeral loopback bridge for sandboxed `dcl brush` subprocesses.
 
 use crate::mcp::tool_executor::McpToolDefinition;
 use crate::mcp::McpToolRegistry;
-use crate::permissions::{DecisionOrigin, PermissionContext, PermissionResult};
+use crate::permissions::{DecisionOrigin, PermissionContext, PermissionManager, PermissionResult};
 use anyhow::{anyhow, Context, Result};
 use base64::Engine as _;
-use serde_json::{Map, Value};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
 
 /// Prefix stripped from qualified MCP tool names when registering `brush` commands.
 pub const MCP_PREFIX: &str = "mcp__";
 
+/// Environment variables used to connect a sandboxed `dcl brush` subprocess
+/// back to the host process's active MCP registry.
+pub const BRUSH_MCP_ADDR_ENV: &str = "DEEPSEEK_CODE_BRUSH_MCP_ADDR";
+pub const BRUSH_MCP_TOKEN_ENV: &str = "DEEPSEEK_CODE_BRUSH_MCP_TOKEN";
+
+/// Maximum number of images attached to a single `Bash` tool result.
+const MAX_ATTACHED_IMAGES: usize = 2;
+
+/// Image captured from an MCP tool executed inside `brush`, carried back to the
+/// `Bash` tool result so the model can inspect it visually without a second turn.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BrushImageAttachment {
+    pub mime_type: String,
+    pub data_base64: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+#[derive(Clone)]
+enum McpBackend {
+    Direct(Arc<McpToolRegistry>),
+    Bridge { addr: String, token: String },
+}
+
 /// Per-call MCP execution context propagated into `brush` via task-local storage.
 #[derive(Clone)]
 pub(crate) struct BrushMcpContext {
-    pub registry: Arc<McpToolRegistry>,
+    backend: McpBackend,
     /// Map from `brush` command name (`<server>__<tool>`) to its MCP definition.
     pub tools: Arc<HashMap<String, McpToolDefinition>>,
     pub conversation_id: Option<String>,
     pub workspace_cwd: PathBuf,
+    attachments: Arc<Mutex<Vec<BrushImageAttachment>>>,
 }
 
 impl BrushMcpContext {
@@ -36,20 +64,30 @@ impl BrushMcpContext {
         conversation_id: Option<String>,
         workspace_cwd: PathBuf,
     ) -> Option<Self> {
-        let mut map = HashMap::new();
-        for tool in tools {
-            if let Some(cmd) = command_name_for(&tool.name) {
-                map.entry(cmd.to_owned()).or_insert(tool);
-            }
-        }
+        let map = index_tools(tools);
         if map.is_empty() {
             return None;
         }
         Some(Self {
-            registry,
+            backend: McpBackend::Direct(registry),
             tools: Arc::new(map),
             conversation_id,
             workspace_cwd,
+            attachments: Arc::new(Mutex::new(Vec::new())),
+        })
+    }
+
+    fn from_bridge(addr: String, token: String, tools: Vec<McpToolDefinition>) -> Option<Self> {
+        let map = index_tools(tools);
+        if map.is_empty() {
+            return None;
+        }
+        Some(Self {
+            backend: McpBackend::Bridge { addr, token },
+            tools: Arc::new(map),
+            conversation_id: None,
+            workspace_cwd: PathBuf::new(),
+            attachments: Arc::new(Mutex::new(Vec::new())),
         })
     }
 
@@ -58,6 +96,34 @@ impl BrushMcpContext {
         names.sort();
         names
     }
+
+    pub(crate) fn record_image(&self, attachment: BrushImageAttachment) {
+        if let Ok(mut guard) = self.attachments.lock() {
+            guard.push(attachment);
+            if guard.len() > MAX_ATTACHED_IMAGES {
+                let overflow = guard.len() - MAX_ATTACHED_IMAGES;
+                guard.drain(..overflow);
+            }
+        }
+    }
+
+    /// Drains any images captured during this `brush` execution (newest up to `MAX_ATTACHED_IMAGES`).
+    pub(crate) fn take_images(&self) -> Vec<BrushImageAttachment> {
+        self.attachments
+            .lock()
+            .map(|mut guard| std::mem::take(&mut *guard))
+            .unwrap_or_default()
+    }
+}
+
+fn index_tools(tools: Vec<McpToolDefinition>) -> HashMap<String, McpToolDefinition> {
+    let mut map = HashMap::new();
+    for tool in tools {
+        if let Some(cmd) = command_name_for(&tool.name) {
+            map.entry(cmd.to_owned()).or_insert(tool);
+        }
+    }
+    map
 }
 
 tokio::task_local! {
@@ -436,7 +502,6 @@ pub fn parse_cli_args(
             let value = if let Some(v) = inline_val {
                 coerce_value(v, prop_schema, &flag_label)?
             } else if is_bool {
-                // Boolean flags may omit a value (`--flag` -> true) or pass an explicit literal (`--flag false`).
                 if let Some(next) = args.get(i + 1) {
                     if let Some(b) = parse_bool_literal(next) {
                         i += 1;
@@ -471,7 +536,6 @@ pub fn parse_cli_args(
             continue;
         }
         if arg.starts_with('-') && arg.len() > 1 {
-            // Negative numbers (e.g. `-10`) are treated as positional values, not unknown flags.
             if arg.parse::<f64>().is_ok() {
                 positional.push(arg.to_owned());
             } else {
@@ -492,7 +556,6 @@ pub fn parse_cli_args(
             let stdin_text = reader()?;
             let mut from_stdin = Map::new();
             merge_json_object(&mut from_stdin, &stdin_text, "stdin")?;
-            // Explicit CLI flags override stdin keys.
             for (k, v) in obj {
                 from_stdin.insert(k, v);
             }
@@ -501,8 +564,6 @@ pub fn parse_cli_args(
     }
 
     if !positional.is_empty() {
-        // Support passing a raw JSON object as the sole positional argument:
-        // e.g. `mobile-mcp__tap '{"x":100,"y":200}'`.
         if positional.len() == 1 && positional[0].trim_start().starts_with('{') {
             let mut from_pos = Map::new();
             merge_json_object(&mut from_pos, &positional[0], "positional JSON argument")?;
@@ -511,8 +572,6 @@ pub fn parse_cli_args(
             }
             obj = from_pos;
         } else {
-            // Bind a single positional argument when there is one unambiguous
-            // unfilled required property (or one total property in the schema).
             let candidate_key = single_unfilled_property(tool, &obj);
             if positional.len() == 1 {
                 if let Some(key) = candidate_key {
@@ -536,7 +595,6 @@ pub fn parse_cli_args(
         }
     }
 
-    // Validate required properties up front so the model gets an actionable usage error.
     if let Some(required) = tool
         .input_schema
         .get("required")
@@ -592,18 +650,22 @@ fn single_unfilled_property(tool: &McpToolDefinition, obj: &Map<String, Value>) 
 }
 
 /// Checks permission policy before executing an MCP tool from inside `brush`.
-///
-/// - Explicit `Denied` (including `PlanMode` blocking write MCP tools) is always blocked.
-/// - Explicit `RequiresConfirmation` from an explicit rule or tool setting is blocked with
-///   instructions to call the native `mcp__*` tool so the user can review it.
-/// - `DefaultPrompt` is allowed because the outer `Bash` command itself has already passed
-///   permission approval.
 pub(crate) fn check_permission(
     ctx: &BrushMcpContext,
     tool: &McpToolDefinition,
     tool_input: &Value,
 ) -> Result<()> {
-    let Some(manager) = super::path_scope::permission_manager() else {
+    let manager = super::path_scope::permission_manager();
+    check_permission_with_manager(ctx, tool, tool_input, manager.as_deref())
+}
+
+fn check_permission_with_manager(
+    ctx: &BrushMcpContext,
+    tool: &McpToolDefinition,
+    tool_input: &Value,
+    manager: Option<&PermissionManager>,
+) -> Result<()> {
+    let Some(manager) = manager else {
         return Ok(());
     };
     let decision = manager.evaluate_permission(&PermissionContext {
@@ -654,26 +716,57 @@ fn persist_binary_block(
     kind: &str,
     mime: &str,
     base64_data: &str,
+    ctx: Option<&BrushMcpContext>,
 ) -> String {
     let ext = extension_for_mime(mime);
     let sanitized_cmd: String = cmd_name
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '_' | '-') {
+                c
+            } else {
+                '_'
+            }
+        })
         .take(48)
         .collect();
     let dir = std::env::temp_dir().join("deepseek-code-brush-mcp");
     let filename = format!("{sanitized_cmd}-{}.{ext}", uuid::Uuid::new_v4());
     let path = dir.join(filename);
-    match base64::engine::general_purpose::STANDARD.decode(base64_data.trim()) {
+    let trimmed = base64_data.trim();
+    match base64::engine::general_purpose::STANDARD.decode(trimmed) {
         Ok(bytes) => {
-            if std::fs::create_dir_all(&dir).is_ok() && std::fs::write(&path, &bytes).is_ok() {
-                format!(
-                    "[{kind} ({mime}, {} bytes) saved to {}; use native Read or MCP tool to inspect visually]",
-                    bytes.len(),
-                    path.display()
-                )
-            } else {
-                format!("[{kind} ({mime}, {} bytes) omitted from shell stdout]", bytes.len())
+            let saved_path =
+                if std::fs::create_dir_all(&dir).is_ok() && std::fs::write(&path, &bytes).is_ok() {
+                    Some(path.display().to_string())
+                } else {
+                    None
+                };
+            let attached = kind == "image" && ctx.is_some();
+            if let Some(ctx) = ctx.filter(|_| kind == "image") {
+                ctx.record_image(BrushImageAttachment {
+                    mime_type: mime.to_owned(),
+                    data_base64: trimmed.to_owned(),
+                    path: saved_path.clone(),
+                });
+            }
+            match (saved_path, attached) {
+                (Some(saved), true) => format!(
+                    "[{kind} ({mime}, {} bytes) saved to {saved} and attached to this Bash result for visual inspection]",
+                    bytes.len()
+                ),
+                (Some(saved), false) => format!(
+                    "[{kind} ({mime}, {} bytes) saved to {saved}; use native Read or MCP tool to inspect visually]",
+                    bytes.len()
+                ),
+                (None, true) => format!(
+                    "[{kind} ({mime}, {} bytes) attached to this Bash result for visual inspection]",
+                    bytes.len()
+                ),
+                (None, false) => format!(
+                    "[{kind} ({mime}, {} bytes) omitted from shell stdout]",
+                    bytes.len()
+                ),
             }
         }
         Err(_) => format!("[{kind} ({mime}) omitted from shell stdout]"),
@@ -682,6 +775,14 @@ fn persist_binary_block(
 
 /// Formats an MCP `tools/call` wire result into `(stdout, stderr, exit_code)`.
 pub fn format_mcp_result(cmd_name: &str, result: &Value) -> (String, String, i32) {
+    format_mcp_result_with_ctx(cmd_name, result, None)
+}
+
+fn format_mcp_result_with_ctx(
+    cmd_name: &str,
+    result: &Value,
+    ctx: Option<&BrushMcpContext>,
+) -> (String, String, i32) {
     let is_error = result.get("isError").and_then(Value::as_bool) == Some(true);
     let mut parts: Vec<String> = Vec::new();
 
@@ -698,8 +799,11 @@ pub fn format_mcp_result(cmd_name: &str, result: &Value) -> (String, String, i32
                         .get("mimeType")
                         .and_then(Value::as_str)
                         .unwrap_or("application/octet-stream");
-                    let data = block.get("data").and_then(Value::as_str).unwrap_or_default();
-                    parts.push(persist_binary_block(cmd_name, kind, mime, data));
+                    let data = block
+                        .get("data")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    parts.push(persist_binary_block(cmd_name, kind, mime, data, ctx));
                 }
                 Some("resource") => {
                     if let Some(res) = block.get("resource") {
@@ -712,7 +816,10 @@ pub fn format_mcp_result(cmd_name: &str, result: &Value) -> (String, String, i32
                 }
                 Some("resource_link") => {
                     let uri = block.get("uri").and_then(Value::as_str).unwrap_or_default();
-                    let name = block.get("name").and_then(Value::as_str).unwrap_or_default();
+                    let name = block
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
                     if name.is_empty() {
                         parts.push(uri.to_owned());
                     } else {
@@ -783,13 +890,208 @@ pub(crate) async fn execute_mcp_builtin(
         Ok(v) => v,
         Err(err) => return (String::new(), format!("{cmd_name}: {err}\n"), 2),
     };
-    if let Err(err) = check_permission(&ctx, &tool, &parsed_args) {
-        return (String::new(), format!("{cmd_name}: {err}\n"), 126);
+    match &ctx.backend {
+        McpBackend::Direct(registry) => {
+            if let Err(err) = check_permission(&ctx, &tool, &parsed_args) {
+                return (String::new(), format!("{cmd_name}: {err}\n"), 126);
+            }
+            match registry.execute_tool(&tool.name, parsed_args).await {
+                Ok(result) => format_mcp_result_with_ctx(cmd_name, &result, Some(&ctx)),
+                Err(err) => (String::new(), format!("{cmd_name}: {err:#}\n"), 1),
+            }
+        }
+        McpBackend::Bridge { addr, token } => {
+            match bridge_request(
+                addr,
+                &json!({
+                    "token": token,
+                    "op": "call",
+                    "cmd": cmd_name,
+                    "args": parsed_args,
+                }),
+            )
+            .await
+            {
+                Ok(resp) => {
+                    if resp.get("ok").and_then(Value::as_bool) == Some(true) {
+                        let stdout = resp
+                            .get("stdout")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned();
+                        let stderr = resp
+                            .get("stderr")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned();
+                        let code = resp.get("code").and_then(Value::as_i64).unwrap_or(0) as i32;
+                        (stdout, stderr, code)
+                    } else {
+                        let code = resp.get("code").and_then(Value::as_i64).unwrap_or(1) as i32;
+                        let err = resp
+                            .get("error")
+                            .and_then(Value::as_str)
+                            .unwrap_or("MCP bridge error");
+                        (String::new(), format!("{cmd_name}: {err}\n"), code)
+                    }
+                }
+                Err(err) => (String::new(), format!("{cmd_name}: bridge error: {err:#}\n"), 1),
+            }
+        }
     }
-    match ctx.registry.execute_tool(&tool.name, parsed_args).await {
-        Ok(result) => format_mcp_result(cmd_name, &result),
-        Err(err) => (String::new(), format!("{cmd_name}: {err:#}\n"), 1),
+}
+
+// ---------------------------------------------------------------------------
+// Ephemeral loopback bridge for `dcl brush` subprocesses (e.g. OS sandbox)
+// ---------------------------------------------------------------------------
+
+/// Running loopback MCP bridge owned by the host process for one `dcl brush`
+/// subprocess invocation. Automatically shuts down on drop.
+pub(crate) struct BrushMcpBridge {
+    pub addr: String,
+    pub token: String,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for BrushMcpBridge {
+    fn drop(&mut self) {
+        self.task.abort();
     }
+}
+
+/// Starts an ephemeral loopback bridge on `127.0.0.1:0` so a sandboxed
+/// `dcl brush` child process can invoke the host's active MCP tools while
+/// enforcing host permissions and capturing image attachments on the host.
+pub(crate) async fn start_bridge(ctx: BrushMcpContext) -> Result<BrushMcpBridge> {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .context("Failed to bind brush MCP loopback bridge")?;
+    let addr = listener.local_addr()?.to_string();
+    let token = uuid::Uuid::new_v4().to_string();
+    let expected_token = token.clone();
+    let permissions = super::path_scope::permission_manager();
+
+    let task = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let ctx = ctx.clone();
+            let expected_token = expected_token.clone();
+            let permissions = permissions.clone();
+            tokio::spawn(async move {
+                let _ = handle_bridge_conn(stream, ctx, expected_token, permissions).await;
+            });
+        }
+    });
+
+    Ok(BrushMcpBridge { addr, token, task })
+}
+
+async fn handle_bridge_conn(
+    stream: TcpStream,
+    ctx: BrushMcpContext,
+    expected_token: String,
+    permissions: Option<Arc<PermissionManager>>,
+) -> Result<()> {
+    let (reader, mut writer) = stream.into_split();
+    let mut line = String::new();
+    let mut buf = BufReader::new(reader);
+    if buf.read_line(&mut line).await? == 0 {
+        return Ok(());
+    }
+    let req: Value = match serde_json::from_str(&line) {
+        Ok(v) => v,
+        Err(err) => {
+            write_bridge_json(&mut writer, &json!({"ok": false, "code": 2, "error": format!("invalid request: {err}")})).await?;
+            return Ok(());
+        }
+    };
+    if req.get("token").and_then(Value::as_str) != Some(expected_token.as_str()) {
+        write_bridge_json(&mut writer, &json!({"ok": false, "code": 126, "error": "unauthorized"})).await?;
+        return Ok(());
+    }
+    let response = match req.get("op").and_then(Value::as_str) {
+        Some("list") => {
+            let tools: Vec<McpToolDefinition> = ctx.tools.values().cloned().collect();
+            json!({ "ok": true, "tools": tools })
+        }
+        Some("call") => {
+            let cmd = req.get("cmd").and_then(Value::as_str).unwrap_or_default();
+            let args = req.get("args").cloned().unwrap_or_else(|| json!({}));
+            match ctx.tools.get(cmd).cloned() {
+                None => json!({"ok": false, "code": 127, "error": "MCP tool is no longer active"}),
+                Some(tool) => {
+                    if let Err(err) =
+                        check_permission_with_manager(&ctx, &tool, &args, permissions.as_deref())
+                    {
+                        json!({"ok": false, "code": 126, "error": err.to_string()})
+                    } else if let McpBackend::Direct(registry) = &ctx.backend {
+                        match registry.execute_tool(&tool.name, args).await {
+                            Ok(result) => {
+                                let (stdout, stderr, code) =
+                                    format_mcp_result_with_ctx(cmd, &result, Some(&ctx));
+                                json!({
+                                    "ok": true,
+                                    "stdout": stdout,
+                                    "stderr": stderr,
+                                    "code": code,
+                                })
+                            }
+                            Err(err) => json!({"ok": false, "code": 1, "error": format!("{err:#}")}),
+                        }
+                    } else {
+                        json!({"ok": false, "code": 1, "error": "nested MCP bridge is unsupported"})
+                    }
+                }
+            }
+        }
+        _ => json!({"ok": false, "code": 2, "error": "unknown op"}),
+    };
+    write_bridge_json(&mut writer, &response).await
+}
+
+async fn write_bridge_json(
+    writer: &mut tokio::net::tcp::OwnedWriteHalf,
+    value: &Value,
+) -> Result<()> {
+    let mut bytes = serde_json::to_vec(value)?;
+    bytes.push(b'\n');
+    writer.write_all(&bytes).await?;
+    writer.flush().await?;
+    Ok(())
+}
+
+async fn bridge_request(addr: &str, payload: &Value) -> Result<Value> {
+    let stream = TcpStream::connect(addr)
+        .await
+        .with_context(|| format!("Cannot connect to brush MCP bridge at {addr}"))?;
+    let (reader, mut writer) = stream.into_split();
+    write_bridge_json(&mut writer, payload).await?;
+    let mut line = String::new();
+    let mut buf = BufReader::new(reader);
+    buf.read_line(&mut line).await?;
+    let resp: Value = serde_json::from_str(line.trim())
+        .context("Invalid JSON response from brush MCP bridge")?;
+    Ok(resp)
+}
+
+/// Connects a `dcl brush` subprocess to the host's loopback MCP bridge and
+/// returns a `BrushMcpContext` populated with the active MCP tool schemas.
+pub(crate) async fn connect_bridge(addr: &str, token: &str) -> Result<Option<BrushMcpContext>> {
+    let resp = bridge_request(addr, &json!({ "token": token, "op": "list" })).await?;
+    if resp.get("ok").and_then(Value::as_bool) != Some(true) {
+        anyhow::bail!(
+            "{}",
+            resp.get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("bridge list failed")
+        );
+    }
+    let tools: Vec<McpToolDefinition> =
+        serde_json::from_value(resp.get("tools").cloned().unwrap_or_else(|| json!([])))?;
+    Ok(BrushMcpContext::from_bridge(
+        addr.to_owned(),
+        token.to_owned(),
+        tools,
+    ))
 }
 
 #[cfg(test)]
@@ -996,5 +1298,36 @@ mod tests {
         assert_eq!(img.2, 0);
         assert!(img.0.contains("image/png"), "stdout={}", img.0);
         assert!(img.0.contains("saved to"), "stdout={}", img.0);
+    }
+
+    #[test]
+    fn image_attachments_keep_newest_two_images() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = Arc::new(crate::mcp::McpServerManager::new(dir.path().to_path_buf()));
+        let registry = Arc::new(McpToolRegistry::new(manager));
+        let tool = sample_tool("mcp__mobile-mcp__shot", json!({"type": "object"}));
+        let ctx = BrushMcpContext::from_tools(registry, vec![tool], None, dir.path().to_path_buf())
+            .unwrap();
+        for i in 1..=3 {
+            let b64 = base64::engine::general_purpose::STANDARD.encode(format!("img-{i}"));
+            let _ = format_mcp_result_with_ctx(
+                "mobile-mcp__shot",
+                &json!({
+                    "content": [{ "type": "image", "mimeType": "image/png", "data": b64 }]
+                }),
+                Some(&ctx),
+            );
+        }
+        let images = ctx.take_images();
+        assert_eq!(images.len(), 2);
+        assert_eq!(
+            images[0].data_base64,
+            base64::engine::general_purpose::STANDARD.encode("img-2")
+        );
+        assert_eq!(
+            images[1].data_base64,
+            base64::engine::general_purpose::STANDARD.encode("img-3")
+        );
+        assert!(ctx.take_images().is_empty());
     }
 }
