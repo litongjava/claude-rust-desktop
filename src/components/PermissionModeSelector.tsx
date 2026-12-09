@@ -3,11 +3,9 @@ import { createPortal } from 'react-dom';
 import { useChatStore } from '../stores/useChatStore';
 import { useI18n } from '../hooks/useI18n';
 import { Shield, ShieldCheck, ShieldOff, Eye } from 'lucide-react';
-import { invokeDesktop as invoke } from '../platform/native';
-import { sessionBashPermission } from '../api';
+import { getHostPermissionMode, sessionBashPermission, updateHostPermissionMode } from '../api';
 
 import type { PermissionMode } from '../stores/useGeneralSettingsStore';
-import { hasNativeDesktop } from '../services/bridgeConnection';
 
 interface PermissionModeOption {
   value: PermissionMode;
@@ -40,6 +38,8 @@ const MODE_OPTIONS: PermissionModeOption[] = [
     icon: <ShieldOff size={14} />,
   },
 ];
+
+const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 
 interface PermissionModeSelectorProps {
   conversationId?: string | null;
@@ -74,11 +74,11 @@ export default function PermissionModeSelector({ className = '', value, onChange
   const currentMode = MODE_OPTIONS.find((m) => m.value === permissionMode) || MODE_OPTIONS[0];
 
   useEffect(() => {
-    if (value !== undefined || !hasNativeDesktop()) return;
+    if (value !== undefined) return;
     let cancelled = false;
-    invoke<string>('get_permission_mode').then(mode => {
+    getHostPermissionMode().then(({ mode }) => {
       if (!cancelled) setPermissionMode(mode);
-    }).catch(error => { if (!cancelled) setModeError(String(error)); });
+    }).catch(error => { if (!cancelled) setModeError(errorText(error)); });
     return () => { cancelled = true; };
   }, [value, setPermissionMode]);
 
@@ -87,13 +87,13 @@ export default function PermissionModeSelector({ className = '', value, onChange
     setChangingMode(true);
     setModeError('');
     try {
-      await invoke('set_permission_mode', { mode });
+      await updateHostPermissionMode(mode);
       setPermissionMode(mode);
       setIsOpen(false);
       setShowBypassWarning(false);
       if (mode === 'bypass_permissions') localStorage.setItem('permission_bypass_confirmed', 'true');
     } catch (error) {
-      setModeError(String(error));
+      setModeError(errorText(error));
       setShowBypassWarning(false);
       setIsOpen(true);
     } finally { setChangingMode(false); }
@@ -197,13 +197,13 @@ export default function PermissionModeSelector({ className = '', value, onChange
           <div
             ref={menuRef}
             role="dialog"
-            aria-label="Permission Mode"
+            aria-label={t('permissionMode.title')}
             className="fixed z-[120] w-72 rounded-lg shadow-elev-lg border border-deepseek-border bg-deepseek-input overflow-y-auto"
             style={menuStyle}
           >
             <div className="px-3 py-2 border-b border-deepseek-border">
               <span className="text-[11px] font-medium text-deepseek-textSecondary uppercase tracking-wide">
-                Permission Mode
+                {t('permissionMode.title')}
               </span>
             </div>
             <div className="p-1.5">
@@ -240,13 +240,13 @@ export default function PermissionModeSelector({ className = '', value, onChange
                 </button>
               ))}
               {conversationId && <div className="border-t border-deepseek-border px-3 py-2 text-xs text-deepseek-textSecondary">
-                <p>Session Bash: {bashAllowed == null ? 'Loading…' : bashAllowed ? 'Allowed · dangerous commands excluded' : 'Not granted'}</p>
+                <p>{t('permissionMode.sessionBash', { state: t(bashAllowed == null ? 'permissionMode.loading' : bashAllowed ? 'permissionMode.bashAllowed' : 'permissionMode.bashNotGranted') })}</p>
                 {bashAllowed && <button className="mt-2 underline" disabled={changingMode} onClick={async () => {
                   setChangingMode(true);
                   try { setBashAllowed((await sessionBashPermission(conversationId, true)).allowed); }
                   catch (error) { setModeError(String(error)); }
                   finally { setChangingMode(false); }
-                }}>Revoke session Bash permission</button>}
+                }}>{t('permissionMode.revokeBash')}</button>}
               </div>}
             </div>
           </div>,
@@ -266,7 +266,7 @@ export default function PermissionModeSelector({ className = '', value, onChange
               </div>
               <div>
                 <h3 className="text-[16px] font-semibold text-deepseek-text">
-                  启用全托管模式？
+                  {t('permissionMode.bypassTitle')}
                 </h3>
                 <p className="text-[13px] text-deepseek-textSecondary mt-0.5">
                   Enable Bypass Permissions mode?
@@ -275,7 +275,7 @@ export default function PermissionModeSelector({ className = '', value, onChange
             </div>
             <div className="bg-orange-500/10 border border-orange-500/20 rounded-lg p-3 mb-5">
               <p className="text-[13px] text-orange-400 leading-relaxed">
-                在此模式下，所有工具调用（包括文件写入、命令执行等）都将自动执行，无需您的确认。请确保您信任当前对话中的 AI 行为。
+                {t('permissionMode.bypassBody')}
               </p>
               <p className="text-[12px] text-orange-400/70 mt-2">
                 In this mode, all tool calls (including file writes, command execution, etc.) will be executed automatically without your confirmation.
@@ -286,14 +286,14 @@ export default function PermissionModeSelector({ className = '', value, onChange
                 onClick={() => setShowBypassWarning(false)}
                 className="px-4 py-2 text-[13px] font-medium text-deepseek-text bg-deepseek-btn-hover hover:bg-deepseek-hover rounded-lg transition-colors"
               >
-                取消
+                {t('permissionMode.cancel')}
               </button>
               <button
                 onClick={confirmBypass}
                 disabled={changingMode}
                 className="px-4 py-2 text-[13px] font-medium text-white bg-orange-600 hover:bg-orange-700 rounded-lg transition-colors"
               >
-                确认启用
+                {t('permissionMode.confirmBypass')}
               </button>
             </div>
           </div>

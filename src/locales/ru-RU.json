@@ -1269,7 +1269,17 @@
     "dont_ask": "Don't ask",
     "dont_ask_desc": "Allow pre-approved actions; deny actions that need permission",
     "bypass_permissions": "Bypass permissions",
-    "bypass_permissions_desc": "Approve unconfigured actions; explicit deny and ask rules still apply"
+    "bypass_permissions_desc": "Approve unconfigured actions; explicit deny and ask rules still apply",
+    "title": "Permission Mode",
+    "sessionBash": "Session Bash: {state}",
+    "loading": "Loading…",
+    "bashAllowed": "Allowed · dangerous commands excluded",
+    "bashNotGranted": "Not granted",
+    "revokeBash": "Revoke session Bash permission",
+    "bypassTitle": "Turn on bypass mode?",
+    "bypassBody": "In this mode every tool call, including file writes and commands, runs without asking you. Only continue if you trust what the AI is doing in this conversation.",
+    "cancel": "Cancel",
+    "confirmBypass": "Turn on"
   },
   "fileActions": {
     "copyPath": "Copy path",
@@ -1339,5 +1349,31 @@
     "imageAttachment": "Image attachment",
     "behaviorQueue": "Queue until the turn ends",
     "behaviorSteer": "Steer the running turn"
+  },
+  "toolPermission": {
+    "dialog": "Tool Permission Request",
+    "bash": "Bash command",
+    "python": "Python code",
+    "http": "Allow unencrypted HTTP?",
+    "fromToolScript": "From ToolScript (parent {parent})",
+    "httpRisk": "Traffic to this origin can be read or changed in transit. Saved approvals apply to this origin, not just this URL.",
+    "origin": "Origin:",
+    "requestedUrl": "Requested URL:",
+    "localRisk": "Approving this origin also permits local or private network access within the scope you choose.",
+    "httpsFailed": "HTTPS upgrade failed:",
+    "pythonDetails": "Python execution details",
+    "interpreter": "Interpreter:",
+    "conda": "Conda environment:",
+    "cwd": "Working directory:",
+    "willWrite": "Will write:",
+    "environment": "Environment:",
+    "cancelTurn": "Cancel turn",
+    "deny": "Deny",
+    "allowSession": "Allow for Session",
+    "allow": "Allow",
+    "httpOnce": "Allow once",
+    "httpSession": "Allow for this session",
+    "httpProject": "Allow for this project",
+    "httpUser": "Allow across projects for this user"
   }
 }

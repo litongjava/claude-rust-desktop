@@ -1047,6 +1047,17 @@ export async function respondToolPermission(
   return res.json();
 }
 
+/** The execution host's permission mode (shared by Desktop and server clients). */
+export async function getHostPermissionMode(): Promise<{ mode: string; bypass_available: boolean }> {
+  const res = await request('/permissions/mode');
+  return res.json();
+}
+
+export async function updateHostPermissionMode(mode: string): Promise<{ mode: string; bypass_available: boolean }> {
+  const res = await request('/permissions/mode', { method: 'PUT', body: JSON.stringify({ mode }) });
+  return res.json();
+}
+
 export async function sessionBashPermission(conversationId: string, revoke = false): Promise<{ allowed: boolean }> {
   const res = await request(`/conversations/${conversationId}/bash-session`, { method: revoke ? 'DELETE' : 'GET' });
   return res.json();

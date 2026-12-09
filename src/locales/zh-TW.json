@@ -1269,7 +1269,17 @@
     "dont_ask": "不詢問權限",
     "dont_ask_desc": "允許已授權操作，拒絕需要詢問權限的操作",
     "bypass_permissions": "全託管模式",
-    "bypass_permissions_desc": "自動允許未設定的操作；仍遵循明確的拒絕和詢問規則"
+    "bypass_permissions_desc": "自動允許未設定的操作；仍遵循明確的拒絕和詢問規則",
+    "title": "權限模式",
+    "sessionBash": "本工作階段 Bash：{state}",
+    "loading": "載入中…",
+    "bashAllowed": "已允許 · 不含危險命令",
+    "bashNotGranted": "未授權",
+    "revokeBash": "撤銷本工作階段的 Bash 授權",
+    "bypassTitle": "啟用全託管模式？",
+    "bypassBody": "在此模式下，所有工具呼叫（包括檔案寫入、命令執行等）都會自動執行，無需您的確認。請確保您信任目前對話中的 AI 行為。",
+    "cancel": "取消",
+    "confirmBypass": "確認啟用"
   },
   "fileActions": {
     "copyPath": "複製路徑",
@@ -1339,5 +1349,31 @@
     "imageAttachment": "圖片附件",
     "behaviorQueue": "排隊，本輪結束後傳送",
     "behaviorSteer": "插入正在執行的回合"
+  },
+  "toolPermission": {
+    "dialog": "工具權限請求",
+    "bash": "Bash 命令",
+    "python": "Python 程式碼",
+    "http": "允許未加密的 HTTP？",
+    "fromToolScript": "來自 ToolScript（父呼叫 {parent}）",
+    "httpRisk": "傳往該來源的流量在傳輸中可能被讀取或竄改。儲存的授權適用於整個來源，而不只是這個網址。",
+    "origin": "來源：",
+    "requestedUrl": "請求網址：",
+    "localRisk": "授權該來源也會在所選範圍內允許存取本機或內網。",
+    "httpsFailed": "升級到 HTTPS 失敗：",
+    "pythonDetails": "Python 執行詳情",
+    "interpreter": "直譯器：",
+    "conda": "Conda 環境：",
+    "cwd": "工作目錄：",
+    "willWrite": "將寫入：",
+    "environment": "環境變數：",
+    "cancelTurn": "取消本輪",
+    "deny": "拒絕",
+    "allowSession": "本工作階段內允許",
+    "allow": "允許",
+    "httpOnce": "僅允許這一次",
+    "httpSession": "本工作階段內允許",
+    "httpProject": "本專案內允許",
+    "httpUser": "對此使用者的所有專案允許"
   }
 }

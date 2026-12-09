@@ -14,6 +14,7 @@ pub mod providers;
 pub mod search_settings;
 pub mod shell_settings;
 pub mod config;
+mod permission_mode;
 pub mod skills;
 pub mod tasks;
 pub mod mcp;
@@ -67,6 +68,7 @@ pub fn build_all_routes() -> Router<AppState> {
         .merge(search_settings::routes())
         .merge(shell_settings::routes())
         .merge(config::routes())
+        .merge(permission_mode::routes())
         .merge(skills::routes())
         .merge(tasks::routes())
         .merge(mcp::routes())
