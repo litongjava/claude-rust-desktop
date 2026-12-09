@@ -598,7 +598,7 @@ const SettingsPage = ({ onCreateWithDeepSeek }: { onCreateWithDeepSeek?: () => v
               </tbody>
             </table>
             {sessions.length === 0 && (
-              <div className="text-[13px] text-deepseek-textSecondary py-4 text-center">{t('settings.noActiveSessions')}</div>
+              <div className="text-[13px] text-deepseek-textSecondary py-4 text-center">{t('settings.noSessions')}</div>
             )}
           </div>
 

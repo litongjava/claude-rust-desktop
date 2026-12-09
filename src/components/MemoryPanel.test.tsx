@@ -21,12 +21,12 @@ describe('long-term memory management', () => {
     vi.spyOn(window, 'confirm').mockReturnValue(true);
     render(<MemoryPanel />);
     await screen.findByText('Use PostgreSQL');
-    fireEvent.click(screen.getByLabelText('编辑这条记忆'));
-    fireEvent.change(screen.getByLabelText('编辑记忆内容'), { target: { value: 'Use SQLite' } });
-    fireEvent.click(screen.getByText('保存修改'));
+    fireEvent.click(screen.getByLabelText('Edit this memory'));
+    fireEvent.change(screen.getByLabelText('Edit memory content'), { target: { value: 'Use SQLite' } });
+    fireEvent.click(screen.getByText('Save changes'));
     await waitFor(() => expect(memoryApi.update).toHaveBeenCalledWith('one', 'Use SQLite', 0.7));
-    await screen.findByText('记忆已更新。');
-    fireEvent.click(screen.getByLabelText('删除这条记忆'));
+    await screen.findByText('Memory updated.');
+    fireEvent.click(screen.getByLabelText('Delete this memory'));
     await waitFor(() => expect(memoryApi.remove).toHaveBeenCalledWith('one'));
     expect(window.confirm).toHaveBeenCalled();
   });
@@ -35,7 +35,7 @@ describe('long-term memory management', () => {
     vi.spyOn(window, 'confirm').mockReturnValue(false);
     render(<MemoryPanel />);
     await screen.findByText('Use PostgreSQL');
-    fireEvent.click(screen.getByLabelText('删除这条记忆'));
+    fireEvent.click(screen.getByLabelText('Delete this memory'));
     expect(memoryApi.remove).not.toHaveBeenCalled();
   });
 
@@ -43,26 +43,26 @@ describe('long-term memory management', () => {
     vi.mocked(memoryApi.importArchive).mockResolvedValue({ imported: 1, skipped: 0, preview: true, backup: null });
     render(<MemoryPanel />);
     await screen.findByText('Use PostgreSQL');
-    expect(screen.getByText('确认导入')).toBeDisabled();
-    fireEvent.change(screen.getByLabelText('记忆导入 JSON'), { target: { value: '[]' } });
-    fireEvent.click(screen.getByText('预览导入'));
-    await waitFor(() => expect(screen.getByText('确认导入')).not.toBeDisabled());
+    expect(screen.getByText('Import')).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Memory import JSON'), { target: { value: '[]' } });
+    fireEvent.click(screen.getByText('Preview import'));
+    await waitFor(() => expect(screen.getByText('Import')).not.toBeDisabled());
     expect(memoryApi.importArchive).toHaveBeenCalledWith([], true);
-    fireEvent.change(screen.getByLabelText('记忆导入 JSON'), { target: { value: '[{}]' } });
-    expect(screen.getByText('确认导入')).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Memory import JSON'), { target: { value: '[{}]' } });
+    expect(screen.getByText('Import')).toBeDisabled();
     vi.mocked(memoryApi.importArchive).mockRejectedValue(new Error('Memory ID conflict'));
-    fireEvent.click(screen.getByText('预览导入'));
+    fireEvent.click(screen.getByText('Preview import'));
     expect(await screen.findByRole('alert')).toHaveTextContent('Memory ID conflict');
-    expect(screen.getByText('确认导入')).toBeDisabled();
+    expect(screen.getByText('Import')).toBeDisabled();
   });
   it('loads saved memories and adds a manual memory', async () => {
     render(<MemoryPanel />);
     await screen.findByText('Use PostgreSQL');
-    fireEvent.click(screen.getByText('添加记忆'));
-    fireEvent.change(screen.getByLabelText('记忆内容'), { target: { value: 'Prefer Chinese replies' } });
-    fireEvent.click(screen.getByText('保存记忆'));
+    fireEvent.click(screen.getByText('Add memory'));
+    fireEvent.change(screen.getByLabelText('Memory content'), { target: { value: 'Prefer Chinese replies' } });
+    fireEvent.click(screen.getByText('Save memory'));
     await waitFor(() => expect(memoryApi.ingest).toHaveBeenCalledWith('Prefer Chinese replies', 0.7));
-    expect(await screen.findByRole('status')).toHaveTextContent('记忆已保存');
+    expect(await screen.findByRole('status')).toHaveTextContent('Memory saved');
   });
 
   it('keeps existing memories visible and reports a failed clear', async () => {
@@ -70,7 +70,7 @@ describe('long-term memory management', () => {
     vi.mocked(memoryApi.clear).mockRejectedValue(new Error('Storage is unavailable'));
     render(<MemoryPanel />);
     await screen.findByText('Use PostgreSQL');
-    fireEvent.click(screen.getByLabelText('清空记忆'));
+    fireEvent.click(screen.getByLabelText('Clear memory'));
     expect(await screen.findByRole('alert')).toHaveTextContent('Storage is unavailable');
     expect(screen.getByText('Use PostgreSQL')).toBeInTheDocument();
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
@@ -79,9 +79,9 @@ describe('long-term memory management', () => {
   it('saves disabled memory settings instead of only changing UI state', async () => {
     render(<MemoryPanel />);
     await screen.findByText('Use PostgreSQL');
-    fireEvent.click(screen.getByLabelText('记忆设置'));
-    fireEvent.click(screen.getByLabelText('启用长期记忆'));
-    fireEvent.click(screen.getByText('保存设置'));
+    fireEvent.click(screen.getByLabelText('Memory settings'));
+    fireEvent.click(screen.getByLabelText('Turn on long-term memory'));
+    fireEvent.click(screen.getByText('Save settings'));
     await waitFor(() => expect(memoryApi.saveConfig).toHaveBeenCalledWith({ ...config, enabled: false }));
   });
 });

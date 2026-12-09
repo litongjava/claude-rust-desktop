@@ -12,12 +12,12 @@ interface H5AccessPanelProps {
 }
 
 const EXPIRY_OPTIONS = [
-  { value: 15, label: '15 分钟' },
-  { value: 30, label: '30 分钟' },
-  { value: 60, label: '1 小时' },
-  { value: 120, label: '2 小时' },
-  { value: 360, label: '6 小时' },
-  { value: 1440, label: '24 小时' },
+  { value: 15, key: 'h5.minutes', n: 15 },
+  { value: 30, key: 'h5.minutes', n: 30 },
+  { value: 60, key: 'h5.hour', n: 1 },
+  { value: 120, key: 'h5.hours', n: 2 },
+  { value: 360, key: 'h5.hours', n: 6 },
+  { value: 1440, key: 'h5.hours', n: 24 },
 ];
 
 const H5AccessPanel: React.FC<H5AccessPanelProps> = ({ conversationId, onOpenChange }) => {
@@ -120,7 +120,7 @@ const H5AccessPanel: React.FC<H5AccessPanelProps> = ({ conversationId, onOpenCha
   const formatTimeLeft = (expiresAt: string): string => {
     const expires = new Date(expiresAt).getTime();
     const diff = expires - now;
-    if (diff <= 0) return t('h5.expired') || '已过期';
+    if (diff <= 0) return t('h5.expired');
     const hours = Math.floor(diff / 3600000);
     const minutes = Math.floor((diff % 3600000) / 60000);
     const seconds = Math.floor((diff % 60000) / 1000);
@@ -156,13 +156,13 @@ const H5AccessPanel: React.FC<H5AccessPanelProps> = ({ conversationId, onOpenCha
       <button
         onClick={() => handleOpenChange(!isOpen)}
         className="flex items-center gap-2 px-3 py-2 rounded-lg text-[13px] font-medium transition-colors bg-blue-500/10 text-blue-400 border border-blue-500/20 hover:bg-blue-500/20"
-        title={t('h5.remoteAccess') || '远程访问'}
+        title={t('h5.remoteAccess')}
       >
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
           <path d="M18 10l-4-4M8 14l-4 4M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
           <path d="M12 7v3l2 2" />
         </svg>
-        {t('h5.remoteAccess') || '远程访问'}
+        {t('h5.remoteAccess')}
       </button>
 
       {isOpen && (
@@ -177,10 +177,10 @@ const H5AccessPanel: React.FC<H5AccessPanelProps> = ({ conversationId, onOpenCha
             <div className="flex items-center justify-between p-5 border-b border-deepseek-border">
               <div>
                 <h3 className="text-[18px] font-semibold text-deepseek-text">
-                  {t('h5.remoteAccess') || '远程访问'}
+                  {t('h5.remoteAccess')}
                 </h3>
                 <p className="text-[12px] text-deepseek-secondary mt-0.5">
-                  {t('h5.subtitle') || '生成临时链接，允许外部设备查看对话'}
+                  {t('h5.subtitle')}
                 </p>
               </div>
               <button
@@ -197,7 +197,7 @@ const H5AccessPanel: React.FC<H5AccessPanelProps> = ({ conversationId, onOpenCha
             <div className="p-5 space-y-5">
               <div>
                 <label className="block text-[12px] text-deepseek-secondary mb-2">
-                  {t('h5.expiryTime') || '过期时间'}
+                  {t('h5.expiryTime')}
                 </label>
                 <div className="flex items-center gap-3">
                   <select
@@ -207,7 +207,7 @@ const H5AccessPanel: React.FC<H5AccessPanelProps> = ({ conversationId, onOpenCha
                   >
                     {EXPIRY_OPTIONS.map((opt) => (
                       <option key={opt.value} value={opt.value}>
-                        {opt.label}
+                        {t(opt.key, { n: opt.n })}
                       </option>
                     ))}
                   </select>
@@ -216,7 +216,7 @@ const H5AccessPanel: React.FC<H5AccessPanelProps> = ({ conversationId, onOpenCha
                     disabled={loading}
                     className="px-5 py-2 rounded-lg text-[13px] font-medium bg-blue-500 text-white hover:bg-blue-600 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                   >
-                    {loading ? (t('h5.generating') || '生成中...') : (t('h5.generate') || '生成链接')}
+                    {loading ? t('h5.generating') : t('h5.generate')}
                   </button>
                 </div>
               </div>
@@ -231,12 +231,12 @@ const H5AccessPanel: React.FC<H5AccessPanelProps> = ({ conversationId, onOpenCha
                 <div className="p-4 rounded-xl bg-deepseek-input border border-blue-500/20 space-y-4">
                   <div className="flex items-center justify-between">
                     <h4 className="text-[14px] font-medium text-deepseek-text">
-                      {t('h5.accessLink') || '访问链接'}
+                      {t('h5.accessLink')}
                     </h4>
                     <div className="flex items-center gap-1.5">
                       <span className="text-[11px] text-green-400 flex items-center gap-1">
                         <span className="w-1.5 h-1.5 rounded-full bg-green-400 animate-pulse" />
-                        活跃
+                        {t('h5.active')}
                       </span>
                     </div>
                   </div>
@@ -257,14 +257,14 @@ const H5AccessPanel: React.FC<H5AccessPanelProps> = ({ conversationId, onOpenCha
                           : 'bg-blue-500/20 text-blue-400 border border-blue-500/30 hover:bg-blue-500/30'
                       }`}
                     >
-                      {copiedUrl ? '已复制' : '复制'}
+                      {t(copiedUrl ? 'h5.copied' : 'h5.copy')}
                     </button>
                   </div>
 
                   <div className="flex items-center justify-between pt-2 border-t border-deepseek-border">
                     <div className="flex items-center gap-3">
                       <span className="text-[12px] text-deepseek-secondary">
-                        {t('h5.expiresIn') || '剩余时间'}:
+                        {t('h5.expiresIn')}:
                       </span>
                       <span
                         className={`text-[13px] font-mono font-medium ${
@@ -280,7 +280,7 @@ const H5AccessPanel: React.FC<H5AccessPanelProps> = ({ conversationId, onOpenCha
                       onClick={() => handleRevoke(generatedToken.id)}
                       className="px-3 py-1.5 rounded-lg text-[12px] text-red-400 border border-red-500/20 bg-red-500/10 hover:bg-red-500/20 transition-colors"
                     >
-                      {t('h5.revoke') || '撤销'}
+                      {t('h5.revoke')}
                     </button>
                   </div>
                 </div>
@@ -290,14 +290,14 @@ const H5AccessPanel: React.FC<H5AccessPanelProps> = ({ conversationId, onOpenCha
                 <div>
                   <div className="flex items-center justify-between mb-3">
                     <h4 className="text-[14px] font-medium text-deepseek-text">
-                      {t('h5.activeTokens') || '活跃令牌'} ({activeTokens.length})
+                      {t('h5.activeTokens')} ({activeTokens.length})
                     </h4>
                     {expiredTokens.length > 0 && (
                       <button
                         onClick={handleCleanup}
                         className="px-3 py-1 rounded-lg text-[12px] text-deepseek-secondary border border-deepseek-border hover:bg-deepseek-hover transition-colors"
                       >
-                        清理过期令牌 ({expiredTokens.length})
+                        {t('h5.clearExpired', { n: expiredTokens.length })}
                       </button>
                     )}
                   </div>
@@ -323,7 +323,7 @@ const H5AccessPanel: React.FC<H5AccessPanelProps> = ({ conversationId, onOpenCha
                               </span>
                               {token.used_at && (
                                 <span className="text-[11px] text-deepseek-secondary">
-                                  {t('h5.lastUsed') || '最近使用'}: {new Date(token.used_at).toLocaleTimeString()}
+                                  {t('h5.lastUsed')}: {new Date(token.used_at).toLocaleTimeString()}
                                 </span>
                               )}
                             </div>
@@ -333,13 +333,13 @@ const H5AccessPanel: React.FC<H5AccessPanelProps> = ({ conversationId, onOpenCha
                               onClick={() => handleCopyUrl(getAccessUrl(token.token))}
                               className="px-2.5 py-1.5 rounded-lg text-[11px] text-blue-400 border border-blue-500/20 bg-blue-500/10 hover:bg-blue-500/20 transition-colors"
                             >
-                              复制链接
+                              {t('h5.copyLink')}
                             </button>
                             <button
                               onClick={() => handleRevoke(token.id)}
                               className="px-2.5 py-1.5 rounded-lg text-[11px] text-red-400 border border-red-500/20 bg-red-500/10 hover:bg-red-500/20 transition-colors"
                             >
-                              {t('h5.revoke') || '撤销'}
+                              {t('h5.revoke')}
                             </button>
                           </div>
                         </div>
@@ -365,10 +365,10 @@ const H5AccessPanel: React.FC<H5AccessPanelProps> = ({ conversationId, onOpenCha
                     <path d="M12 7v3l2 2" />
                   </svg>
                   <p className="text-[13px] text-deepseek-secondary">
-                    {t('h5.noTokens') || '还没有生成过访问令牌'}
+                    {t('h5.noTokens')}
                   </p>
                   <p className="text-[12px] text-deepseek-secondary mt-1 opacity-60">
-                    {t('h5.noTokensHint') || '选择过期时间并点击"生成链接"开始'}
+                    {t('h5.noTokensHint')}
                   </p>
                 </div>
               )}

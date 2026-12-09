@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { Search, Plus, Trash2, FileText, GitBranch, Upload, X, Loader2, Eye, Edit3, Network, List } from 'lucide-react';
+import { Search, Plus, Trash2, FileText, GitBranch, Upload, X, Loader2, Eye, Edit3, Network, List, RefreshCw } from 'lucide-react';
 import { invokeDesktop as invoke } from '../platform/native';
+import { useI18n } from '../hooks/useI18n';
+import { hasNativeDesktop } from '../services/bridgeConnection';
 
 /* ── Types ── */
 interface KnowledgeNode {
@@ -61,12 +63,15 @@ function runForceSimulation(graphNodes: KnowledgeNode[], edges: GraphEdge[]): Gr
 
 /* ── Component ── */
 const KnowledgePanel: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
+  const { t } = useI18n();
   const [nodes, setNodes] = useState<KnowledgeNode[]>([]);
   const [graph, setGraph] = useState<GraphNode[]>([]);
   const [edges, setEdges] = useState<GraphEdge[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const desktop = hasNativeDesktop();
   const [viewMode, setViewMode] = useState<'graph' | 'list'>('graph');
   const [editorOpen, setEditorOpen] = useState(false);
   const [editTitle, setEditTitle] = useState('');
@@ -77,15 +82,17 @@ const KnowledgePanel: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   const loadData = useCallback(async () => {
+    if (!desktop) return;
     setLoading(true);
+    setLoadError(null);
     try {
       const [allNodes, g] = await Promise.all([kb.list(), kb.graph()]);
       setNodes(allNodes);
       setEdges(g.edges);
       setGraph(runForceSimulation(g.nodes, g.edges));
-    } catch (e) { console.error('KB load error:', e); }
+    } catch (e) { setLoadError(String(e instanceof Error ? e.message : e)); }
     setLoading(false);
-  }, []);
+  }, [desktop]);
 
   useEffect(() => { loadData(); }, [loadData]);
 
@@ -191,15 +198,15 @@ const KnowledgePanel: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
       {/* Header */}
       <div className="flex items-center justify-between px-4 py-2.5 border-b border-deepseek-border shrink-0">
         <div className="flex items-center gap-2">
-          <Network size={16} className="text-purple-400" />
-          <span className="text-[13px] font-semibold text-deepseek-text">知识库</span>
+          <Network size={16} className="text-accent" />
+          <span className="text-[13px] font-semibold text-deepseek-text">{t('knowledge.title')}</span>
           <span className="text-[10px] text-deepseek-textSecondary bg-deepseek-hover px-1.5 py-0.5 rounded-full">{nodes.length}</span>
         </div>
         <div className="flex items-center gap-1">
-          <button onClick={() => setViewMode('graph')} className={`p-1.5 rounded ${viewMode === 'graph' ? 'bg-deepseek-hover text-purple-400' : 'text-deepseek-textSecondary hover:text-deepseek-text'}`}><Network size={14} /></button>
-          <button onClick={() => setViewMode('list')} className={`p-1.5 rounded ${viewMode === 'list' ? 'bg-deepseek-hover text-purple-400' : 'text-deepseek-textSecondary hover:text-deepseek-text'}`}><List size={14} /></button>
-          <button onClick={loadData} className="p-1.5 rounded text-deepseek-textSecondary hover:text-deepseek-text"><Loader2 size={14} /></button>
-          {onClose && <button onClick={onClose} className="p-1.5 rounded hover:bg-deepseek-hover text-deepseek-textSecondary"><X size={14} /></button>}
+          <button type="button" aria-label={t('knowledge.graphView')} title={t('knowledge.graphView')} aria-pressed={viewMode === 'graph'} onClick={() => setViewMode('graph')} className={`p-1.5 rounded ${viewMode === 'graph' ? 'bg-deepseek-hover text-accent' : 'text-deepseek-textSecondary hover:text-deepseek-text'}`}><Network size={14} /></button>
+          <button type="button" aria-label={t('knowledge.listView')} title={t('knowledge.listView')} aria-pressed={viewMode === 'list'} onClick={() => setViewMode('list')} className={`p-1.5 rounded ${viewMode === 'list' ? 'bg-deepseek-hover text-accent' : 'text-deepseek-textSecondary hover:text-deepseek-text'}`}><List size={14} /></button>
+          <button type="button" aria-label={t('knowledge.refresh')} title={t('knowledge.refresh')} disabled={!desktop} onClick={loadData} className="p-1.5 rounded text-deepseek-textSecondary hover:text-deepseek-text"><RefreshCw size={14} /></button>
+          {onClose && <button type="button" aria-label={t('knowledge.close')} title={t('knowledge.close')} onClick={onClose} className="p-1.5 rounded hover:bg-deepseek-hover text-deepseek-textSecondary"><X size={14} /></button>}
         </div>
       </div>
 
@@ -208,17 +215,19 @@ const KnowledgePanel: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
         <div className="flex items-center gap-2 bg-deepseek-hover rounded-lg px-2.5 py-1.5">
           <Search size={13} className="text-deepseek-textSecondary" />
           <input value={searchQuery} onChange={e => setSearchQuery(e.target.value)}
-            placeholder="搜索知识库..." className="flex-1 bg-transparent text-[12px] text-deepseek-text outline-none placeholder:text-deepseek-textSecondary/50" />
+            placeholder={t('knowledge.search')} className="flex-1 bg-transparent text-[12px] text-deepseek-text outline-none placeholder:text-deepseek-textSecondary/50" />
         </div>
       </div>
 
+      {!desktop && <p role="note" className="mx-3 mt-3 rounded-lg border border-deepseek-border bg-deepseek-hover/40 px-3 py-2 text-[12px] text-deepseek-textSecondary">{t('knowledge.desktopOnly')}</p>}
+      {loadError && <p role="alert" className="mx-3 mt-3 text-[12px] text-danger">{t('knowledge.loadFailed', { error: loadError })}</p>}
       {/* Content */}
       <div className="flex-1 flex overflow-hidden">
         {/* Left: Graph or List */}
         <div className={`${selectedNode ? 'w-1/2' : 'flex-1'} border-r border-deepseek-border flex flex-col`}>
           {loading ? (
-            <div className="flex-1 flex items-center justify-center"><Loader2 size={20} className="animate-spin text-purple-400" /></div>
-          ) : viewMode === 'graph' ? (
+            <div className="flex-1 flex items-center justify-center"><Loader2 size={20} className="animate-spin text-accent" /></div>
+          ) : viewMode === 'graph' && graph.length > 0 ? (
             <div className="flex-1 relative">
               <canvas ref={canvasRef} className="w-full h-full cursor-pointer"
                 onMouseMove={e => {
@@ -234,14 +243,14 @@ const KnowledgePanel: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
                     if (n) { setEditTitle(n.title); setEditContent(n.content); setEditTags(n.tags.join(', ')); setEditorOpen(false); } }
                 }}
               />
-              <div className="absolute bottom-2 left-2 text-[10px] text-deepseek-textSecondary/50">图谱视图 · 悬停查看节点</div>
+              <div className="absolute bottom-2 left-2 text-[10px] text-deepseek-textSecondary/50">{t('knowledge.graphHint')}</div>
             </div>
           ) : (
             <div className="flex-1 overflow-y-auto">
               {filteredNodes.length === 0 ? (
                 <div className="flex flex-col items-center justify-center h-full text-deepseek-textSecondary text-[12px] gap-3">
                   <FileText size={32} className="opacity-30" />
-                  <p>{searchQuery ? '无匹配结果' : '知识库为空'}</p>
+                  <p>{searchQuery ? t('knowledge.noMatch') : t('knowledge.empty')}</p>
                 </div>
               ) : filteredNodes.map(n => (
                 <div key={n.id} onClick={() => { setSelectedId(n.id); setEditTitle(n.title); setEditContent(n.content); setEditTags(n.tags.join(', ')); setEditorOpen(false); }}
@@ -251,7 +260,7 @@ const KnowledgePanel: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
                     <div className="text-[12px] font-medium text-deepseek-text truncate">{n.title}</div>
                     <div className="text-[10px] text-deepseek-textSecondary truncate mt-0.5">{n.content.slice(0, 80)}</div>
                     {n.tags.length > 0 && <div className="flex gap-1 mt-1 flex-wrap">
-                      {n.tags.slice(0, 3).map(t => <span key={t} className="text-[9px] px-1.5 py-0.5 rounded-full bg-purple-500/10 text-purple-400">#{t}</span>)}
+                      {n.tags.slice(0, 3).map(t => <span key={t} className="text-[9px] px-1.5 py-0.5 rounded-full bg-accent-subtle text-accent">#{t}</span>)}
                     </div>}
                   </div>
                   <span className="text-[10px] text-deepseek-textSecondary/50 shrink-0">{n.links.length} ↦</span>
@@ -261,14 +270,14 @@ const KnowledgePanel: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
           )}
           {/* Action buttons */}
           <div className="flex items-center gap-1 px-3 py-2 border-t border-deepseek-border shrink-0">
-            <button onClick={handleCreate} className="flex items-center gap-1 px-2.5 py-1.5 text-[11px] bg-purple-500/10 text-purple-400 hover:bg-purple-500/20 rounded-lg transition-colors"><Plus size={12} />新建</button>
-            <button onClick={() => setImportText(importText ? '' : 'paste')} className="flex items-center gap-1 px-2.5 py-1.5 text-[11px] bg-deepseek-hover text-deepseek-textSecondary hover:text-deepseek-text rounded-lg transition-colors"><Upload size={12} />导入</button>
+            <button type="button" disabled={!desktop} onClick={handleCreate} className="disabled:opacity-50 flex items-center gap-1 px-2.5 py-1.5 text-[11px] bg-accent-subtle text-accent hover:brightness-95 rounded-lg transition-colors"><Plus size={12} />{t('knowledge.new')}</button>
+            <button type="button" disabled={!desktop} onClick={() => setImportText(importText ? '' : 'paste')} className="disabled:opacity-50 flex items-center gap-1 px-2.5 py-1.5 text-[11px] bg-deepseek-hover text-deepseek-textSecondary hover:text-deepseek-text rounded-lg transition-colors"><Upload size={12} />{t('knowledge.import')}</button>
           </div>
           {importText === 'paste' && (
             <div className="px-3 py-2 border-t border-deepseek-border">
               <textarea value={importText === 'paste' ? '' : importText} onChange={e => setImportText(e.target.value)}
-                placeholder="粘贴 Markdown 内容导入..." className="w-full h-20 bg-deepseek-hover text-[11px] text-deepseek-text p-2 rounded-lg outline-none resize-none" />
-              <button onClick={handleImport} className="mt-1 text-[11px] text-blue-400 hover:underline">导入</button>
+                placeholder={t('knowledge.importPlaceholder')} className="w-full h-20 bg-deepseek-hover text-[11px] text-deepseek-text p-2 rounded-lg outline-none resize-none" />
+              <button onClick={handleImport} className="mt-1 text-[11px] text-blue-400 hover:underline">{t('knowledge.import')}</button>
             </div>
           )}
         </div>
@@ -279,14 +288,14 @@ const KnowledgePanel: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
             {editorOpen ? (
               <div className="flex-1 flex flex-col p-3 gap-2 overflow-y-auto">
                 <input value={editTitle} onChange={e => setEditTitle(e.target.value)}
-                  className="w-full bg-deepseek-hover text-[14px] font-semibold text-deepseek-text px-2.5 py-1.5 rounded-lg outline-none" placeholder="标题" />
+                  className="w-full bg-deepseek-hover text-[14px] font-semibold text-deepseek-text px-2.5 py-1.5 rounded-lg outline-none" placeholder={t('knowledge.titleField')} />
                 <textarea value={editContent} onChange={e => setEditContent(e.target.value)}
-                  className="flex-1 bg-deepseek-hover text-[12px] text-deepseek-text p-2.5 rounded-lg outline-none resize-none font-mono leading-relaxed" placeholder="内容 (Markdown)" />
+                  className="flex-1 bg-deepseek-hover text-[12px] text-deepseek-text p-2.5 rounded-lg outline-none resize-none font-mono leading-relaxed" placeholder={t('knowledge.content')} />
                 <input value={editTags} onChange={e => setEditTags(e.target.value)}
-                  className="w-full bg-deepseek-hover text-[11px] text-deepseek-text px-2.5 py-1.5 rounded-lg outline-none" placeholder="标签 (逗号分隔)" />
+                  className="w-full bg-deepseek-hover text-[11px] text-deepseek-text px-2.5 py-1.5 rounded-lg outline-none" placeholder={t('knowledge.tags')} />
                 <div className="flex gap-2">
-                  <button onClick={handleSave} className="px-3 py-1.5 bg-purple-500/20 text-purple-400 text-[11px] rounded-lg hover:bg-purple-500/30">保存</button>
-                  <button onClick={() => setEditorOpen(false)} className="px-3 py-1.5 bg-deepseek-hover text-deepseek-textSecondary text-[11px] rounded-lg">取消</button>
+                  <button onClick={handleSave} className="px-3 py-1.5 bg-accent-subtle text-accent text-[11px] rounded-lg hover:bg-accent-subtle">{t('knowledge.save')}</button>
+                  <button onClick={() => setEditorOpen(false)} className="px-3 py-1.5 bg-deepseek-hover text-deepseek-textSecondary text-[11px] rounded-lg">{t('knowledge.cancel')}</button>
                 </div>
               </div>
             ) : (
@@ -299,26 +308,26 @@ const KnowledgePanel: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
                   </div>
                 </div>
                 <div className="flex gap-1 flex-wrap mb-3">
-                  {selectedNode.tags.map(t => <span key={t} className="text-[10px] px-2 py-0.5 rounded-full bg-purple-500/10 text-purple-400">#{t}</span>)}
+                  {selectedNode.tags.map(t => <span key={t} className="text-[10px] px-2 py-0.5 rounded-full bg-accent-subtle text-accent">#{t}</span>)}
                   <span className="text-[9px] text-deepseek-textSecondary/50 px-1">{selectedNode.source}</span>
                 </div>
                 <div className="text-[12px] text-deepseek-text leading-relaxed whitespace-pre-wrap font-mono">
-                  {selectedNode.content || '（空）'}
+                  {selectedNode.content || t('knowledge.emptyNote')}
                 </div>
                 {selectedNode.links.length > 0 && (
                   <div className="mt-4 pt-3 border-t border-deepseek-border">
-                    <span className="text-[10px] font-semibold text-deepseek-textSecondary uppercase">链接到</span>
+                    <span className="text-[10px] font-semibold text-deepseek-textSecondary uppercase">{t('knowledge.linksTo')}</span>
                     <div className="mt-1 flex flex-wrap gap-1">
                       {selectedNode.links.map(l => {
                         const target = nodes.find(n => n.title === l);
-                        return <span key={l} className="text-[11px] px-2 py-0.5 rounded-full bg-blue-500/10 text-blue-400">{target ? l : `${l} (未创建)`}</span>;
+                        return <span key={l} className="text-[11px] px-2 py-0.5 rounded-full bg-blue-500/10 text-blue-400">{target ? l : t('knowledge.notCreated', { name: l })}</span>;
                       })}
                     </div>
                   </div>
                 )}
                 {selectedNode.backlinks.length > 0 && (
                   <div className="mt-3 pt-3 border-t border-deepseek-border">
-                    <span className="text-[10px] font-semibold text-deepseek-textSecondary uppercase">被链接</span>
+                    <span className="text-[10px] font-semibold text-deepseek-textSecondary uppercase">{t('knowledge.linkedFrom')}</span>
                     <div className="mt-1 flex flex-wrap gap-1">
                       {selectedNode.backlinks.map(b => {
                         const source = nodes.find(n => n.id === b);
