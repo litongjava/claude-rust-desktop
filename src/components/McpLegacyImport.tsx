@@ -1,7 +1,5 @@
 import { useState } from 'react';
-import { invokeDesktop as invoke } from '../platform/native';
-
-interface Report { imported: string[]; skipped: string[]; preview: boolean; backup: string | null }
+import { mcpApi, type McpImportReport as Report } from '../api/mcp';
 export default function McpLegacyImport({ onImported }: { onImported: () => Promise<void> }) {
   const [source, setSource] = useState('');
   const [report, setReport] = useState<Report | null>(null);
@@ -10,7 +8,7 @@ export default function McpLegacyImport({ onImported }: { onImported: () => Prom
   const run = async (preview: boolean) => {
     setBusy(true); setError(''); setReport(null);
     try {
-      const result = await invoke<Report>('mcp_import_legacy', { source, preview });
+      const result = await mcpApi.importLegacy(source, preview);
       setReport(result);
       if (!preview) await onImported();
     } catch (e) { setError(String(e)); }

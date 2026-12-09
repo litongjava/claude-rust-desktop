@@ -18,6 +18,7 @@ mod permission_mode;
 pub mod skills;
 pub mod tasks;
 pub mod mcp;
+mod mcp_manage;
 pub mod engines;
 pub mod research;
 pub mod git;
@@ -72,6 +73,7 @@ pub fn build_all_routes() -> Router<AppState> {
         .merge(skills::routes())
         .merge(tasks::routes())
         .merge(mcp::routes())
+        .merge(mcp_manage::routes())
         .merge(engines::routes())
         .merge(research::routes())
         .merge(git::routes())

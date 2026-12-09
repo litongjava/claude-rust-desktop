@@ -1,7 +1,7 @@
 import McpLegacyImport from './McpLegacyImport';
 import React, { useState, useEffect } from 'react';
 import { Plus, Play, Square, RotateCw, Trash2, Edit2, ChevronDown, ChevronRight, Wrench, Globe, Server } from 'lucide-react';
-import { invokeDesktop as invoke } from '../platform/native';
+import { mcpApi } from '../api/mcp';
 
 interface McpServer {
   id: string;
@@ -79,7 +79,7 @@ const McpSettingsPage = () => {
   const loadServers = async () => {
     try {
       setServerError('');
-      const result = await invoke<McpServer[]>('mcp_list_servers');
+      const result = await mcpApi.listServers<McpServer>();
 
       setServers(result);
     } catch (e: unknown) {
@@ -93,7 +93,7 @@ const McpSettingsPage = () => {
   const loadTools = async () => {
     try {
       setToolsError('');
-      const result = await invoke<McpTool[]>('mcp_list_tools');
+      const result = await mcpApi.listTools<McpTool>();
       setTools(result);
     } catch (e: unknown) {
       setTools([]);
@@ -103,7 +103,7 @@ const McpSettingsPage = () => {
 
   const loadStates = async () => {
     try {
-      const result = await invoke<Record<string, string>>('mcp_get_states');
+      const result = await mcpApi.getStates();
       setStates(result ?? {});
     } catch (e: unknown) {
       console.error('[MCP] Failed to load MCP states:', e);
@@ -121,7 +121,7 @@ const McpSettingsPage = () => {
 
   const handleStart = async (id: string) => {
     try {
-      await invoke('mcp_start_server', { id });
+      await mcpApi.startServer(id);
       showMessage('Server started');
       await refresh();
     } catch (e: unknown) {
@@ -131,7 +131,7 @@ const McpSettingsPage = () => {
 
   const handleStop = async (id: string) => {
     try {
-      await invoke('mcp_stop_server', { id });
+      await mcpApi.stopServer(id);
       showMessage('Server stopped');
       await refresh();
     } catch (e: unknown) {
@@ -141,7 +141,7 @@ const McpSettingsPage = () => {
 
   const handleRestart = async (id: string) => {
     try {
-      await invoke('mcp_restart_server', { id });
+      await mcpApi.restartServer(id);
       showMessage('Server restarted');
       await refresh();
     } catch (e: unknown) {
@@ -151,7 +151,7 @@ const McpSettingsPage = () => {
 
   const handleStateChange = async (id: string, state: string) => {
     try {
-      const label = await invoke<string>('mcp_set_state', { id, state });
+      const label = await mcpApi.setState(id, state);
       showMessage(`State set to ${label}`);
       await refresh();
     } catch (e: unknown) {
@@ -162,7 +162,7 @@ const McpSettingsPage = () => {
   const handleDelete = async (id: string) => {
     if (!confirm('Are you sure you want to remove this MCP server?')) return;
     try {
-      await invoke('mcp_remove_server', { id });
+      await mcpApi.removeServer(id);
       showMessage('Server removed');
       await refresh();
     } catch (e: unknown) {
@@ -212,26 +212,21 @@ const McpSettingsPage = () => {
         : { command: formData.command, cwd: formData.cwd || null, args, type: 'stdio' };
 
       if (editingServer) {
-        await invoke('mcp_update_server', {
+        await mcpApi.updateServer(editingServer, {
           id: editingServer,
-          config: {
-            id: editingServer,
-            name: formData.name,
-            ...connection,
-            env,
-            enabled: servers.find(server => server.id === editingServer)?.enabled ?? true,
-          },
+          name: formData.name,
+          ...connection,
+          env,
+          enabled: servers.find(server => server.id === editingServer)?.enabled ?? true,
         });
         showMessage('Server updated');
       } else {
-        await invoke('mcp_add_server', {
-          config: {
-            id: formData.name.toLowerCase().replace(/[^a-z0-9-]/g, '-'),
-            name: formData.name,
-            ...connection,
-            env,
-            enabled: true,
-          },
+        await mcpApi.addServer({
+          id: formData.name.toLowerCase().replace(/[^a-z0-9-]/g, '-'),
+          name: formData.name,
+          ...connection,
+          env,
+          enabled: true,
         });
         showMessage('Server added');
       }

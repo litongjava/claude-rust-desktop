@@ -193,6 +193,75 @@ pub fn description_summary(description: &str) -> String {
     }
 }
 
+/// The work one state request implies for a server. `off` disables the server
+/// and stops it when it runs, but leaves `mcp-states.json` alone so the stored
+/// state returns the next time the server is enabled. The other states are
+/// stored; they also enable and start a disabled server.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct StatePlan {
+    /// State to write; `None` for `off`.
+    stored: Option<McpState>,
+    /// New value of the `enabled` switch; `None` keeps it.
+    enabled: Option<bool>,
+    /// Whether to stop a running server.
+    stop: bool,
+    /// Whether to start the server after enabling it.
+    start: bool,
+}
+
+pub(crate) fn plan_state(requested: McpState, enabled: bool) -> StatePlan {
+    match requested {
+        McpState::Off => StatePlan {
+            stored: None,
+            enabled: Some(false),
+            stop: true,
+            start: false,
+        },
+        state if enabled => StatePlan {
+            stored: Some(state),
+            enabled: None,
+            stop: false,
+            start: false,
+        },
+        state => StatePlan {
+            stored: Some(state),
+            enabled: Some(true),
+            stop: false,
+            start: true,
+        },
+    }
+}
+
+
+/// Applies one state request to `id` and returns the state shown afterwards.
+/// Desktop commands and Bridge routes both call this, so they cannot drift.
+pub async fn apply_state(
+    manager: &super::McpServerManager,
+    data_dir: &Path,
+    id: &str,
+    requested: McpState,
+) -> Result<McpState> {
+    let server = manager
+        .get_server(id)
+        .await
+        .with_context(|| format!("Unknown MCP server {id}"))?;
+    let plan = plan_state(requested, server.enabled);
+    if let Some(stored) = plan.stored {
+        set(data_dir, id, stored)?;
+    }
+    if plan.stop && server.running {
+        manager.stop_server(id).await?;
+    }
+    if let Some(enabled) = plan.enabled {
+        manager.set_server_enabled(id, enabled).await?;
+    }
+    if plan.start {
+        manager.start_server(id).await?;
+    }
+    let enabled = plan.enabled.unwrap_or(server.enabled);
+    Ok(shown(&load(data_dir), id, enabled))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -312,5 +381,52 @@ mod tests {
         assert_eq!(server_of("mcp__gh__"), None);
         assert_eq!(server_of("ListMcpResources"), None);
         assert_eq!(server_of("gh__create_issue"), None);
+    }
+}
+
+#[cfg(test)]
+mod plan_tests {
+    use super::*;
+
+    #[test]
+    fn mcp_state_off_disables_and_stops_without_storing() {
+        let expected = StatePlan {
+            stored: None,
+            enabled: Some(false),
+            stop: true,
+            start: false,
+        };
+        assert_eq!(plan_state(McpState::Off, true), expected);
+        assert_eq!(plan_state(McpState::Off, false), expected);
+    }
+
+    #[test]
+    fn mcp_state_stored_states_leave_an_enabled_server_alone() {
+        for state in [McpState::User, McpState::OnDemand, McpState::UserOnly] {
+            assert_eq!(
+                plan_state(state, true),
+                StatePlan {
+                    stored: Some(state),
+                    enabled: None,
+                    stop: false,
+                    start: false,
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn mcp_state_stored_states_enable_and_start_a_disabled_server() {
+        for state in [McpState::User, McpState::OnDemand, McpState::UserOnly] {
+            assert_eq!(
+                plan_state(state, false),
+                StatePlan {
+                    stored: Some(state),
+                    enabled: Some(true),
+                    stop: false,
+                    start: true,
+                }
+            );
+        }
     }
 }

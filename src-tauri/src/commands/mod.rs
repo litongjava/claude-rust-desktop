@@ -621,45 +621,6 @@ pub async fn mcp_toggle_server(
     }
 }
 
-/// The work one state request implies for a server. `off` disables the server
-/// and stops it when it runs, but leaves `mcp-states.json` alone so the stored
-/// state returns the next time the server is enabled. The other states are
-/// stored; they also enable and start a disabled server.
-#[derive(Debug, PartialEq, Eq)]
-struct StatePlan {
-    /// State to write; `None` for `off`.
-    stored: Option<McpState>,
-    /// New value of the `enabled` switch; `None` keeps it.
-    enabled: Option<bool>,
-    /// Whether to stop a running server.
-    stop: bool,
-    /// Whether to start the server after enabling it.
-    start: bool,
-}
-
-fn plan_state(requested: McpState, enabled: bool) -> StatePlan {
-    match requested {
-        McpState::Off => StatePlan {
-            stored: None,
-            enabled: Some(false),
-            stop: true,
-            start: false,
-        },
-        state if enabled => StatePlan {
-            stored: Some(state),
-            enabled: None,
-            stop: false,
-            start: false,
-        },
-        state => StatePlan {
-            stored: Some(state),
-            enabled: Some(true),
-            stop: false,
-            start: true,
-        },
-    }
-}
-
 /// Every configured server's shown state, keyed by server id: `off` when the
 /// server is disabled, otherwise its stored state (default `user`).
 #[tauri::command]
@@ -700,32 +661,10 @@ pub async fn mcp_set_state(
     let mcp_guard = mcp_state.lock().await;
     let mcp_manager = mcp_guard.as_ref().ok_or("MCP manager not initialized")?;
     let manager = mcp_manager.lock().await;
-    let server = manager
-        .get_server(&id)
+    mcp_states::apply_state(&manager, &data_dir, &id, requested)
         .await
-        .ok_or_else(|| format!("Unknown MCP server {id}"))?;
-    let plan = plan_state(requested, server.enabled);
-
-    if let Some(stored) = plan.stored {
-        mcp_states::set(&data_dir, &id, stored).map_err(|e| e.to_string())?;
-    }
-    if plan.stop && server.running {
-        manager.stop_server(&id).await.map_err(|e| e.to_string())?;
-    }
-    if let Some(enabled) = plan.enabled {
-        manager
-            .set_server_enabled(&id, enabled)
-            .await
-            .map_err(|e| e.to_string())?;
-    }
-    if plan.start {
-        manager.start_server(&id).await.map_err(|e| e.to_string())?;
-    }
-
-    let enabled = plan.enabled.unwrap_or(server.enabled);
-    Ok(mcp_states::shown(&mcp_states::load(&data_dir), &id, enabled)
-        .label()
-        .to_owned())
+        .map(|state| state.label().to_owned())
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1539,48 +1478,6 @@ mod mcp_state_tests {
         let error = "always".parse::<McpState>().unwrap_err().to_string();
         for label in ["off", "user", "on-demand", "user-only"] {
             assert!(error.contains(label), "{error}");
-        }
-    }
-
-    #[test]
-    fn mcp_state_off_disables_and_stops_without_storing() {
-        let expected = StatePlan {
-            stored: None,
-            enabled: Some(false),
-            stop: true,
-            start: false,
-        };
-        assert_eq!(plan_state(McpState::Off, true), expected);
-        assert_eq!(plan_state(McpState::Off, false), expected);
-    }
-
-    #[test]
-    fn mcp_state_stored_states_leave_an_enabled_server_alone() {
-        for state in [McpState::User, McpState::OnDemand, McpState::UserOnly] {
-            assert_eq!(
-                plan_state(state, true),
-                StatePlan {
-                    stored: Some(state),
-                    enabled: None,
-                    stop: false,
-                    start: false,
-                }
-            );
-        }
-    }
-
-    #[test]
-    fn mcp_state_stored_states_enable_and_start_a_disabled_server() {
-        for state in [McpState::User, McpState::OnDemand, McpState::UserOnly] {
-            assert_eq!(
-                plan_state(state, false),
-                StatePlan {
-                    stored: Some(state),
-                    enabled: Some(true),
-                    stop: false,
-                    start: true,
-                }
-            );
         }
     }
 }
