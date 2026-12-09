@@ -47,9 +47,10 @@ export default function ResponseFooter({ message, index, conversationId, disable
         {branching ? <Loader2 size={17} className="animate-spin" /> : <GitBranch size={17} />}
       </button>
       </>}
-      <UsagePopover label={t('chatChrome.turnUsage')} trigger={<><Database size={17} /><span>{t('chatChrome.usage')} {usage.total != null ? `${formatTokens(usage.total)} tok` : t('chatChrome.unavailable')}</span></>}>
+      {/* Replies copied into a branch made no requests here; their usage stays with the source. */}
+      {!(usage.total === 0 && usage.measuredRequests === 0) && <UsagePopover label={t('chatChrome.turnUsage')} trigger={<><Database size={17} /><span>{t('chatChrome.usage')} {usage.total != null ? `${formatTokens(usage.total)} tok` : t('chatChrome.unavailable')}</span></>}>
         <TokenUsageDetails usage={usage} showModels />
-      </UsagePopover>
+      </UsagePopover>}
       {message.turn?.status === 'cancelled' && <span className="ml-2 inline-flex items-center gap-1 rounded-md bg-deepseek-hover px-1.5 py-0.5 text-[12px]" title={t('responseFooter.stoppedTitle')}><CircleStop size={13} aria-hidden="true" />{t('responseFooter.stopped')}</span>}
       {time && <time className="ml-2" dateTime={time} title={new Date(time).toLocaleString()}>{formatMessageTime(time)}</time>}
     </div>

@@ -12,6 +12,11 @@ beforeEach(() => {
   writeText.mockClear();
 });
 describe('response footer', () => {
+  it('omits usage for a reply that made no requests in this conversation', () => {
+    const copied = { ...message, requestSnapshots: [], usageTotals: { message: { requests: 0, measured_requests: 0, total: 0, input_including_cache: 0 } } };
+    render(<ResponseFooter message={copied} index={1} />);
+    expect(screen.queryByText(/Usage/)).toBeNull();
+  });
   it('marks a reply the user stopped, and only that one', () => {
     const turn = { turnId: 't', startedAt: '2026-10-14T12:00:00Z', endedAt: '2026-10-14T12:00:05Z', elapsedMs: 5000 };
     const view = render(<ResponseFooter message={{ ...message, turn: { ...turn, status: 'cancelled' } }} index={1} />);

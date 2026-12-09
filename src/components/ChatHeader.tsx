@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { FileText, ChevronDown, Trash, Pencil, Laptop, Copy, Download, Terminal, Files, Globe } from 'lucide-react';
+import { FileText, ChevronDown, Trash, Pencil, Laptop, Copy, Download, Terminal, Files, Globe, GitBranch } from 'lucide-react';
+import { splitBranchTitle } from '../features/project/sidebarModel';
 import { updateConversation, deleteConversation, exportConversation, getConversation } from '../api';
 import { tauriAPI } from '../utils/tauriAPI';
 import { useProjectStore } from '../stores/useProjectStore';
@@ -46,7 +47,8 @@ export default function ChatHeader({
   const [workspace, setWorkspace] = useState('');
   const project = useProjectStore(s => s.projectList.find(p => p.id === s.currentProjectId));
   const currentTitle = useChatStore(s => s.conversationTitle);
-  const displayTitle = currentTitle || title || 'New Chat';
+  const displayTitle = currentTitle || title || t('common.newChat');
+  const shownTitle = splitBranchTitle(displayTitle);
   const workspacePath = project?.workspace_path || project?.path || workspace;
   const workspaceLabel = project?.name || workspacePath.split(/[/\\]/).filter(Boolean).pop();
   useEffect(() => {
@@ -119,8 +121,8 @@ export default function ChatHeader({
       ) : (
         <div className="relative flex min-w-0 flex-1 items-center gap-1" style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
           <Laptop size={18} className="mr-1 shrink-0" />
-          <button onClick={startEditing} title={displayTitle} className="block min-w-0 px-2 py-1.5 hover:bg-deepseek-btn-hover rounded-md transition-colors text-[14px] font-medium text-deepseek-text max-w-[280px] truncate">
-            {displayTitle}
+          <button onClick={startEditing} title={shownTitle.branch ? `${shownTitle.title} · ${t('sidebar.branchChat')}` : shownTitle.title} className="block min-w-0 px-2 py-1.5 hover:bg-deepseek-btn-hover rounded-md transition-colors text-[14px] font-medium text-deepseek-text max-w-[280px] truncate">
+            {shownTitle.branch && <GitBranch size={13} className="mr-1 inline-block align-[-2px] text-deepseek-textSecondary" aria-label={t('sidebar.branchChat')} />}{shownTitle.title}
           </button>
           <button ref={buttonRef} type="button" aria-label={t('chat.sessionMenu')} aria-expanded={showMenu} onClick={() => setShowMenu(!showMenu)} className={`shrink-0 p-1 hover:bg-deepseek-btn-hover rounded-md transition-colors text-deepseek-textSecondary hover:text-deepseek-text ${showMenu ? 'bg-deepseek-btn-hover text-deepseek-text' : ''}`}>
             <ChevronDown size={14} />
