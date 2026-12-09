@@ -632,7 +632,7 @@ const MainContent = ({ onNewChat, resetKey, onOpenDocument, onArtifactsUpdate, o
               };
               setTimeout(() => {
                 setMessages([assistantMsg]);
-                // Open the artifact in DocumentPanel
+                // Open the artifact in the document panel
                 if (remix.code?.content && onOpenDocument) {
                   const isReactArtifact = remix.code?.type === 'application/vnd.ant.react';
                   onOpenDocument({
@@ -1782,7 +1782,7 @@ const MainContent = ({ onNewChat, resetKey, onOpenDocument, onArtifactsUpdate, o
     inputBarBaseHeight,
   });
 
-  // Handle creating a new chat from TabBar
+  // Handle creating a new chat
   const handleNewChat = useCallback(() => {
     // Navigate to root chat path (no conversation ID)
     navigate('/', { replace: true });

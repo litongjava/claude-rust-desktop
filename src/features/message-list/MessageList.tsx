@@ -3,6 +3,7 @@ import React from 'react';
 import UserContentBlocks from './UserContentBlocks';
 import { turnLabel } from './turnTiming';
 import { useI18n } from '../../hooks/useI18n';
+import { useWorkspaceModeStore } from '../../stores/useWorkspaceModeStore';
 import { contentBlocks, hasUnavailableImages, type UserContent } from '../../utils/userContent';
 import WorkDetails from '../trajectory/WorkDetails';
 import { messageSteps } from '../trajectory/model';
@@ -73,12 +74,14 @@ const MessageList = React.memo<MessageListProps>(({
   // The turn label follows the app language even when callers pass their own `t`.
   const i18n = useI18n();
   const showCodingView = useGeneralSettingsStore(state => state.showCodingView);
+  // Code mode shows written files as diffs and in the file tree, not as document cards.
+  const documentOptions = { includeWrites: useWorkspaceModeStore(state => state.mode) !== 'code' };
   const visibleMessages = messages.map((msg, idx) => ({ msg, idx })).filter(({ msg, idx }) => {
     if (!readingMode) return true;
     // The running answer has no text yet; keep it so its reply indicator stays visible.
     if (loading && idx === messages.length - 1 && msg.role === 'assistant') return true;
     if (msg.is_summary === 1 || msg.is_compact_boundary || !['user', 'assistant'].includes(msg.role)) return false;
-    return msg.role === 'user' || messageSteps(msg).some(step => step.kind === 'text' && step.text?.trim()) || normalizeMessageDocuments(msg).length > 0 || msg.codeImages?.length > 0;
+    return msg.role === 'user' || messageSteps(msg).some(step => step.kind === 'text' && step.text?.trim()) || normalizeMessageDocuments(msg, documentOptions).length > 0 || msg.codeImages?.length > 0;
   });
   return (
     <div className="conversation-content" onClickCapture={event => {
@@ -331,9 +334,9 @@ const MessageList = React.memo<MessageListProps>(({
                   ))}
                 </div>
               )}
-              {normalizeMessageDocuments(msg).length > 0 && (
+              {normalizeMessageDocuments(msg, documentOptions).length > 0 && (
                 <div className="mt-2 mb-1 space-y-2">
-                  {normalizeMessageDocuments(msg).map((doc, docIdx) => (
+                  {normalizeMessageDocuments(msg, documentOptions).map((doc, docIdx) => (
                     <DocumentCard
                       key={doc.id || `${idx}-${docIdx}`}
                       document={doc}

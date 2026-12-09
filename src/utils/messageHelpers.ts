@@ -235,7 +235,12 @@ export function mergeDocumentDraftIntoMessage(message: MessageLike, incomingDraf
   return { ...message, documentDrafts: [merged] };
 }
 
-export function normalizeMessageDocuments(message: MessageLike): DocumentInfo[] {
+/**
+ * Documents attached to a message, plus previewable files its Write calls
+ * created. `includeWrites: false` (Code mode) skips the latter: there they are
+ * project files, already shown as diffs and in the file tree.
+ */
+export function normalizeMessageDocuments(message: MessageLike, { includeWrites = true }: { includeWrites?: boolean } = {}): DocumentInfo[] {
   const raw = Array.isArray(message?.documents)
     ? message.documents
     : (message?.document ? [message.document] : []);
@@ -249,7 +254,7 @@ export function normalizeMessageDocuments(message: MessageLike): DocumentInfo[] 
     docs.push(doc as DocumentInfo);
   }
   const previewExts = ['md', 'txt', 'html', 'json', 'xml', 'yaml', 'yml', 'csv'];
-  if (Array.isArray(message?.toolCalls)) {
+  if (includeWrites && Array.isArray(message?.toolCalls)) {
     const fileContents = new Map<string, string>();
     const fileOrder: string[] = [];
     for (const tc of message.toolCalls) {
