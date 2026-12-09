@@ -1101,7 +1101,18 @@
     "markdown": "Markdown",
     "formatHint": "Include name, description, and metadata.type (user, feedback, project, reference). Feedback and project memories also need Why and How to apply sections.",
     "save": "Save memory",
-    "cancelEdit": "Cancel edit"
+    "cancelEdit": "Cancel edit",
+    "saveFailed": "Could not save: {message}",
+    "invalidFormat": "This memory is not in the right format: {reason}",
+    "reasonSection": "feedback and project memories need a non-empty {heading} section",
+    "reasonField": "the frontmatter needs a {field} field",
+    "reasonEmptyBody": "write the memory itself below the frontmatter",
+    "reasonFrontmatter": "start the file with a frontmatter block between two --- lines",
+    "reasonYaml": "the frontmatter is not valid YAML",
+    "reasonType": "metadata.type must be user, feedback, project or reference",
+    "reasonCredential": "it looks like it contains a credential, which memories must not store",
+    "reasonTooLarge": "a memory can be at most 64 KiB",
+    "reasonDescription": "the description can be at most 512 bytes"
   },
   "codeWorkspace": {
     "title": "Code",

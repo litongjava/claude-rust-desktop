@@ -1101,7 +1101,18 @@
     "markdown": "Markdown",
     "formatHint": "需包含 name、description 與 metadata.type（user、feedback、project、reference）。feedback 與 project 類記憶還需要 Why 和 How to apply 小節。",
     "save": "儲存記憶",
-    "cancelEdit": "取消編輯"
+    "cancelEdit": "取消編輯",
+    "saveFailed": "儲存失敗：{message}",
+    "invalidFormat": "記憶格式不正確：{reason}",
+    "reasonSection": "feedback 和 project 類型的記憶需要非空的 {heading} 小節",
+    "reasonField": "frontmatter 缺少 {field} 欄位",
+    "reasonEmptyBody": "請在 frontmatter 下方寫上記憶內容",
+    "reasonFrontmatter": "檔案開頭需要用兩行 --- 包住的 frontmatter",
+    "reasonYaml": "frontmatter 不是合法的 YAML",
+    "reasonType": "metadata.type 只能是 user、feedback、project 或 reference",
+    "reasonCredential": "內容看起來包含憑證，記憶裡不能儲存憑證",
+    "reasonTooLarge": "單則記憶最大 64 KiB",
+    "reasonDescription": "description 最長 512 位元組"
   },
   "codeWorkspace": {
     "title": "程式碼",

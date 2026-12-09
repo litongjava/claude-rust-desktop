@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { memoryErrorText } from './memoryErrors';
 import { fileMemoryApi, type FileMemoryItem, type FileMemoryList } from '../api/fileMemory';
 import { useChatStore } from '../stores/useChatStore';
 import { useProjectStore } from '../stores/useProjectStore';
@@ -36,7 +37,7 @@ export function FileMemoryPanel() {
     const request = epoch.current;
     setBusy(true); setError('');
     try { await action(); if (request === epoch.current) setRevision(v => v + 1); }
-    catch (e) { if (request === epoch.current) setError(t('memoryPage.conflict', { message: String(e instanceof Error ? e.message : e) })); }
+    catch (e) { if (request === epoch.current) setError(memoryErrorText(e, t)); }
     finally { if (request === epoch.current) setBusy(false); }
   };
   return <div className="h-full flex-1 overflow-y-auto bg-deepseek-bg">
