@@ -18,6 +18,10 @@ pub(crate) async fn with_permissions<F: Future>(
     PERMISSIONS.scope(manager, future).await
 }
 
+pub(crate) fn permission_manager() -> Option<std::sync::Arc<crate::permissions::PermissionManager>> {
+    PERMISSIONS.try_with(Clone::clone).ok().flatten()
+}
+
 pub(crate) async fn scope<F: Future>(directories: Vec<PathBuf>, future: F) -> F::Output {
     let roots = directories
         .into_iter()
@@ -246,6 +250,7 @@ where
     let patch = PATCH_APPROVAL
         .try_with(|approved| *approved)
         .unwrap_or_default();
+    let mcp_ctx = super::brush_mcp::current();
     async move {
         crate::foreground::SCOPE
             .scope(
@@ -258,7 +263,13 @@ where
                             patch,
                             ALLOWED.scope(
                                 roots,
-                                EXACT_FETCH.scope(fetch, EXACT_WRITE.scope(exact, future)),
+                                EXACT_FETCH.scope(
+                                    fetch,
+                                    EXACT_WRITE.scope(
+                                        exact,
+                                        super::brush_mcp::scope(mcp_ctx, future),
+                                    ),
+                                ),
                             ),
                         ),
                     ),

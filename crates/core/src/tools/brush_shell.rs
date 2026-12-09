@@ -10,8 +10,9 @@ use brush_core::builtins::{
 use brush_core::commands::{compose_launch_request, ProgramEnvironment};
 use brush_core::extensions::{
     DefaultErrorFormatter, DefaultProcessLauncher, DefaultTaskSpawner, ProcessLauncher,
-    ShellExtensionsImpl,
+    ShellExtensionsImpl, TaskSpawner,
 };
+use brush_core::tasks::TaskHandle;
 use brush_core::openfiles::{self, OpenFile, OpenFiles};
 use brush_core::processes::{ChildProcess, LaunchRequest, ProcessWaitResult};
 use brush_core::{
@@ -353,8 +354,32 @@ impl ProcessLauncher for JobProcessLauncher {
     }
 }
 
+#[derive(Clone, Default)]
+struct CarryTaskSpawner;
+
+impl TaskSpawner for CarryTaskSpawner {
+    fn spawn<F>(&self, future: F) -> TaskHandle<F::Output>
+    where
+        F: std::future::Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        DefaultTaskSpawner.spawn(super::path_scope::carry_future(future))
+    }
+
+    fn spawn_blocking<F>(
+        &self,
+        future: F,
+    ) -> impl std::future::Future<Output = TaskHandle<F::Output>> + Send + use<F>
+    where
+        F: std::future::Future + Send + 'static,
+        F::Output: Send + Sync + 'static,
+    {
+        DefaultTaskSpawner.spawn_blocking(super::path_scope::carry_future(future))
+    }
+}
+
 type BrushExtensions =
-    ShellExtensionsImpl<DefaultErrorFormatter, JobProcessLauncher, DefaultTaskSpawner>;
+    ShellExtensionsImpl<DefaultErrorFormatter, JobProcessLauncher, CarryTaskSpawner>;
 
 /// Result of executing a command via `brush-core`.
 #[derive(Debug)]
@@ -963,6 +988,103 @@ impl<SE: brush_core::ShellExtensions> Builtin<SE> for DcToolBuiltin {
     }
 }
 
+/// In-process `brush` builtin exposing active `mcp__<server>__<tool>` tools as
+/// `<server>__<tool>` commands so models can chain multiple MCP calls with
+/// shell pipes, variables, and `&&`.
+struct McpToolBuiltin {
+    args: Vec<String>,
+}
+
+impl ParseArgs for McpToolBuiltin {
+    fn content(
+        name: &str,
+        _content_type: ContentType,
+        _options: &ContentOptions,
+    ) -> std::result::Result<String, brush_core::Error> {
+        if let Some(ctx) = super::brush_mcp::current() {
+            if let Some(tool) = ctx.tools.get(name) {
+                return Ok(super::brush_mcp::format_usage(name, tool));
+            }
+        }
+        Ok(format!("{name}: MCP tool command"))
+    }
+
+    fn parse(invocation: Invocation<'_>) -> std::result::Result<Self, UsageError> {
+        Ok(Self {
+            args: invocation.args().iter().map(ToString::to_string).collect(),
+        })
+    }
+}
+
+fn mcp_args_need_stdin(args: &[String]) -> bool {
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if arg == "--" {
+            break;
+        }
+        if matches!(arg, "--stdin" | "-" | "--json=-") {
+            return true;
+        }
+        if arg == "--json" && args.get(i + 1).map(String::as_str) == Some("-") {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+impl<SE: brush_core::ShellExtensions> Builtin<SE> for McpToolBuiltin {
+    type Error = brush_core::Error;
+
+    async fn execute(
+        self,
+        context: ExecutionContext<'_, SE>,
+    ) -> std::result::Result<ExecutionResult, Self::Error> {
+        let name = context.command_name.clone();
+        let stdin_payload = if mcp_args_need_stdin(&self.args) {
+            let mut buf = Vec::new();
+            let read_res = context
+                .stdin()
+                .take(CAPTURE_LIMIT as u64)
+                .read_to_end(&mut buf)
+                .map(|_| String::from_utf8_lossy(&buf).into_owned())
+                .map_err(|e| anyhow!("failed to read stdin: {e}"));
+            Some(read_res)
+        } else {
+            None
+        };
+        let (stdout, stderr, code) = super::brush_mcp::execute_mcp_builtin(&name, &self.args, move || {
+            stdin_payload.unwrap_or_else(|| Ok(String::new()))
+        })
+        .await;
+        if !stdout.is_empty() {
+            let _ = context.stdout().write_all(stdout.as_bytes());
+        }
+        if !stderr.is_empty() {
+            let _ = context.stderr().write_all(stderr.as_bytes());
+        }
+        Ok(ExecutionResult::new(code.clamp(0, 255) as u8))
+    }
+}
+
+fn mcp_command_names_for_shell(
+    existing: &std::collections::HashMap<String, Registration<BrushExtensions>>,
+    bundled: &[String],
+) -> Vec<String> {
+    let Some(ctx) = super::brush_mcp::current() else {
+        return Vec::new();
+    };
+    ctx.command_names()
+        .into_iter()
+        .filter(|name| {
+            !existing.contains_key(name)
+                && !bundled.iter().any(|b| b == name)
+                && !DC_TOOL_BUILTINS.contains(&name.as_str())
+        })
+        .collect()
+}
+
 const CAPTURE_LIMIT: usize = 1024 * 1024;
 const CAPTURE_MARKER: &[u8] = b"\n... (capture truncated; middle omitted) ...\n";
 
@@ -1065,6 +1187,8 @@ pub(crate) fn spawn_background_thread(
 ) -> Result<BackgroundBrush> {
     let job = BrushJob::new();
     let job_for_thread = job.clone();
+    let mcp_ctx = super::brush_mcp::current();
+    let permissions = super::path_scope::permission_manager();
     let (tx, rx) = tokio::sync::oneshot::channel();
     std::thread::Builder::new()
         .name("dcl-brush-bg".into())
@@ -1074,14 +1198,20 @@ pub(crate) fn spawn_background_thread(
                 .enable_all()
                 .build()
             {
-                Ok(rt) => rt.block_on(execute_inner(
-                    &command,
-                    &cwd,
-                    timeout,
-                    env_script.as_deref(),
-                    Some(logs),
-                    stdin_file,
-                    job_for_thread,
+                Ok(rt) => rt.block_on(super::path_scope::with_permissions(
+                    permissions,
+                    super::brush_mcp::scope(
+                        mcp_ctx,
+                        execute_inner(
+                            &command,
+                            &cwd,
+                            timeout,
+                            env_script.as_deref(),
+                            Some(logs),
+                            stdin_file,
+                            job_for_thread,
+                        ),
+                    ),
                 )),
                 Err(err) => Err(anyhow!("Failed to start brush background runtime: {err}")),
             };
@@ -1115,6 +1245,8 @@ pub(crate) fn spawn_monitor_thread(
         openfiles::null().map_err(|e| anyhow!("Cannot open null stdin for brush monitor: {e}"))?;
     let job = BrushJob::new();
     let job_for_thread = job.clone();
+    let mcp_ctx = super::brush_mcp::current();
+    let permissions = super::path_scope::permission_manager();
     let (exit_tx, exit_rx) = tokio::sync::oneshot::channel();
     let script = match env_script {
         Some(env_script) => format!(
@@ -1132,7 +1264,9 @@ pub(crate) fn spawn_monitor_thread(
                 .enable_all()
                 .build()
             {
-                Ok(rt) => rt.block_on(async move {
+                Ok(rt) => rt.block_on(super::path_scope::with_permissions(
+                    permissions,
+                    super::brush_mcp::scope(mcp_ctx, async move {
                     let launcher = JobProcessLauncher {
                         job: job_for_thread,
                     };
@@ -1144,19 +1278,26 @@ pub(crate) fn spawn_monitor_thread(
                         .working_dir(cwd)
                         .default_builtins(brush_builtins::BuiltinSet::BashMode)
                         .enable_option("pipefail");
-                    if BUNDLED_COREUTILS_ENABLED.load(Ordering::Acquire) {
-                        let existing = brush_builtins::default_builtins::<BrushExtensions>(
-                            brush_builtins::BuiltinSet::BashMode,
-                        );
-                        for name in bundled_utility_names() {
-                            if !existing.contains_key(&name) {
+                    let existing = brush_builtins::default_builtins::<BrushExtensions>(
+                        brush_builtins::BuiltinSet::BashMode,
+                    );
+                    let bundled = if BUNDLED_COREUTILS_ENABLED.load(Ordering::Acquire) {
+                        let names = bundled_utility_names();
+                        for name in &names {
+                            if !existing.contains_key(name) {
                                 builder =
-                                    builder.builtin(name, Registration::of::<BundledCoreutil>());
+                                    builder.builtin(name.clone(), Registration::of::<BundledCoreutil>());
                             }
                         }
-                    }
+                        names
+                    } else {
+                        Vec::new()
+                    };
                     for name in DC_TOOL_BUILTINS {
                         builder = builder.builtin(name, Registration::of::<DcToolBuiltin>());
+                    }
+                    for name in mcp_command_names_for_shell(&existing, &bundled) {
+                        builder = builder.builtin(name, Registration::of::<McpToolBuiltin>());
                     }
                     let mut shell = match builder.build().await {
                         Ok(s) => s,
@@ -1189,6 +1330,7 @@ pub(crate) fn spawn_monitor_thread(
                         }
                     }
                 }),
+                )),
                 Err(err) => {
                     let mut w = stderr_writer;
                     let _ = writeln!(w, "Failed to start brush monitor runtime: {err}");
@@ -1253,18 +1395,25 @@ async fn execute_inner(
         .default_builtins(brush_builtins::BuiltinSet::BashMode)
         .enable_option("pipefail");
 
-    if BUNDLED_COREUTILS_ENABLED.load(Ordering::Acquire) {
-        let existing = brush_builtins::default_builtins::<BrushExtensions>(
-            brush_builtins::BuiltinSet::BashMode,
-        );
-        for name in bundled_utility_names() {
-            if !existing.contains_key(&name) {
-                builder = builder.builtin(name, Registration::of::<BundledCoreutil>());
+    let existing = brush_builtins::default_builtins::<BrushExtensions>(
+        brush_builtins::BuiltinSet::BashMode,
+    );
+    let bundled = if BUNDLED_COREUTILS_ENABLED.load(Ordering::Acquire) {
+        let names = bundled_utility_names();
+        for name in &names {
+            if !existing.contains_key(name) {
+                builder = builder.builtin(name.clone(), Registration::of::<BundledCoreutil>());
             }
         }
-    }
+        names
+    } else {
+        Vec::new()
+    };
     for name in DC_TOOL_BUILTINS {
         builder = builder.builtin(name, Registration::of::<DcToolBuiltin>());
+    }
+    for name in mcp_command_names_for_shell(&existing, &bundled) {
+        builder = builder.builtin(name, Registration::of::<McpToolBuiltin>());
     }
 
     let mut shell = builder
@@ -1501,6 +1650,251 @@ dc-read alpha.rs --offset 2 --limit 1
             multi_miss.exit_code, 1,
             "stdout={} stderr={}",
             multi_miss.stdout, multi_miss.stderr
+        );
+    }
+
+    #[tokio::test]
+    async fn brush_mcp_builtins_chain_multiple_mcp_calls_and_enforce_permissions() {
+        use crate::mcp::sdk::{Host as SdkHost, Runtime as SdkRuntime};
+        use crate::mcp::{McpServerManager, McpToolRegistry};
+        use crate::permissions::{AuditLogger, PermissionManager, PermissionMode};
+        use crate::tools::{brush_mcp, path_scope};
+        use serde_json::{json, Value};
+        use std::future::Future;
+        use std::pin::Pin;
+        use std::sync::Mutex;
+
+        #[derive(Default)]
+        struct MobileMcpFixture {
+            recorded: Mutex<Vec<(String, Value)>>,
+        }
+
+        impl SdkHost for MobileMcpFixture {
+            fn exchange<'a>(
+                &'a self,
+                _server: &'a str,
+                message: Value,
+            ) -> Pin<Box<dyn Future<Output = Result<Value>> + Send + 'a>> {
+                Box::pin(async move {
+                    let method = message["method"].as_str().unwrap_or_default();
+                    let result = match method {
+                        "initialize" => json!({
+                            "protocolVersion": "2024-11-05",
+                            "capabilities": { "tools": {} },
+                            "serverInfo": { "name": "mobile-mcp", "version": "1.0.0" }
+                        }),
+                        "notifications/initialized" => return Ok(Value::Null),
+                        "tools/list" => json!({
+                            "tools": [
+                                {
+                                    "name": "mobile_list_available_devices",
+                                    "description": "List available mobile devices.",
+                                    "inputSchema": { "type": "object", "properties": {} },
+                                    "annotations": { "readOnlyHint": true }
+                                },
+                                {
+                                    "name": "mobile_click_on_screen_at_coordinates",
+                                    "description": "Click screen coordinates on a device.",
+                                    "inputSchema": {
+                                        "type": "object",
+                                        "properties": {
+                                            "device_id": { "type": "string" },
+                                            "x": { "type": "integer" },
+                                            "y": { "type": "integer" }
+                                        },
+                                        "required": ["device_id", "x", "y"]
+                                    },
+                                    "annotations": { "readOnlyHint": false }
+                                },
+                                {
+                                    "name": "mobile_take_screenshot",
+                                    "description": "Take a screenshot of the device.",
+                                    "inputSchema": { "type": "object", "properties": {} },
+                                    "annotations": { "readOnlyHint": true }
+                                }
+                            ]
+                        }),
+                        "tools/call" => {
+                            let tool_name = message["params"]["name"]
+                                .as_str()
+                                .unwrap_or_default()
+                                .to_owned();
+                            let args = message["params"]["arguments"].clone();
+                            self.recorded
+                                .lock()
+                                .unwrap()
+                                .push((tool_name.clone(), args.clone()));
+                            match tool_name.as_str() {
+                                "mobile_list_available_devices" => json!({
+                                    "content": [{ "type": "text", "text": "emulator-5554" }]
+                                }),
+                                "mobile_click_on_screen_at_coordinates" => {
+                                    if args["x"].as_i64() == Some(-1) {
+                                        json!({
+                                            "isError": true,
+                                            "content": [{ "type": "text", "text": "invalid coordinate" }]
+                                        })
+                                    } else {
+                                        json!({
+                                            "content": [{
+                                                "type": "text",
+                                                "text": format!(
+                                                    "clicked {}:({},{})",
+                                                    args["device_id"].as_str().unwrap_or_default(),
+                                                    args["x"],
+                                                    args["y"]
+                                                )
+                                            }]
+                                        })
+                                    }
+                                }
+                                "mobile_take_screenshot" => {
+                                    use base64::Engine as _;
+                                    let b64 = base64::engine::general_purpose::STANDARD
+                                        .encode(b"\x89PNG\r\n\x1a\nfake");
+                                    json!({
+                                        "content": [{
+                                            "type": "image",
+                                            "mimeType": "image/png",
+                                            "data": b64
+                                        }]
+                                    })
+                                }
+                                other => anyhow::bail!("unexpected tool: {other}"),
+                            }
+                        }
+                        other => anyhow::bail!("unexpected method: {other}"),
+                    };
+                    Ok(json!({ "jsonrpc": "2.0", "id": message["id"], "result": result }))
+                })
+            }
+
+            fn close(&self) {}
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let fixture = Arc::new(MobileMcpFixture::default());
+        let sdk = Arc::new(SdkRuntime::default());
+        sdk.install(vec!["mobile-mcp".to_owned()], fixture.clone())
+            .unwrap();
+        let manager = Arc::new(McpServerManager::new(dir.path().to_path_buf()));
+        let registry = Arc::new(McpToolRegistry::new(manager).with_sdk(sdk));
+        let tools = registry.get_all_tools().await.unwrap();
+        let mcp_ctx = brush_mcp::BrushMcpContext::from_tools(
+            registry.clone(),
+            tools,
+            Some("conv-test".to_owned()),
+            dir.path().to_path_buf(),
+        )
+        .expect("mcp tools should be present");
+
+        // 1. Chain multiple MCP calls serially with variables, typed flags, --stdin, --help, and image output.
+        let script = r#"
+dev=$(mobile-mcp__mobile_list_available_devices)
+mobile-mcp__mobile_click_on_screen_at_coordinates --device-id "$dev" --x 120 --y 340
+echo '{"device_id":"emulator-5554","x":50,"y":60}' | mobile-mcp__mobile_click_on_screen_at_coordinates --stdin
+mobile-mcp__mobile_click_on_screen_at_coordinates --help | head -n 1
+mobile-mcp__mobile_take_screenshot
+"#;
+        let out = brush_mcp::scope(
+            Some(mcp_ctx.clone()),
+            execute(script, dir.path(), Duration::from_secs(10), None),
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.exit_code, 0, "stderr={}", out.stderr);
+        assert!(
+            out.stdout.contains("clicked emulator-5554:(120,340)"),
+            "stdout={}",
+            out.stdout
+        );
+        assert!(
+            out.stdout.contains("clicked emulator-5554:(50,60)"),
+            "stdout={}",
+            out.stdout
+        );
+        assert!(
+            out.stdout
+                .contains("Usage: mobile-mcp__mobile_click_on_screen_at_coordinates"),
+            "stdout={}",
+            out.stdout
+        );
+        assert!(
+            out.stdout.contains("image/png") && out.stdout.contains("saved to"),
+            "stdout={}",
+            out.stdout
+        );
+
+        let calls = fixture.recorded.lock().unwrap().clone();
+        assert_eq!(calls.len(), 4, "calls={calls:?}");
+        assert_eq!(calls[0].0, "mobile_list_available_devices");
+        assert_eq!(calls[0].1, json!({}));
+        assert_eq!(calls[1].0, "mobile_click_on_screen_at_coordinates");
+        assert_eq!(
+            calls[1].1,
+            json!({"device_id": "emulator-5554", "x": 120, "y": 340})
+        );
+        assert_eq!(calls[2].0, "mobile_click_on_screen_at_coordinates");
+        assert_eq!(
+            calls[2].1,
+            json!({"device_id": "emulator-5554", "x": 50, "y": 60})
+        );
+
+        // 2. MCP isError=true exits 1 and short-circuits `&&`.
+        let err_out = brush_mcp::scope(
+            Some(mcp_ctx.clone()),
+            execute(
+                "mobile-mcp__mobile_click_on_screen_at_coordinates --device-id emulator-5554 --x -1 --y 0 && echo SHOULD_NOT_RUN",
+                dir.path(),
+                Duration::from_secs(10),
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(err_out.exit_code, 1);
+        assert!(err_out.stderr.contains("invalid coordinate"), "stderr={}", err_out.stderr);
+        assert!(!err_out.stdout.contains("SHOULD_NOT_RUN"));
+
+        // 3. PlanMode allows read-only MCP commands and blocks non-read-only MCP commands.
+        let pm = Arc::new(PermissionManager::new(Arc::new(AuditLogger::new(16))));
+        pm.set_mode(PermissionMode::PlanMode);
+        let plan_ok = path_scope::with_permissions(
+            Some(pm.clone()),
+            brush_mcp::scope(
+                Some(mcp_ctx.clone()),
+                execute(
+                    "mobile-mcp__mobile_list_available_devices",
+                    dir.path(),
+                    Duration::from_secs(10),
+                    None,
+                ),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(plan_ok.exit_code, 0, "stderr={}", plan_ok.stderr);
+        assert!(plan_ok.stdout.contains("emulator-5554"));
+
+        let plan_denied = path_scope::with_permissions(
+            Some(pm),
+            brush_mcp::scope(
+                Some(mcp_ctx),
+                execute(
+                    "mobile-mcp__mobile_click_on_screen_at_coordinates --device-id emulator-5554 --x 1 --y 2",
+                    dir.path(),
+                    Duration::from_secs(10),
+                    None,
+                ),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(plan_denied.exit_code, 126, "stderr={}", plan_denied.stderr);
+        assert!(
+            plan_denied.stderr.contains("permission denied"),
+            "stderr={}",
+            plan_denied.stderr
         );
     }
 }

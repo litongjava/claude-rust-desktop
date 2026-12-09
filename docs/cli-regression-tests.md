@@ -939,6 +939,13 @@ cargo test --locked -p deepseek-code-cli --test worker_sessions session_worker::
 - `cargo test --locked -p deepseek-code-core --lib tools::cua_repl` 与 `cargo test --locked -p deepseek-code-core --test mcp_tools tool_runtime`：验证 `cua_js` / `cua_js_reset` 默认按需加载、应用绑定与状态重置。
 - `dcl cua call list_apps` 与 `integrations/codex-node-repl/cua_client.mjs`（连接 `dcl cua mcp`）：验证外部 MCP 与 Codex `node_repl` 调用链路；Linux / macOS 真机 GUI 行为须在对应桌面系统实测，详见 [docs/computer-use.md](computer-use.md)。
 
+### N4. 内置 `brush` 中的 MCP 工具命令（`<server>__<tool>`）
+
+- `cargo test --locked -p deepseek-code-core --lib brush_mcp`：验证 `mcp__` 前缀剥离、按 JSON Schema 类型的 `--key value`/`--flag`/`--no-flag`/重复数组转换、单位置参数绑定、`--json`/`--stdin` 与 flag 覆盖、必填与未知参数报错、以及文本/错误/图片输出格式化。
+- `cargo test --locked -p deepseek-code-core --lib brush_shell`：验证进程内 `brush`（含 `$(...)` 命令替换与管道子任务 `CarryTaskSpawner`）串行调用多个 `<server>__<tool>` 命令、`--help`、二进制/图片块自动落盘、`isError` 退出码 `1` 短路 `&&`，以及 `PlanMode` 下放行只读 MCP、拒绝非只读 MCP（退出码 `126`）。
+- `cargo test --locked -p deepseek-code-core --lib shell_tool_description`：验证默认 `brush` 的工具说明包含 `<server>__<tool>` 串行调用引导。
+- 真机/实服务手工补充：启用某个 stdio MCP（如 `mobile-mcp`）后，在单次 `Bash`（默认 `brush`）调用中串行组合多个 `<server>__<tool>` 命令（含 `--help`、`--key val`、`--stdin` 和返回图片的命令），核对仅消耗 1 次 tool call 且图片不会以原始 base64 撑爆 stdout。
+
 ### O. 内置 skill-creator
 
 1. 首次运行 `dcl skills list` 只列出一个内置 skill-creator。过期的 `skills/bundled` 整树替换；另存于 `skills/<名称>` 的用户技能和状态文件应保留。

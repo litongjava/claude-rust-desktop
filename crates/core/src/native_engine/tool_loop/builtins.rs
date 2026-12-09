@@ -458,25 +458,47 @@ impl ToolLoopExecutor {
         let edit_session = crate::permissions::PermissionManager::is_file_edit_tool(tool_name)
             .then(|| self.conv_id.clone())
             .flatten();
-        let mut run = Box::pin(crate::tools::path_scope::with_edit_session(
-            edit_session,
-            crate::tools::path_scope::with_permissions(
-                self.permission_manager.clone(),
-                crate::tools::path_scope::approved_auto_call(
-                    tool_name,
-                    &input,
-                    cwd,
-                    approved,
-                    execute_builtin_tool(
+        let brush_mcp_ctx = if matches!(tool_name, "Bash" | "Monitor") {
+            match &self.mcp_registry {
+                Some(registry) => match registry.get_all_tools().await {
+                    Ok(tools) => crate::tools::brush_mcp::BrushMcpContext::from_tools(
+                        registry.clone(),
+                        tools,
+                        self.conv_id.clone(),
+                        std::path::PathBuf::from(cwd),
+                    ),
+                    Err(err) => {
+                        tracing::debug!(%err, "Could not load MCP tools for brush shell");
+                        None
+                    }
+                },
+                None => None,
+            }
+        } else {
+            None
+        };
+        let mut run = Box::pin(crate::tools::brush_mcp::scope(
+            brush_mcp_ctx,
+            crate::tools::path_scope::with_edit_session(
+                edit_session,
+                crate::tools::path_scope::with_permissions(
+                    self.permission_manager.clone(),
+                    crate::tools::path_scope::approved_auto_call(
                         tool_name,
-                        input.clone(),
+                        &input,
                         cwd,
-                        &self.provider,
-                        &self.event_tx,
-                        self.search_config_path.as_deref(),
-                        self.skill_shell_active,
-                        self.openai_client.request_options.clone(),
-                        self.file_state.session.clone(),
+                        approved,
+                        execute_builtin_tool(
+                            tool_name,
+                            input.clone(),
+                            cwd,
+                            &self.provider,
+                            &self.event_tx,
+                            self.search_config_path.as_deref(),
+                            self.skill_shell_active,
+                            self.openai_client.request_options.clone(),
+                            self.file_state.session.clone(),
+                        ),
                     ),
                 ),
             ),
