@@ -511,7 +511,7 @@
     "edit": "Edit",
     "cancelEdit": "Cancel Edit",
     "saveEdit": "Save Changes",
-    "editingMessageWarning": "Editing this message will create a new conversation branch. You can switch between branches using the arrow navigation buttons.",
+    "editingMessageWarning": "Saving replaces this message and everything after it with a new reply. To keep the current reply, branch from it first.",
     "thread": "Thread",
     "addAttachment": "Add Attachment",
     "webSearch": "Web Search",
@@ -524,7 +524,9 @@
     "retryRequest": "Retry Request",
     "newChat": "New Chat",
     "export": "Export",
-    "promptSuggestions": "Prompt Suggestions"
+    "promptSuggestions": "Prompt Suggestions",
+    "maxConcurrent": "At most 2 conversations can run at once. Wait for another one to finish.",
+    "imageUnavailable": "Image unavailable. Attach the original image before resending."
   },
   "header": {
     "newChat": "New Chat",

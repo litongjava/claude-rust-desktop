@@ -471,7 +471,6 @@
     "edit": "Editar",
     "cancelEdit": "Cancelar edição",
     "saveEdit": "Salvar alterações",
-    "editingMessageWarning": "A edição desta mensagem criará um novo ramo de conversa. Você pode alternar entre ramificações usando os botões de seta de navegação.",
     "thread": "Fio",
     "addAttachment": "Adicionar anexo",
     "webSearch": "Pesquisa na Web",
@@ -485,7 +484,10 @@
     "newChat": "Nova conversa",
     "export": "Exportar",
     "promptSuggestions": "Sugestões imediatas",
-    "readingMode": "Modo de leitura"
+    "readingMode": "Modo de leitura",
+    "editingMessageWarning": "Ao salvar, esta mensagem e tudo o que vem depois são substituídos por uma nova resposta. Para manter a resposta atual, crie primeiro uma ramificação a partir dela.",
+    "maxConcurrent": "No máximo 2 conversas podem ser executadas ao mesmo tempo. Aguarde outra terminar.",
+    "imageUnavailable": "Imagem indisponível. Anexe a imagem original antes de reenviar."
   },
   "header": {
     "newChat": "Nova conversa",

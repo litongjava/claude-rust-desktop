@@ -471,7 +471,6 @@
     "edit": "Sunting",
     "cancelEdit": "Batalkan Pengeditan",
     "saveEdit": "Simpan Perubahan",
-    "editingMessageWarning": "Mengedit pesan ini akan membuat cabang percakapan baru. Anda dapat beralih antar cabang menggunakan tombol navigasi panah.",
     "thread": "Utas",
     "addAttachment": "Tambahkan Lampiran",
     "webSearch": "Pencarian Web",
@@ -485,7 +484,10 @@
     "newChat": "Percakapan baru",
     "export": "Ekspor",
     "promptSuggestions": "Saran Segera",
-    "readingMode": "Mode baca"
+    "readingMode": "Mode baca",
+    "editingMessageWarning": "Menyimpan akan mengganti pesan ini dan semua setelahnya dengan balasan baru. Untuk menyimpan balasan saat ini, buat cabang darinya terlebih dahulu.",
+    "maxConcurrent": "Paling banyak 2 percakapan dapat berjalan bersamaan. Tunggu hingga percakapan lain selesai.",
+    "imageUnavailable": "Gambar tidak tersedia. Lampirkan gambar asli sebelum mengirim ulang."
   },
   "header": {
     "newChat": "Percakapan baru",

@@ -471,7 +471,6 @@
     "edit": "Bewerken",
     "cancelEdit": "Wijziging annuleren",
     "saveEdit": "Wijzigingen opslaan",
-    "editingMessageWarning": "Het bewerken van dit bericht zal een nieuwe gesprekstak creëren. Met de pijlnavigatieknoppen kunt u tussen vestigingen schakelen.",
     "thread": "Draad",
     "addAttachment": "Bijlage toevoegen",
     "webSearch": "Zoeken op internet",
@@ -485,7 +484,10 @@
     "newChat": "Nieuwe chat",
     "export": "Exporteren",
     "promptSuggestions": "Snelle suggesties",
-    "readingMode": "Leesmodus"
+    "readingMode": "Leesmodus",
+    "editingMessageWarning": "Bij opslaan worden dit bericht en alles daarna vervangen door een nieuw antwoord. Maak eerst een vertakking van het huidige antwoord als je het wilt bewaren.",
+    "maxConcurrent": "Er kunnen maximaal 2 gesprekken tegelijk lopen. Wacht tot een ander gesprek klaar is.",
+    "imageUnavailable": "Afbeelding niet beschikbaar. Voeg de originele afbeelding toe voordat je opnieuw verstuurt."
   },
   "header": {
     "newChat": "Nieuwe chat",

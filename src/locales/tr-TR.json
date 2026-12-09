@@ -471,7 +471,6 @@
     "edit": "Düzenle",
     "cancelEdit": "Düzenlemeyi İptal Et",
     "saveEdit": "Değişiklikleri Kaydet",
-    "editingMessageWarning": "Bu mesajın düzenlenmesi yeni bir konuşma dalı yaratacaktır. Ok gezinme tuşlarını kullanarak şubeler arasında geçiş yapabilirsiniz.",
     "thread": "Konu",
     "addAttachment": "Ek Ekle",
     "webSearch": "Web Araması",
@@ -485,7 +484,10 @@
     "newChat": "Yeni sohbet",
     "export": "İhracat",
     "promptSuggestions": "Hızlı Öneriler",
-    "readingMode": "Okuma modu"
+    "readingMode": "Okuma modu",
+    "editingMessageWarning": "Kaydetmek bu mesajı ve sonrasındaki her şeyi yeni bir yanıtla değiştirir. Mevcut yanıtı korumak için önce ondan bir dal oluşturun.",
+    "maxConcurrent": "Aynı anda en fazla 2 konuşma çalışabilir. Başka birinin bitmesini bekleyin.",
+    "imageUnavailable": "Görsel kullanılamıyor. Yeniden göndermeden önce orijinal görseli ekleyin."
   },
   "header": {
     "newChat": "Yeni sohbet",

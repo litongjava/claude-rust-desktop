@@ -471,7 +471,6 @@
     "edit": "Modifica",
     "cancelEdit": "Annulla Modifica",
     "saveEdit": "Salva modifiche",
-    "editingMessageWarning": "Editing this message will create a new conversation branch. You can switch between branches using the arrow navigation buttons.",
     "thread": "Filo",
     "addAttachment": "Aggiungi Allegato",
     "webSearch": "Ricerca sul Web",
@@ -485,7 +484,10 @@
     "newChat": "Nuova chat",
     "export": "Esportazione",
     "promptSuggestions": "Suggerimenti rapidi",
-    "readingMode": "Modalità lettura"
+    "readingMode": "Modalità lettura",
+    "editingMessageWarning": "Il salvataggio sostituisce questo messaggio e tutto ciò che segue con una nuova risposta. Per conservare la risposta attuale, crea prima un ramo da essa.",
+    "maxConcurrent": "Possono essere eseguite al massimo 2 conversazioni alla volta. Attendi che un’altra termini.",
+    "imageUnavailable": "Immagine non disponibile. Allega l’immagine originale prima di inviare di nuovo."
   },
   "header": {
     "newChat": "Nuova chat",

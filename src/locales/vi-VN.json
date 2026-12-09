@@ -471,7 +471,6 @@
     "edit": "Chỉnh sửa",
     "cancelEdit": "Hủy Chỉnh sửa",
     "saveEdit": "Lưu thay đổi",
-    "editingMessageWarning": "Chỉnh sửa tin nhắn này sẽ tạo một nhánh hội thoại mới. Bạn có thể chuyển đổi giữa các nhánh bằng cách sử dụng các nút điều hướng mũi tên.",
     "thread": "Chủ đề",
     "addAttachment": "Thêm tệp đính kèm",
     "webSearch": "Tìm kiếm trên web",
@@ -485,7 +484,10 @@
     "newChat": "Cuộc trò chuyện mới",
     "export": "Xuất khẩu",
     "promptSuggestions": "Gợi ý kịp thời",
-    "readingMode": "Chế độ đọc"
+    "readingMode": "Chế độ đọc",
+    "editingMessageWarning": "Khi lưu, tin nhắn này và mọi nội dung sau nó sẽ được thay bằng một câu trả lời mới. Để giữ câu trả lời hiện tại, hãy tạo nhánh từ nó trước.",
+    "maxConcurrent": "Chỉ có thể chạy tối đa 2 cuộc trò chuyện cùng lúc. Hãy đợi một cuộc khác hoàn tất.",
+    "imageUnavailable": "Hình ảnh không khả dụng. Hãy đính kèm ảnh gốc trước khi gửi lại."
   },
   "header": {
     "newChat": "Cuộc trò chuyện mới",

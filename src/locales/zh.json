@@ -511,7 +511,7 @@
     "edit": "编辑",
     "cancelEdit": "取消编辑",
     "saveEdit": "保存修改",
-    "editingMessageWarning": "编辑此消息将创建新的对话分支。你可以使用箭头导航按钮在分支间切换。",
+    "editingMessageWarning": "保存后，这条消息及之后的内容会被替换为新的回复。如需保留当前回复，请先从它创建分支。",
     "thread": "线程",
     "addAttachment": "添加附件",
     "webSearch": "网络搜索",
@@ -524,7 +524,9 @@
     "retryRequest": "重试请求",
     "newChat": "新建对话",
     "export": "导出",
-    "promptSuggestions": "提示建议"
+    "promptSuggestions": "提示建议",
+    "maxConcurrent": "最多同时进行 2 个对话，请等待其他对话完成",
+    "imageUnavailable": "图片已不可用。请重新附上原图后再发送。"
   },
   "header": {
     "newChat": "新建对话",

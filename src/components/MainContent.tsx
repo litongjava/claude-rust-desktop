@@ -1169,7 +1169,7 @@ const MainContent = ({ onNewChat, resetKey, onOpenDocument, onArtifactsUpdate, o
       return;
     }
     if (!loading && activeRequestCountRef.current >= 2) {
-      alert('最多同时进行 2 个对话，请等待其他对话完成');
+      alert(t('chat.maxConcurrent'));
       return;
     }
     const isUploading = files.some(f => f.status === 'uploading');
@@ -1547,11 +1547,11 @@ const MainContent = ({ onNewChat, resetKey, onOpenDocument, onArtifactsUpdate, o
   // 重新发送消息
   const handleResendMessage = async (content: UserContent, idx: number) => {
     if (requestCodeProject()) return;
-    if (hasUnavailableImages(content)) { alert('Image unavailable. Attach the original image before resending.'); return; }
+    if (hasUnavailableImages(content)) { alert(t('chat.imageUnavailable')); return; }
     content = contentBlocks(content) || content;
     if (loading) return;
     if (activeRequestCountRef.current >= 2) {
-      alert('最多同时进行 2 个对话，请等待其他对话完成');
+      alert(t('chat.maxConcurrent'));
       return;
     }
     const msg = messages[idx];
@@ -1669,12 +1669,12 @@ const MainContent = ({ onNewChat, resetKey, onOpenDocument, onArtifactsUpdate, o
     if (requestCodeProject()) return;
     if (editingMessageIdx === null || !editingContent.trim() || loading) return;
     if (activeRequestCountRef.current >= 2) {
-      alert('最多同时进行 2 个对话，请等待其他对话完成');
+      alert(t('chat.maxConcurrent'));
       return;
     }
     const idx = editingMessageIdx;
     const msg = messages[idx];
-    if (hasUnavailableImages(msg.content)) { alert('Image unavailable. Attach the original image before resending.'); return; }
+    if (hasUnavailableImages(msg.content)) { alert(t('chat.imageUnavailable')); return; }
     const newContent = replaceUserText(msg.content, editingContent.trim());
     const { attachmentIds, attachmentsPayload, optimisticAttachments } = extractMessageAttachments(msg);
 

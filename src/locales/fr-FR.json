@@ -471,7 +471,6 @@
     "edit": "Modifier",
     "cancelEdit": "Annuler la modification",
     "saveEdit": "Enregistrer les modifications",
-    "editingMessageWarning": "La modification de ce message créera une nouvelle branche de conversation. Vous pouvez basculer entre les branches à l’aide des boutons de navigation fléchés.",
     "thread": "Fil",
     "addAttachment": "Ajouter une pièce jointe",
     "webSearch": "Recherche sur le Web",
@@ -485,7 +484,10 @@
     "newChat": "Nouvelle conversation",
     "export": "Exporter",
     "promptSuggestions": "Suggestions rapides",
-    "readingMode": "Mode lecture"
+    "readingMode": "Mode lecture",
+    "editingMessageWarning": "L’enregistrement remplace ce message et tout ce qui suit par une nouvelle réponse. Pour conserver la réponse actuelle, créez d’abord une branche à partir de celle-ci.",
+    "maxConcurrent": "2 conversations au maximum peuvent s’exécuter en même temps. Attendez qu’une autre se termine.",
+    "imageUnavailable": "Image indisponible. Joignez l’image d’origine avant de renvoyer."
   },
   "header": {
     "newChat": "Nouvelle conversation",

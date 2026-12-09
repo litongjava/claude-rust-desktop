@@ -122,10 +122,10 @@ const MessageList = React.memo<MessageListProps>(({
           )}
           {(msg.is_summary === 1 || msg.is_compact_boundary) ? null : msg.role === 'user' ? (
             !readingMode && !readOnly && editingMessageIdx === idx ? (
-              <div className="w-full bg-[#F0EEE7] dark:bg-deepseek-btnHover rounded-xl p-3 border border-black/5 dark:border-white/10">
-                <div className="bg-white dark:bg-black/20 rounded-lg border border-black/10 dark:border-white/10 focus-within:ring-2 focus-within:ring-blue-500/20 focus-within:border-blue-500 transition-all p-3">
+              <div className="w-full bg-deepseek-hover rounded-xl p-3 border border-deepseek-border">
+                <div className="bg-deepseek-input rounded-lg border border-deepseek-border focus-within:ring-2 focus-within:ring-accent/20 focus-within:border-accent transition-all p-3">
                   <textarea
-                    className="w-full bg-transparent text-deepseek-text outline-none resize-none text-[16px] leading-relaxed font-sans font-[350] block"
+                    className="message-edit-input w-full bg-transparent text-deepseek-text outline-none resize-none text-[16px] leading-relaxed font-sans font-[350] block"
                     value={editingContent}
                     onChange={(e) => {
                       onSetEditingContent?.(e.target.value);
@@ -153,14 +153,14 @@ const MessageList = React.memo<MessageListProps>(({
                   <div className="flex items-center gap-2 shrink-0">
                     <button
                       onClick={onEditCancel}
-                      className="px-3 py-1.5 text-[13px] font-medium text-deepseek-text bg-white dark:bg-deepseek-bg border border-black/10 dark:border-white/10 hover:bg-gray-50 dark:hover:bg-deepseek-hover rounded-lg transition-colors"
+                      className="btn btn-secondary"
                     >
                       {t('chat.cancelEdit')}
                     </button>
                     <button
                       onClick={onEditSave}
                       disabled={!editingContent.trim() || editingContent === extractTextContent(msg.content)}
-                      className="px-3 py-1.5 text-[13px] font-medium text-white bg-deepseek-text hover:bg-deepseek-textSecondary rounded-lg transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
+                      className="btn btn-primary"
                     >
                       {t('chat.saveEdit')}
                     </button>

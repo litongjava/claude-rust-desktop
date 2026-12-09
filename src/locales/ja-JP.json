@@ -471,7 +471,6 @@
     "edit": "編集",
     "cancelEdit": "編集をキャンセル",
     "saveEdit": "変更を保存",
-    "editingMessageWarning": "このメッセージを編集すると、新しい会話ブランチが作成されます。矢印ナビゲーション ボタンを使用してブランチ間を切り替えることができます。",
     "thread": "スレッド",
     "addAttachment": "添付ファイルの追加",
     "webSearch": "ウェブ検索",
@@ -485,7 +484,10 @@
     "newChat": "新しいチャット",
     "export": "エクスポート",
     "promptSuggestions": "即時の提案",
-    "readingMode": "閲覧モード"
+    "readingMode": "閲覧モード",
+    "editingMessageWarning": "保存すると、このメッセージとそれ以降の内容が新しい返信に置き換わります。現在の返信を残すには、先にそこから分岐してください。",
+    "maxConcurrent": "同時に実行できる会話は最大 2 件です。ほかの会話が終わるまでお待ちください。",
+    "imageUnavailable": "画像を利用できません。再送信する前に元の画像を添付してください。"
   },
   "header": {
     "newChat": "新しいチャット",

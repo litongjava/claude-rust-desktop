@@ -471,7 +471,6 @@
     "edit": "Bearbeiten",
     "cancelEdit": "Bearbeiten abbrechen",
     "saveEdit": "Änderungen speichern",
-    "editingMessageWarning": "Durch das Bearbeiten dieser Nachricht wird ein neuer Konversationszweig erstellt. Mit den Pfeilnavigationsschaltflächen können Sie zwischen den Zweigen wechseln.",
     "thread": "Gewinde",
     "addAttachment": "Anhang hinzufügen",
     "webSearch": "Websuche",
@@ -485,7 +484,10 @@
     "newChat": "Neuer Chat",
     "export": "Exportieren",
     "promptSuggestions": "Sofortige Vorschläge",
-    "readingMode": "Lesemodus"
+    "readingMode": "Lesemodus",
+    "editingMessageWarning": "Beim Speichern werden diese Nachricht und alles danach durch eine neue Antwort ersetzt. Um die aktuelle Antwort zu behalten, erstelle zuerst eine Verzweigung davon.",
+    "maxConcurrent": "Es können höchstens 2 Unterhaltungen gleichzeitig laufen. Warte, bis eine andere fertig ist.",
+    "imageUnavailable": "Bild nicht verfügbar. Hänge das Originalbild an, bevor du erneut sendest."
   },
   "header": {
     "newChat": "Neuer Chat",

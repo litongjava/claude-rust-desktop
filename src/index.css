@@ -912,6 +912,8 @@ html.dark .glass-panel {
   box-shadow: 0 0 0 1px var(--chat-focus), 0 0 0 4px var(--chat-focus-halo);
 }
 .chat-surface .chat-composer textarea:focus-visible { box-shadow: none; }
+/* The message editor frame shows focus; the textarea inside it does not. */
+:is(.chat-surface, .conversation-content) textarea.message-edit-input:focus-visible { box-shadow: none; }
 :is(.conversation-content, .chat-composer) { font-weight: var(--chat-weight-body); }
 :is(.conversation-content, .chat-composer) .font-medium { font-weight: var(--chat-weight-medium); }
 :is(.conversation-content, .chat-composer) :is(.font-semibold, h1, h2, h3, h4, h5, h6) { font-weight: var(--chat-weight-semibold); }

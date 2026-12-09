@@ -471,7 +471,6 @@
     "edit": "편집하다",
     "cancelEdit": "편집 취소",
     "saveEdit": "변경 사항 저장",
-    "editingMessageWarning": "이 메시지를 편집하면 새로운 대화 분기가 생성됩니다. 화살표 탐색 버튼을 사용하여 지점 간을 전환할 수 있습니다.",
     "thread": "스레드",
     "addAttachment": "첨부 파일 추가",
     "webSearch": "웹 검색",
@@ -485,7 +484,10 @@
     "newChat": "새 채팅",
     "export": "수출",
     "promptSuggestions": "프롬프트 제안",
-    "readingMode": "읽기 모드"
+    "readingMode": "읽기 모드",
+    "editingMessageWarning": "저장하면 이 메시지와 그 이후의 모든 내용이 새 답변으로 바뀝니다. 현재 답변을 유지하려면 먼저 해당 답변에서 분기하세요.",
+    "maxConcurrent": "동시에 최대 2개의 대화만 실행할 수 있습니다. 다른 대화가 끝날 때까지 기다려 주세요.",
+    "imageUnavailable": "이미지를 사용할 수 없습니다. 다시 보내기 전에 원본 이미지를 첨부하세요."
   },
   "header": {
     "newChat": "새 채팅",

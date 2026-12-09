@@ -511,7 +511,7 @@
     "edit": "編輯",
     "cancelEdit": "取消編輯",
     "saveEdit": "保存修改",
-    "editingMessageWarning": "編輯此訊息將建立新的對話分支。你可以使用箭頭導航按鈕在分支間切換。",
+    "editingMessageWarning": "儲存後，這則訊息及之後的內容會被替換為新的回覆。如需保留目前的回覆，請先從它建立分支。",
     "thread": "線程",
     "addAttachment": "新增附件",
     "webSearch": "網路搜尋",
@@ -524,7 +524,9 @@
     "retryRequest": "重試請求",
     "newChat": "新增對話",
     "export": "導出",
-    "promptSuggestions": "提示建議"
+    "promptSuggestions": "提示建議",
+    "maxConcurrent": "最多同時進行 2 個對話，請等待其他對話完成",
+    "imageUnavailable": "圖片已無法使用。請重新附上原圖後再傳送。"
   },
   "header": {
     "newChat": "新增對話",

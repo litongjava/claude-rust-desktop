@@ -471,7 +471,6 @@
     "edit": "Edytuj",
     "cancelEdit": "Anuluj edycję",
     "saveEdit": "[0182] Zapisz zmiany",
-    "editingMessageWarning": "Edycja tej wiadomości spowoduje utworzenie nowej gałęzi konwersacji. Możesz przełączać się między gałęziami za pomocą przycisków nawigacyjnych ze strzałkami.",
     "thread": "[0341] Gwint",
     "addAttachment": "[0342] Dodaj załącznik",
     "webSearch": "Wyszukiwarka internetowa",
@@ -485,7 +484,10 @@
     "newChat": "Nowy czat",
     "export": "[0349] Eksport",
     "promptSuggestions": "[0350] Szybkie sugestie",
-    "readingMode": "Tryb czytania"
+    "readingMode": "Tryb czytania",
+    "editingMessageWarning": "Zapisanie zastąpi tę wiadomość i wszystko po niej nową odpowiedzią. Aby zachować bieżącą odpowiedź, najpierw utwórz z niej gałąź.",
+    "maxConcurrent": "Jednocześnie mogą działać maksymalnie 2 rozmowy. Poczekaj, aż inna się zakończy.",
+    "imageUnavailable": "Obraz niedostępny. Dołącz oryginalny obraz przed ponownym wysłaniem."
   },
   "header": {
     "newChat": "Nowy czat",

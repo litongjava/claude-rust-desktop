@@ -471,7 +471,6 @@
     "edit": "تحرير",
     "cancelEdit": "إلغاء التحرير",
     "saveEdit": "حفظ التغييرات",
-    "editingMessageWarning": "Editing this message will create a new conversation branch. You can switch between branches using the arrow navigation buttons.",
     "thread": "الموضوع",
     "addAttachment": "إضافة مرفق",
     "webSearch": "بحث الويب",
@@ -485,7 +484,10 @@
     "newChat": "محادثة جديدة",
     "export": "تصدير",
     "promptSuggestions": "الاقتراحات السريعة",
-    "readingMode": "وضع القراءة"
+    "readingMode": "وضع القراءة",
+    "editingMessageWarning": "يؤدي الحفظ إلى استبدال هذه الرسالة وكل ما بعدها برد جديد. للاحتفاظ بالرد الحالي، أنشئ فرعًا منه أولًا.",
+    "maxConcurrent": "يمكن تشغيل محادثتين كحد أقصى في وقت واحد. انتظر حتى تنتهي إحداهما.",
+    "imageUnavailable": "الصورة غير متاحة. أرفق الصورة الأصلية قبل إعادة الإرسال."
   },
   "header": {
     "newChat": "محادثة جديدة",
