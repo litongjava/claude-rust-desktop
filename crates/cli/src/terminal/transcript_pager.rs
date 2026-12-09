@@ -72,6 +72,15 @@ fn default_rows(lines: &[Line], width: usize, color: bool) -> Vec<Row> {
             plain.chars().take_while(|ch| *ch == ' ').count()
         }
         .min(width / 2);
+        if super::presentation::current().e_ink
+            && line
+                .0
+                .iter()
+                .any(|s| matches!(s.style, change_view::Style::DiffContext))
+        {
+            rows.extend(wrapped_spans(line, width, indent, color));
+            continue;
+        }
         let mut current = String::new();
         let mut used = 0;
         for grapheme in plain.graphemes(true) {
@@ -121,13 +130,24 @@ fn rows(lines: &[Line], width: usize, color: bool) -> Vec<Row> {
             plain.chars().take_while(|ch| *ch == ' ').count()
         }
         .min(width / 2);
-        let styled = change_view::render(line, usize::MAX, color);
-        for styled in super::markdown::wrap_styled(&styled, "", &" ".repeat(indent), width) {
-            let plain = super::markdown::plain_rendered(&styled);
-            rows.push(Row { styled, plain });
-        }
+        rows.extend(wrapped_spans(line, width, indent, color));
     }
     rows
+}
+
+fn wrapped_spans(
+    line: &Line,
+    width: usize,
+    indent: usize,
+    color: bool,
+) -> impl Iterator<Item = Row> {
+    let styled = change_view::render(line, usize::MAX, color);
+    super::markdown::wrap_styled(&styled, "", &" ".repeat(indent), width)
+        .into_iter()
+        .map(|styled| Row {
+            plain: super::markdown::plain_rendered(&styled),
+            styled,
+        })
 }
 
 pub(crate) fn styled_rows(lines: &[Line], width: usize, color: bool) -> Vec<String> {
@@ -1303,6 +1323,24 @@ mod tests {
         assert_eq!(history.top, Some(0));
         history.move_page(KeyCode::PageDown, 10);
         assert_eq!(history.top, None);
+    }
+
+    #[test]
+    fn wrapped_e_ink_diff_context_does_not_inherit_the_line_number_color() {
+        let receipt = serde_json::json!({"success": true, "file_change": {"verified": true, "version": 1,
+            "path": "a.ts", "rows": [{"kind":"context", "new_line":8,
+            "text":"const first = 42; const last = 43;"}]}});
+        let lines = change_view::change(&receipt.to_string(), false).unwrap();
+        for compact in [false, true] {
+            let _settings = crate::terminal::presentation::scoped(true, compact);
+            let wrapped = rows(&lines[1..], 20, true);
+            assert!(wrapped.len() > 1);
+            assert!(wrapped.last().unwrap().plain.ends_with("43;"));
+            for row in &wrapped[1..] {
+                let body = row.styled.replace("\x1b[39m", "").replace("\x1b[0m", "");
+                assert_eq!(body, row.plain);
+            }
+        }
     }
 
     #[test]

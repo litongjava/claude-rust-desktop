@@ -283,6 +283,7 @@ cargo test --locked -p deepseek-code-cli --test worker_sessions prompt_submit_st
 
 1. 编辑文件后，修改行显示 `● #N Updated 路径 (+x -y) (click to expand)`，默认只有一行。
 2. 点击后显示完整 diff，末尾有 `(click to collapse)`；再点击回到折叠状态。
+   在 `Color scheme = e-ink` 下展开已完成的 ApplyPatch，检查未改动行的正文（包括代码关键字、数字和窄屏折行）跟随终端默认前景色；行号、增删标记和替换字符保留原配色。切回 `default`，同一段上下文恢复主题配色。
 3. Bash、Python、PowerShell 的结果默认只留带 `(click to expand)` 的标题。点击显示完整多行命令和输出，收起后恢复一行。
 4. `--resume` 后，修改行的显示和点击效果与上面相同。
 5. 思考内容 `Thought ... (click to expand)` 和较长的用户消息也能展开、收起。

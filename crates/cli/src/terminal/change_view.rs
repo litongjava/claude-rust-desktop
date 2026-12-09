@@ -8,6 +8,7 @@ pub enum Style {
     CommandContinuation,
     Body,
     TranscriptBody,
+    DiffContext,
     Muted,
     Success,
     Failure,
@@ -181,7 +182,7 @@ fn codes(style: Style, theme: u8) -> &'static str {
         return match style {
             Style::TranscriptGutter { added } => gutter_foreground(added, theme),
             Style::TerminalDefault | Style::CommandContinuation => "0;39;49",
-            Style::Body | Style::TranscriptBody => "39",
+            Style::Body | Style::TranscriptBody | Style::DiffContext => "39",
             Style::Muted => "90",
             Style::Success => "32",
             Style::Failure => "31",
@@ -214,7 +215,7 @@ fn codes(style: Style, theme: u8) -> &'static str {
         return match style {
             Style::TranscriptGutter { added } => gutter_foreground(added, theme),
             Style::TerminalDefault | Style::CommandContinuation => "0;39;49",
-            Style::Body | Style::TranscriptBody => "38;2;32;32;32",
+            Style::Body | Style::TranscriptBody | Style::DiffContext => "38;2;32;32;32",
             Style::Muted => "38;2;102;102;102",
             Style::Success => "38;2;32;128;64",
             Style::Failure => "38;2;176;32;32",
@@ -234,7 +235,7 @@ fn codes(style: Style, theme: u8) -> &'static str {
         Style::TranscriptGutter { added } => gutter_foreground(added, theme),
         Style::TerminalDefault | Style::CommandContinuation => "0;39;49",
         Style::TranscriptBody if super::presentation::current().e_ink => "39",
-        Style::Body | Style::TranscriptBody => "38;2;248;248;242",
+        Style::Body | Style::TranscriptBody | Style::DiffContext => "38;2;248;248;242",
         Style::Muted => "38;2;153;153;153",
         Style::Success => "38;2;78;186;101",
         Style::Failure => "38;2;255;107;128",
@@ -260,6 +261,7 @@ pub(super) fn render_with_theme(line: &Line, width: usize, color: bool, theme: u
     let mut cells = 0;
     let tool_load = super::tool_view::is_tool_load_header(line);
     let hint = disclosure_hint(line);
+    let e_ink = super::presentation::current().e_ink;
     for (index, segment) in line.0.iter().enumerate() {
         let is_hint = hint.is_some() && index + 1 == line.0.len();
         let printable: String = segment
@@ -302,7 +304,9 @@ pub(super) fn render_with_theme(line: &Line, width: usize, color: bool, theme: u
             .unwrap_or_else(|| super::input::editor::clip_cells(printable, remaining));
         cells += text.width();
         if !text.is_empty() {
-            if color {
+            if color && e_ink && matches!(segment.style, Style::DiffContext) {
+                result.push_str("\x1b[39m");
+            } else if color {
                 result.push_str(&format!("\x1b[{}m", codes(segment.style, theme)));
                 if theme == 0 || theme == 2 {
                     if let Some(syntax) = segment.syntax {
@@ -607,6 +611,7 @@ fn file_diff_rows(change: &Value, path: &str, transcript: bool) -> Option<Vec<Li
                 "-",
             ),
             "added" => (Style::Added, Style::AddedWord, Style::AddedGutter, "+"),
+            _ if transcript => (Style::DiffContext, Style::DiffContext, Style::Muted, " "),
             _ => (Style::Body, Style::Body, Style::Muted, " "),
         };
         let (base, gutter) = if transcript && matches!(kind, "added" | "removed") {
@@ -754,6 +759,33 @@ mod tests {
             (7, 8)
         );
     }
+    #[test]
+    fn e_ink_diff_context_uses_terminal_foreground_without_recoloring_changes() {
+        let change = serde_json::json!({"rows": [
+            {"kind":"context","new_line":8,"text":"const value = 42;"},
+            {"kind":"removed","old_line":9,"text":"return 1;"},
+            {"kind":"added","new_line":9,"text":"return 2;"}
+        ]});
+        let lines = file_diff_rows(&change, "a.ts", true).unwrap();
+        for theme in 0..6 {
+            let _normal = crate::terminal::presentation::scoped(false, false);
+            let render = |row: &Line| render_with_theme(row, 80, true, theme);
+            let normal: Vec<_> = lines.iter().map(render).collect();
+            assert_eq!(normal[0], render(&diff_rows(&change, "a.ts").unwrap()[0]));
+            let _ink = crate::terminal::presentation::scoped(true, false);
+            let ink = render(&lines[0]);
+            let (number, body) = ink.split_once("\x1b[0m").unwrap();
+            assert_eq!(number, normal[0].split_once("\x1b[0m").unwrap().0);
+            assert_eq!(
+                body.replace("\x1b[39m", "").replace("\x1b[0m", ""),
+                "const value = 42;"
+            );
+            assert!(body.starts_with("\x1b[39m"));
+            assert_eq!(render(&lines[1]), normal[1]);
+            assert_eq!(render(&lines[2]), normal[2]);
+        }
+    }
+
     #[test]
     fn verified_replacement_only_highlights_changed_characters() {
         let output = serde_json::json!({"success":true,"file_change":{"version":1,"verified":true,"path":"a.ts","added":1,"removed":1,"rows":[{"kind":"removed","old_line":1,"text":"return 41;"},{"kind":"added","new_line":1,"text":"return 42;"}]}});
