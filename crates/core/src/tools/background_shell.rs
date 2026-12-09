@@ -871,20 +871,7 @@ pub(crate) fn start_brush(
             }
         };
         let output = match result {
-            Ok(Ok(out)) => {
-                let success = !out.timed_out && (out.exit_code == 0 || out.exit_code == 141);
-                json!({
-                    "stdout": out.stdout,
-                    "stderr": out.stderr,
-                    "exit_code": out.exit_code,
-                    "success": success,
-                    "timed_out": out.timed_out,
-                    "shell": shell,
-                    "stdout_truncated": out.stdout_truncated,
-                    "stderr_truncated": out.stderr_truncated,
-                    "duration_ms": out.duration_ms,
-                })
-            }
+            Ok(Ok(out)) => brush_output_to_json(out, &shell),
             Ok(Err(error)) => json!({"is_error":true,"error":format!("{error:#}")}),
             Err(_) => json!({"is_error":true,"error":"brush background thread exited unexpectedly"}),
         };
@@ -955,8 +942,8 @@ pub fn request_background(root: &Path, session: &str) -> Result<()> {
 
 /// Aborts a foreground call's process when the turn drops it.
 type ForegroundResult = Result<(Value, Option<super::bash_process::ShellCapture>)>;
-struct AbortOnDrop(Option<tokio::task::JoinHandle<ForegroundResult>>);
-impl Drop for AbortOnDrop {
+struct AbortOnDrop<T>(Option<tokio::task::JoinHandle<T>>);
+impl<T> Drop for AbortOnDrop<T> {
     fn drop(&mut self) {
         if let Some(handle) = self.0.take() {
             handle.abort();
@@ -1030,33 +1017,63 @@ enum Reason {
     Timeout,
 }
 
-pub(super) async fn run_foreground(
-    mut command: Command,
+/// Managed foreground session context `(data_root, session_id, uuid)` when running
+/// inside an owning UUID engine session.
+pub(super) fn managed_session_context() -> Option<(PathBuf, String, uuid::Uuid)> {
+    CONTEXT
+        .try_with(Clone::clone)
+        .ok()
+        .flatten()
+        .and_then(|(root, session)| {
+            uuid::Uuid::parse_str(&session)
+                .ok()
+                .map(|id| (root, session, id))
+        })
+}
+
+pub(super) fn has_managed_session() -> bool {
+    managed_session_context().is_some()
+}
+
+/// Outcome of a foreground `brush` invocation: either completed within the
+/// foreground timeout, or promoted to a managed background task.
+pub(super) enum ForegroundBrushOutcome {
+    Completed(super::brush_shell::BrushOutput),
+    Promoted(Value),
+}
+
+struct TerminateBrushOnDrop(Option<std::sync::Arc<super::brush_shell::BrushJob>>);
+
+impl Drop for TerminateBrushOnDrop {
+    fn drop(&mut self) {
+        if let Some(job) = self.0.take() {
+            job.terminate();
+        }
+    }
+}
+
+/// Shared managed-foreground lifecycle: runs `spawn_runner` with live log files,
+/// waits up to `timeout` (or Ctrl+B `background-now`), and either returns the
+/// finished payload `T` or promotes the still-running task into a durable
+/// background task (`timed_out_to_background: true`).
+async fn run_foreground_managed<T, Spawn, FormatBg>(
+    root: PathBuf,
+    session: String,
+    session_uuid: uuid::Uuid,
     timeout: Duration,
-    shell: &str,
     description: &str,
     command_text: &str,
-    guard: Option<crate::services::wsl::Guard>,
-) -> Result<Value> {
-    // Managed shells belong to a UUID session; anything else runs as before.
-    let Some((root, session, id)) =
-        CONTEXT
-            .try_with(Clone::clone)
-            .ok()
-            .flatten()
-            .and_then(|(root, session)| {
-                uuid::Uuid::parse_str(&session)
-                    .ok()
-                    .map(|id| (root, session, id))
-            })
-    else {
-        let _guard = guard;
-        return super::bash_process::run(&mut command, timeout, shell).await;
-    };
-    // A delegated child's background tasks are reported and stopped by the
-    // delegation owner that started it, so this path is the same for every
-    // managed session.
-    let session_directory = root.join("tasks/shell").join(id.to_string());
+    spawn_runner: Spawn,
+    format_background_result: FormatBg,
+) -> Result<std::result::Result<T, Value>>
+where
+    T: Send + 'static,
+    Spawn: FnOnce(
+        (PathBuf, PathBuf),
+    ) -> tokio::task::JoinHandle<Result<T>>,
+    FormatBg: FnOnce(T) -> Value + Send + 'static,
+{
+    let session_directory = root.join("tasks/shell").join(session_uuid.to_string());
     let log_dir = format!("fg-{}", uuid::Uuid::new_v4());
     let directory = session_directory.join(&log_dir);
     std::fs::create_dir_all(&directory)?;
@@ -1073,30 +1090,15 @@ pub(super) async fn run_foreground(
     let started_at = std::time::Instant::now();
     let started_ms = chrono::Utc::now().timestamp_millis();
     let logs = (directory.join("stdout.log"), directory.join("stderr.log"));
-    let shell_name = shell.to_owned();
-    let mut running = AbortOnDrop(Some(tokio::spawn(crate::foreground::inherit(async move {
-        let _guard = guard;
-        // A managed call carries no timeout inside the capture: the poll loop
-        // below hands the process to the model as a background task, so a
-        // foreground timeout never kills what the command has already achieved.
-        super::bash_process::run_logged_with_capture(
-            &mut command,
-            None,
-            &shell_name,
-            Some(logs),
-            None,
-        )
-        .await
-    }))));
+    let mut running = AbortOnDrop(Some(spawn_runner(logs)));
     let reason = loop {
         let handle = running.0.as_mut().context("Shell task missing")?;
         tokio::select! {
             result = handle => {
                 running.0 = None;
                 let _ = std::fs::remove_dir_all(&directory);
-                let (value, capture) = result.context("Shell task stopped")??;
-                super::bash_process::publish_capture(capture);
-                return Ok(value);
+                let completed = result.context("Shell task stopped")??;
+                return Ok(Ok(completed));
             }
             _ = tokio::time::sleep(Duration::from_millis(100)) => {
                 let requested = std::fs::metadata(&signal)
@@ -1118,15 +1120,9 @@ pub(super) async fn run_foreground(
         &session,
     )?;
     let id = task["id"].as_str().context("Task ID missing")?.to_string();
-    // The task ID directory stays as the marker that makes blocking TaskGet wait
-    // for a managed shell; ownership metadata goes where the common directory
-    // resolver looks, which for a promoted call is its `fg-` log directory.
     let lease = match initialize_promotion(&root, &session, &id, &session_directory, &directory) {
         Ok(lease) => lease,
         Err(error) => {
-            // The foreground call is already running and cannot be promoted:
-            // stop the exact process tree it owns instead of leaving it behind
-            // a failed record.
             if let Some(handle) = running.0.take() {
                 handle.abort();
                 let _ = handle.await;
@@ -1142,8 +1138,6 @@ pub(super) async fn run_foreground(
         done: false,
     };
     let mut handle = running.0.take().context("Shell task missing")?;
-    // The completion task below owns `directory`; the timeout result still
-    // reads the same logs.
     let log_directory = directory.clone();
     tokio::spawn(async move {
         let _lease = lease;
@@ -1156,7 +1150,7 @@ pub(super) async fn run_foreground(
             }
         };
         let output = match result {
-            Ok(Ok((output, _))) => output,
+            Ok(Ok(done)) => format_background_result(done),
             Ok(Err(error)) => json!({"is_error":true,"error":format!("{error:#}")}),
             Err(error) => json!({"is_error":true,"error":format!("{error}")}),
         };
@@ -1167,15 +1161,11 @@ pub(super) async fn run_foreground(
         };
         completion.finish(status, output);
     });
-    // The foreground timeout no longer kills the process: it is handed to the
-    // model as a background task that keeps running, together with the output
-    // captured so far, so a long build survives the timeout.
     if matches!(reason, Reason::Timeout) {
         let millis = timeout.as_millis() as u64;
-        // The task is already running: an unreadable log must never cost its ID.
         let stdout = super::limit_output(&tail_or_empty(&log_directory.join("stdout.log")));
         let stderr = super::limit_output(&tail_or_empty(&log_directory.join("stderr.log")));
-        return Ok(json!({
+        return Ok(Err(json!({
             "task_id":id,
             "status":"running",
             "backgrounded":true,
@@ -1184,11 +1174,123 @@ pub(super) async fn run_foreground(
             "stdout":stdout,
             "stderr":stderr,
             "message":format!("The command was still running after {millis} ms, so it moved to the background and keeps running. Its output so far is in stdout/stderr. Continue other work or end your turn (call no more tools) — you will be automatically notified with `<output-file>` when it finishes. Do NOT call TaskGet(block: true) to wait, and never run a foreground `sleep`, `Start-Sleep`, `timeout /t` or a sleep loop to wait; read `<output-file>` after the notification, or use Monitor for live filtering. TaskStop cancels it.")
-        }));
+        })));
     }
-    Ok(
-        json!({"task_id":id,"status":"running","backgrounded":true,"message":"The user moved this command to the background; it keeps running. Continue other work or end your turn (call no more tools) — you will be automatically notified with `<output-file>` when it finishes. Do NOT call TaskGet to wait or poll, and never run a foreground `sleep` or sleep loop to wait. Read `<output-file>` after the notification, or use Monitor for live filtering. TaskStop cancels it."}),
+    Ok(Err(json!({
+        "task_id":id,
+        "status":"running",
+        "backgrounded":true,
+        "message":"The user moved this command to the background; it keeps running. Continue other work or end your turn (call no more tools) — you will be automatically notified with `<output-file>` when it finishes. Do NOT call TaskGet to wait or poll, and never run a foreground `sleep` or sleep loop to wait. Read `<output-file>` after the notification, or use Monitor for live filtering. TaskStop cancels it."
+    })))
+}
+
+pub(super) async fn run_foreground(
+    mut command: Command,
+    timeout: Duration,
+    shell: &str,
+    description: &str,
+    command_text: &str,
+    guard: Option<crate::services::wsl::Guard>,
+) -> Result<Value> {
+    // Managed shells belong to a UUID session; anything else runs as before.
+    let Some((root, session, id)) = managed_session_context() else {
+        let _guard = guard;
+        return super::bash_process::run(&mut command, timeout, shell).await;
+    };
+    let shell_name = shell.to_owned();
+    match run_foreground_managed(
+        root,
+        session,
+        id,
+        timeout,
+        description,
+        command_text,
+        move |logs| {
+            tokio::spawn(crate::foreground::inherit(async move {
+                let _guard = guard;
+                super::bash_process::run_logged_with_capture(
+                    &mut command,
+                    None,
+                    &shell_name,
+                    Some(logs),
+                    None,
+                )
+                .await
+            }))
+        },
+        |(output, _)| output,
     )
+    .await?
+    {
+        Ok((value, capture)) => {
+            super::bash_process::publish_capture(capture);
+            Ok(value)
+        }
+        Err(promoted) => Ok(promoted),
+    }
+}
+
+fn brush_output_to_json(out: super::brush_shell::BrushOutput, shell: &str) -> Value {
+    let success = !out.timed_out && (out.exit_code == 0 || out.exit_code == 141);
+    json!({
+        "stdout": out.stdout,
+        "stderr": out.stderr,
+        "exit_code": out.exit_code,
+        "success": success,
+        "timed_out": out.timed_out,
+        "shell": shell,
+        "stdout_truncated": out.stdout_truncated,
+        "stderr_truncated": out.stderr_truncated,
+        "duration_ms": out.duration_ms,
+    })
+}
+
+/// Runs an in-process `brush` foreground command with managed timeout-to-background
+/// promotion when inside a UUID session, falling back to bounded `brush_shell::execute`
+/// outside a managed session.
+pub(super) async fn run_foreground_brush(
+    command: &str,
+    cwd: PathBuf,
+    timeout: Duration,
+    env_script: Option<String>,
+    shell: &str,
+    description: &str,
+) -> Result<ForegroundBrushOutcome> {
+    let Some((root, session, id)) = managed_session_context() else {
+        let out = super::brush_shell::execute(command, &cwd, timeout, env_script.as_deref()).await?;
+        return Ok(ForegroundBrushOutcome::Completed(out));
+    };
+    let cmd_owned = command.to_owned();
+    let shell_name = shell.to_owned();
+    match run_foreground_managed(
+        root,
+        session,
+        id,
+        timeout,
+        description,
+        command,
+        move |logs| {
+            let spawn_res = super::brush_shell::spawn_background_thread(
+                cmd_owned, cwd, None, env_script, logs, None,
+            );
+            tokio::spawn(async move {
+                let bg = spawn_res?;
+                let mut guard = TerminateBrushOnDrop(bg.job);
+                let out = bg
+                    .rx
+                    .await
+                    .map_err(|_| anyhow::anyhow!("brush foreground task exited unexpectedly"))??;
+                guard.0 = None;
+                Ok(out)
+            })
+        },
+        move |out| brush_output_to_json(out, &shell_name),
+    )
+    .await?
+    {
+        Ok(out) => Ok(ForegroundBrushOutcome::Completed(out)),
+        Err(promoted) => Ok(ForegroundBrushOutcome::Promoted(promoted)),
+    }
 }
 
 /// The outcome of stopping the managed shells one session left running.
@@ -3423,6 +3525,63 @@ setInterval(() => {}, 10000);
         .await
         .unwrap();
         assert!(kept["stdout"].as_str().unwrap().contains("kept"));
+    }
+
+    #[tokio::test]
+    async fn a_foreground_brush_call_that_reaches_its_timeout_moves_to_the_background_and_clamps_large_timeout() {
+        crate::config::OrchestrationConfig::init_global().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let session = uuid::Uuid::new_v4().to_string();
+
+        // 1. A >600000 ms foreground timeout in a managed session is clamped to 600000 ms instead of failing.
+        let clamped = scope(
+            Some((root.path().into(), session.clone())),
+            crate::tools::tool_bash_async(
+                json!({
+                    "command": "echo clamped_ok",
+                    "shell": "brush",
+                    "timeout": 900_000
+                }),
+                &root.path().to_string_lossy(),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(clamped["exit_code"], 0, "{clamped}");
+        assert!(clamped["stdout"].as_str().unwrap_or_default().contains("clamped_ok"));
+
+        // 2. A foreground brush call that reaches its timeout moves to the background and finishes.
+        let moved = scope(
+            Some((root.path().into(), session.clone())),
+            crate::tools::tool_bash_async(
+                json!({
+                    "command": "echo brush_early; node -e \"setTimeout(()=>console.log('brush_late'),1500)\"",
+                    "shell": "brush",
+                    "timeout": 400
+                }),
+                &root.path().to_string_lossy(),
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(moved["backgrounded"], true, "{moved}");
+        assert_eq!(moved["timed_out_to_background"], true, "{moved}");
+        assert_eq!(moved["timeout_ms"], 400, "{moved}");
+        let id = moved["task_id"].as_str().unwrap();
+        let finished = wait_until(
+            root.path(),
+            &session,
+            id,
+            "brush background completion",
+            |value| value["status"] != "running",
+        )
+        .await;
+        assert_eq!(finished["status"], "completed", "{finished}");
+        assert!(
+            mentions(&finished, "stdout", "brush_early")
+                && mentions(&finished, "stdout", "brush_late"),
+            "{finished}"
+        );
     }
 
     /// The foreground timeout hands the still-running process to the model as

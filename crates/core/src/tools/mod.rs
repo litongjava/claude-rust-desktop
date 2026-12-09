@@ -2090,10 +2090,23 @@ pub(crate) async fn tool_bash_async(
         None => default_bash_timeout_secs() * 1000,
     };
     let max_ms = if background { 86_400_000 } else { 600_000 };
-    anyhow::ensure!(
-        timeout_ms <= max_ms,
-        "Bash timeout must be at most {max_ms} milliseconds"
-    );
+    // In a managed session, a foreground call automatically moves to the
+    // background on timeout instead of killing the process. Clamping a
+    // >600000 ms foreground timeout (up to the 24h ceiling) avoids rejecting
+    // long build commands up front.
+    let timeout_ms = if !background
+        && timeout_ms > max_ms
+        && timeout_ms <= 86_400_000
+        && background_shell::has_managed_session()
+    {
+        max_ms
+    } else {
+        anyhow::ensure!(
+            timeout_ms <= max_ms,
+            "Bash timeout must be at most {max_ms} milliseconds (for longer runs set run_in_background: true or omit timeout to auto-background on timeout)"
+        );
+        timeout_ms
+    };
     let timeout = std::time::Duration::from_millis(timeout_ms);
     let settings = background_shell::shell_settings()?;
     let pinned = bash_process::OBSERVATION.try_with(|_| ()).is_ok();
@@ -2249,13 +2262,25 @@ pub(crate) async fn tool_bash_async(
             _ => cwd.to_owned(),
         };
         let env_script = background_shell::session_environment()?;
-        let out = brush_shell::execute(
+        let description = input["description"]
+            .as_str()
+            .filter(|text| !text.trim().is_empty())
+            .unwrap_or(command);
+        let out = match background_shell::run_foreground_brush(
             command,
-            Path::new(&safe_cwd),
+            PathBuf::from(&safe_cwd),
             timeout,
-            env_script.as_deref(),
+            env_script,
+            display_shell,
+            description,
         )
-        .await?;
+        .await?
+        {
+            background_shell::ForegroundBrushOutcome::Completed(out) => out,
+            background_shell::ForegroundBrushOutcome::Promoted(promoted) => {
+                return Ok(annotate(promoted));
+            }
+        };
         let success = !out.timed_out && (out.exit_code == 0 || out.exit_code == 141);
         let stderr = if out.timed_out && is_unfiltered_recursive_grep(command) {
             format!(

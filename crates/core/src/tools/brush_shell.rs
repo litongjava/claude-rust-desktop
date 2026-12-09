@@ -199,48 +199,13 @@ fn run_exec_role(args: &[OsString]) -> i32 {
             _ => None,
         };
         super::brush_mcp::scope(bridge_ctx, async move {
-            let launcher = JobProcessLauncher { job: None };
-            let mut builder = Shell::builder_with_extensions::<BrushExtensions>()
-                .shell_name("brush".to_string())
-                .process_launcher(launcher)
-                .profile(ProfileLoadBehavior::Skip)
-                .rc(RcLoadBehavior::Skip)
-                .working_dir(cwd)
-                .default_builtins(brush_builtins::BuiltinSet::BashMode);
-            if pipefail {
-                builder = builder.enable_option("pipefail");
-            }
-            let existing = brush_builtins::default_builtins::<BrushExtensions>(
-                brush_builtins::BuiltinSet::BashMode,
-            );
-            let bundled = bundled_utility_names();
-            for name in &bundled {
-                if !existing.contains_key(name) {
-                    builder = builder.builtin(name.clone(), Registration::of::<BundledCoreutil>());
-                }
-            }
-            for name in DC_TOOL_BUILTINS {
-                builder = builder.builtin(name, Registration::of::<DcToolBuiltin>());
-            }
-            for name in mcp_command_names_for_shell(&existing, &bundled) {
-                builder = builder.builtin(name, Registration::of::<McpToolBuiltin>());
-            }
-            let mut shell = match builder.build().await {
+            let mut shell = match build_brush_shell(cwd, None, pipefail, true).await {
                 Ok(s) => s,
                 Err(err) => {
-                    eprintln!("brush: failed to initialize shell: {err}");
+                    eprintln!("brush: {err}");
                     return 1;
                 }
             };
-            for key in [
-                super::brush_mcp::BRUSH_MCP_ADDR_ENV,
-                super::brush_mcp::BRUSH_MCP_TOKEN_ENV,
-                "DEEPSEEK_CODE_WORKER_TOKEN",
-                "DEEPSEEK_CODE_WORKER_URL",
-                "DEEPSEEK_CODE_BRIDGE_TOKEN",
-            ] {
-                let _ = shell.env_mut().unset(key);
-            }
             match shell.run_dash_c_command(script).await {
                 Ok(res) => u8::from(res.exit_code) as i32,
                 Err(err) => {
@@ -1216,6 +1181,59 @@ impl BackgroundBrush {
     }
 }
 
+async fn build_brush_shell(
+    cwd: PathBuf,
+    job: Option<Arc<BrushJob>>,
+    pipefail: bool,
+    force_bundled_coreutils: bool,
+) -> Result<Shell<BrushExtensions>> {
+    let launcher = JobProcessLauncher { job };
+    let mut builder = Shell::builder_with_extensions::<BrushExtensions>()
+        .shell_name("brush".to_string())
+        .process_launcher(launcher)
+        .profile(ProfileLoadBehavior::Skip)
+        .rc(RcLoadBehavior::Skip)
+        .working_dir(cwd)
+        .default_builtins(brush_builtins::BuiltinSet::BashMode);
+    if pipefail {
+        builder = builder.enable_option("pipefail");
+    }
+    let existing = brush_builtins::default_builtins::<BrushExtensions>(
+        brush_builtins::BuiltinSet::BashMode,
+    );
+    let bundled = if force_bundled_coreutils || BUNDLED_COREUTILS_ENABLED.load(Ordering::Acquire) {
+        let names = bundled_utility_names();
+        for name in &names {
+            if !existing.contains_key(name) {
+                builder = builder.builtin(name.clone(), Registration::of::<BundledCoreutil>());
+            }
+        }
+        names
+    } else {
+        Vec::new()
+    };
+    for name in DC_TOOL_BUILTINS {
+        builder = builder.builtin(name, Registration::of::<DcToolBuiltin>());
+    }
+    for name in mcp_command_names_for_shell(&existing, &bundled) {
+        builder = builder.builtin(name, Registration::of::<McpToolBuiltin>());
+    }
+    let mut shell = builder
+        .build()
+        .await
+        .map_err(|e| anyhow!("Failed to initialize brush shell: {e}"))?;
+    for key in [
+        super::brush_mcp::BRUSH_MCP_ADDR_ENV,
+        super::brush_mcp::BRUSH_MCP_TOKEN_ENV,
+        "DEEPSEEK_CODE_WORKER_TOKEN",
+        "DEEPSEEK_CODE_WORKER_URL",
+        "DEEPSEEK_CODE_BRIDGE_TOKEN",
+    ] {
+        let _ = shell.env_mut().unset(key);
+    }
+    Ok(shell)
+}
+
 /// Spawn a dedicated internal OS thread running `brush-core` with its own Job Object,
 /// teeing stdout/stderr live into `logs`.
 pub(crate) fn spawn_background_thread(
@@ -1230,6 +1248,7 @@ pub(crate) fn spawn_background_thread(
     let job_for_thread = job.clone();
     let mcp_ctx = super::brush_mcp::current();
     let permissions = super::path_scope::permission_manager();
+    let allowed_roots = super::path_scope::allowed_roots();
     let (tx, rx) = tokio::sync::oneshot::channel();
     std::thread::Builder::new()
         .name("dcl-brush-bg".into())
@@ -1239,18 +1258,21 @@ pub(crate) fn spawn_background_thread(
                 .enable_all()
                 .build()
             {
-                Ok(rt) => rt.block_on(super::path_scope::with_permissions(
-                    permissions,
-                    super::brush_mcp::scope(
-                        mcp_ctx,
-                        execute_inner(
-                            &command,
-                            &cwd,
-                            timeout,
-                            env_script.as_deref(),
-                            Some(logs),
-                            stdin_file,
-                            job_for_thread,
+                Ok(rt) => rt.block_on(super::path_scope::scope(
+                    allowed_roots,
+                    super::path_scope::with_permissions(
+                        permissions,
+                        super::brush_mcp::scope(
+                            mcp_ctx,
+                            execute_inner(
+                                &command,
+                                &cwd,
+                                timeout,
+                                env_script.as_deref(),
+                                Some(logs),
+                                stdin_file,
+                                job_for_thread,
+                            ),
                         ),
                     ),
                 )),
@@ -1308,39 +1330,7 @@ pub(crate) fn spawn_monitor_thread(
                 Ok(rt) => rt.block_on(super::path_scope::with_permissions(
                     permissions,
                     super::brush_mcp::scope(mcp_ctx, async move {
-                    let launcher = JobProcessLauncher {
-                        job: job_for_thread,
-                    };
-                    let mut builder = Shell::builder_with_extensions::<BrushExtensions>()
-                        .shell_name("brush".to_string())
-                        .process_launcher(launcher)
-                        .profile(ProfileLoadBehavior::Skip)
-                        .rc(RcLoadBehavior::Skip)
-                        .working_dir(cwd)
-                        .default_builtins(brush_builtins::BuiltinSet::BashMode)
-                        .enable_option("pipefail");
-                    let existing = brush_builtins::default_builtins::<BrushExtensions>(
-                        brush_builtins::BuiltinSet::BashMode,
-                    );
-                    let bundled = if BUNDLED_COREUTILS_ENABLED.load(Ordering::Acquire) {
-                        let names = bundled_utility_names();
-                        for name in &names {
-                            if !existing.contains_key(name) {
-                                builder =
-                                    builder.builtin(name.clone(), Registration::of::<BundledCoreutil>());
-                            }
-                        }
-                        names
-                    } else {
-                        Vec::new()
-                    };
-                    for name in DC_TOOL_BUILTINS {
-                        builder = builder.builtin(name, Registration::of::<DcToolBuiltin>());
-                    }
-                    for name in mcp_command_names_for_shell(&existing, &bundled) {
-                        builder = builder.builtin(name, Registration::of::<McpToolBuiltin>());
-                    }
-                    let mut shell = match builder.build().await {
+                    let mut shell = match build_brush_shell(cwd, job_for_thread, true, false).await {
                         Ok(s) => s,
                         Err(err) => {
                             let mut w = stderr_writer;
@@ -1348,13 +1338,6 @@ pub(crate) fn spawn_monitor_thread(
                             return 1;
                         }
                     };
-                    for key in [
-                        "DEEPSEEK_CODE_WORKER_TOKEN",
-                        "DEEPSEEK_CODE_WORKER_URL",
-                        "DEEPSEEK_CODE_BRIDGE_TOKEN",
-                    ] {
-                        let _ = shell.env_mut().unset(key);
-                    }
                     let files: Vec<(ShellFd, OpenFile)> = vec![
                         (OpenFiles::STDIN_FD, stdin_open),
                         (OpenFiles::STDOUT_FD, OpenFile::from(stdout_writer)),
@@ -1426,49 +1409,7 @@ async fn execute_inner(
     let stderr_task =
         tokio::task::spawn_blocking(move || read_bounded(stderr_reader, stderr_log));
 
-    let launcher = JobProcessLauncher { job: job.clone() };
-    let mut builder = Shell::builder_with_extensions::<BrushExtensions>()
-        .shell_name("brush".to_string())
-        .process_launcher(launcher)
-        .profile(ProfileLoadBehavior::Skip)
-        .rc(RcLoadBehavior::Skip)
-        .working_dir(cwd.to_path_buf())
-        .default_builtins(brush_builtins::BuiltinSet::BashMode)
-        .enable_option("pipefail");
-
-    let existing = brush_builtins::default_builtins::<BrushExtensions>(
-        brush_builtins::BuiltinSet::BashMode,
-    );
-    let bundled = if BUNDLED_COREUTILS_ENABLED.load(Ordering::Acquire) {
-        let names = bundled_utility_names();
-        for name in &names {
-            if !existing.contains_key(name) {
-                builder = builder.builtin(name.clone(), Registration::of::<BundledCoreutil>());
-            }
-        }
-        names
-    } else {
-        Vec::new()
-    };
-    for name in DC_TOOL_BUILTINS {
-        builder = builder.builtin(name, Registration::of::<DcToolBuiltin>());
-    }
-    for name in mcp_command_names_for_shell(&existing, &bundled) {
-        builder = builder.builtin(name, Registration::of::<McpToolBuiltin>());
-    }
-
-    let mut shell = builder
-        .build()
-        .await
-        .map_err(|e| anyhow!("Failed to initialize brush shell: {e}"))?;
-
-    for key in [
-        "DEEPSEEK_CODE_WORKER_TOKEN",
-        "DEEPSEEK_CODE_WORKER_URL",
-        "DEEPSEEK_CODE_BRIDGE_TOKEN",
-    ] {
-        let _ = shell.env_mut().unset(key);
-    }
+    let mut shell = build_brush_shell(cwd.to_path_buf(), job.clone(), true, false).await?;
 
     let files: Vec<(ShellFd, OpenFile)> = vec![
         (OpenFiles::STDIN_FD, stdin_open),
