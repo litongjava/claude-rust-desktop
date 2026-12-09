@@ -1532,6 +1532,24 @@ mod tests {
         assert_eq!(label("SSH", &save, None), "SSH(save test)");
         assert_eq!(label("SSH", &json!({"action":"list"}), None), "SSH(list)");
 
+        let ctx_search = json!({"query":"192.168.31.1","scope":"global","limit":10});
+        assert_eq!(
+            label("ContextSearch", &ctx_search, None),
+            "ContextSearch(192.168.31.1,global,10)"
+        );
+        assert_eq!(
+            text(&finished("ContextSearch", &ctx_search, "{}", false, None, None)),
+            ["● ContextSearch(192.168.31.1,global,10) (click to expand)"]
+        );
+        assert_eq!(
+            label("ContextSearch", &json!({"query":"192.168.31.1"}), None),
+            "ContextSearch(192.168.31.1)"
+        );
+        assert_eq!(
+            label("ContextSearch", &json!({"query":"192.168.31.1","scope":"project"}), None),
+            "ContextSearch(192.168.31.1,project)"
+        );
+
         let read = json!({"content":"1\tx\n2\ty","lines":2,"truncated":false}).to_string();
         let lines = text(&finished("Read", &json!({"file_path":"README.md"}), &read, false, None, None));
         assert_eq!(lines, ["● Read(README.md:1-2) (click to preview)"]);

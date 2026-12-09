@@ -668,6 +668,26 @@ pub(crate) fn tool_preview_in_workspace(name: &str, input: &Value, workspace: Op
         input["url"].as_str().map(single_line)
     } else if name == "WebSearch" {
         input["query"].as_str().map(|query| format!("\"{}\"", single_line(query)))
+    } else if name == "ContextSearch" {
+        let mut parts = Vec::new();
+        if let Some(query) = input["query"]
+            .as_str()
+            .map(single_line)
+            .filter(|s| !s.is_empty())
+        {
+            parts.push(query);
+        }
+        if let Some(scope) = input["scope"]
+            .as_str()
+            .map(single_line)
+            .filter(|s| !s.is_empty())
+        {
+            parts.push(scope);
+        }
+        if let Some(limit) = input["limit"].as_u64() {
+            parts.push(limit.to_string());
+        }
+        (!parts.is_empty()).then(|| parts.join(","))
     } else if name == "Python" {
         python_preview(input)
     } else if name == "CompactContext" {
