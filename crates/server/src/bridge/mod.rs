@@ -2638,14 +2638,17 @@ async fn memory_clear_handler(
 #[derive(Deserialize)]
 struct FsPathQuery {
     path: Option<String>,
-    /// `fs_tree`: number of directory levels to list (1..=10, default 10).
+    /// `fs_tree`: number of directory levels to list (1..=10, default 1).
     depth: Option<u32>,
     /// `fs_read`: read at most this many bytes as a raw preview (see `read_file_preview`).
     max_bytes: Option<u64>,
 }
 
-/// Default and maximum `depth` for `GET /api/filesystem/tree`.
+/// Maximum `depth` for `GET /api/filesystem/tree`.
 const FS_TREE_MAX_DEPTH: u32 = 10;
+/// Default `depth`: one level, so a request without `depth` (or without `path`,
+/// which lists the home directory) cannot walk a whole home tree.
+const FS_TREE_DEFAULT_DEPTH: u32 = 1;
 /// Upper bound for `max_bytes` on `GET /api/filesystem/read`.
 const FS_READ_PREVIEW_LIMIT: u64 = 16 * 1024 * 1024;
 /// Bytes inspected for NUL when classifying a preview as binary.
@@ -2706,8 +2709,9 @@ fn build_tree(dir_path: &str, max_depth: u32, visited: &mut Vec<String>) -> Resu
     Ok(serde_json::json!(children))
 }
 
-/// `GET /api/filesystem/tree?path=…&depth=…`. `depth` defaults to 10 and is clamped
-/// to 1..=10; `depth=1` lists only the direct entries of `path` (lazy loading).
+/// `GET /api/filesystem/tree?path=…&depth=…`. `depth` defaults to 1 (only the direct
+/// entries of `path`, for lazy loading) and is clamped to 1..=10. The walk runs on
+/// the blocking pool so a deep listing does not stall other requests.
 async fn fs_tree(Query(query): Query<FsPathQuery>) -> Result<Json<serde_json::Value>, StatusCode> {
     let path = query.path.unwrap_or_else(|| {
         dirs::home_dir()
@@ -2719,8 +2723,12 @@ async fn fs_tree(Query(query): Query<FsPathQuery>) -> Result<Json<serde_json::Va
         return Err(StatusCode::NOT_FOUND);
     }
 
-    let depth = query.depth.unwrap_or(FS_TREE_MAX_DEPTH).clamp(1, FS_TREE_MAX_DEPTH);
-    let tree = build_tree(&path, depth, &mut Vec::new()).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let depth = query.depth.unwrap_or(FS_TREE_DEFAULT_DEPTH).clamp(1, FS_TREE_MAX_DEPTH);
+    let root = path.clone();
+    let tree = tokio::task::spawn_blocking(move || build_tree(&root, depth, &mut Vec::new()))
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     Ok(Json(serde_json::json!({ "success": true, "path": path, "tree": tree })))
 }
 

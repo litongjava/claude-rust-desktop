@@ -346,13 +346,15 @@ async fn test_fs_tree_depth_two_loads_one_more_level() {
 #[tokio::test]
 async fn test_fs_tree_default_and_clamped_depth() {
     let dir = sample_workspace();
-    // Default (no depth) keeps the eager 10-level listing.
-    let tree = tree_json(dir.path(), None).await;
-    let nested = tree_child(&tree_child(&tree, "src")["children"], "nested");
-    assert_eq!(tree_names(&nested["children"]), vec!["deep.txt"]);
+    // Default (no depth) lists one level, like depth=1.
+    let one = tree_json(dir.path(), Some(1)).await;
+    assert_eq!(tree_json(dir.path(), None).await, one);
     // Out-of-range values are clamped to 1..=10.
-    assert_eq!(tree_json(dir.path(), Some(0)).await, tree_json(dir.path(), Some(1)).await);
-    assert_eq!(tree_json(dir.path(), Some(99)).await, tree);
+    assert_eq!(tree_json(dir.path(), Some(0)).await, one);
+    let deepest = tree_json(dir.path(), Some(99)).await;
+    let nested = tree_child(&tree_child(&deepest, "src")["children"], "nested");
+    assert_eq!(tree_names(&nested["children"]), vec!["deep.txt"]);
+    assert_eq!(deepest, tree_json(dir.path(), Some(10)).await);
 }
 
 #[cfg(unix)]
@@ -362,7 +364,7 @@ async fn test_fs_tree_symlink_cycle_is_not_followed() {
     std::os::unix::fs::symlink(dir.path(), dir.path().join("src/loop")).unwrap();
     // The walk terminates: entries report symlink metadata, so the link is listed
     // but never descended into, and the visited set guards any other re-entry.
-    let tree = tree_json(dir.path(), None).await;
+    let tree = tree_json(dir.path(), Some(10)).await;
     let looped = tree_child(&tree_child(&tree, "src")["children"], "loop");
     assert_eq!(looped["is_dir"], false);
     assert!(looped.get("children").is_none());

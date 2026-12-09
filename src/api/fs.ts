@@ -41,7 +41,7 @@ async function fsRequest<T>(path: string, init: RequestInit, action: string): Pr
 }
 
 /**
- * List a directory. `depth` (Bridge default 10, clamped to 1..10) is the number of
+ * List a directory. `depth` (Bridge default 1, clamped to 1..10) is the number of
  * levels returned; directories at the last level have no `children` (not loaded).
  */
 export async function fsTree(dirPath?: string, depth?: number): Promise<FsTreeResponse> {

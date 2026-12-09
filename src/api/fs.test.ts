@@ -20,9 +20,16 @@ function stubFetch(response: () => Response = () => ok({ success: true, path: '/
 
 const authorized = expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer bridge-key' }) });
 
-// Both the legacy src/api.ts helpers and the src/api/fs.ts module talk to the Bridge.
+// src/api.ts re-exports the src/api/fs.ts helpers under their legacy names.
+it('keeps the legacy src/api.ts names pointing at the same helpers', () => {
+  expect(legacyApi.getFileSystemTree).toBe(fsTree);
+  expect(legacyApi.readFileContent).toBe(fsRead);
+  expect(legacyApi.writeFileContent).toBe(fsWrite);
+  expect(legacyApi.createFileOrDir).toBe(fsCreate);
+  expect(legacyApi.deleteFileOrDir).toBe(fsDelete);
+});
+
 const variants = [
-  { name: 'src/api.ts', tree: legacyApi.getFileSystemTree, read: legacyApi.readFileContent, write: legacyApi.writeFileContent, create: legacyApi.createFileOrDir, remove: legacyApi.deleteFileOrDir },
   { name: 'src/api/fs.ts', tree: fsTree, read: fsRead, write: fsWrite, create: fsCreate, remove: fsDelete },
 ];
 
