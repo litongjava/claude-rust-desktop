@@ -116,6 +116,18 @@ describe('collapsible tool-call groups', () => {
     expect(screen.getByRole('button', { name: /Bash · Step 2/ })).toHaveTextContent('Interrupted');
   });
 
+  it('reports recovered failures as a count instead of marking the whole group failed', () => {
+    const message = { role: 'assistant', content: '', toolCalls: [
+      command(1, { status: 'error', result: { stderr: 'shell unavailable', exit_code: 1 } }), command(2), command(3),
+    ] };
+    render(<WorkDetails message={message} index={0} live={false} />);
+    const group = screen.getByRole('button', { name: /^Ran commands/ });
+    expect(group).not.toHaveClass('text-red-500');
+    expect(group).toHaveTextContent('1 failed');
+    fireEvent.click(group);
+    expect(within(screen.getByRole('button', { name: /Bash · Step 1/ })).getByRole('img', { name: 'Failed' })).toBeInTheDocument();
+  });
+
   it('only changes presentation: the message and its steps are untouched', () => {
     const message = { role: 'assistant', content: 'x', toolCalls: [command(1)], processSteps: steps({ tool: 'c1' }, 'x') };
     const before = JSON.stringify(message);

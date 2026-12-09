@@ -111,8 +111,12 @@ const ToolCallGroupView = memo(function ToolCallGroupView({ conversationId, grou
   // null follows the group: open while it runs, collapsed once finished.
   const [userOpen, setUserOpen] = useState<boolean | null>(null);
   const open = userOpen ?? group.isExpanded;
-  const failed = group.status === 'failed';
-  const calls = group.items.filter(item => item.tool).length;
+  const toolItems = group.items.filter(item => item.tool);
+  const calls = toolItems.length;
+  const failedCount = toolItems.filter(item => item.status === 'failed').length;
+  // The run counts as failed only when it ended on a failed call; earlier
+  // failures that later calls recovered from are reported as a count.
+  const failed = group.status === 'failed' && toolItems[toolItems.length - 1]?.status === 'failed';
   return <div className="chat-tool-run my-1.5" data-group-status={group.status}>
     <button type="button" aria-controls={panelId} aria-expanded={open} onClick={() => setUserOpen(!open)}
       className={`flex max-w-full items-center gap-1.5 py-1 text-left text-[13px] ${failed ? 'text-red-500' : 'text-deepseek-textSecondary'} hover:text-deepseek-text`}>
@@ -121,6 +125,7 @@ const ToolCallGroupView = memo(function ToolCallGroupView({ conversationId, grou
       {calls > 1 && <span className="text-deepseek-textSecondary/70">· {calls}</span>}
       {group.status === 'running' && <span className="animate-pulse">{t('chatChrome.running')}</span>}
       {failed && <StatusDot status="error" />}
+      {!failed && failedCount > 0 && <span className="text-danger">· {t('toolPanel.failedCount', { n: failedCount })}</span>}
     </button>
     <GridDisclosure open={open} id={panelId}><div className="ml-[7px] space-y-0.5 pl-2">
       {group.items.map((item: ToolCallGroupItem, i: number) => {

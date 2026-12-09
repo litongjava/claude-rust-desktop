@@ -58,7 +58,7 @@ it('disables attachment editing and calls real steer/delete actions', () => {
   expect(screen.getByAltText('截图.png')).toBeTruthy();
   expect(screen.getByText('截图.png')).toBeTruthy();
   expect(screen.getByText('1.0 KB')).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', { name: 'Steer' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Steer now' }));
   fireEvent.click(screen.getByRole('button', { name: 'Delete queued message' }));
   expect(mutate.mock.calls.map(call => call[2])).toEqual(['steer', 'delete']);
 });
@@ -67,7 +67,7 @@ it('does not steer an idle execution or a paused queue', () => {
   useBusySendStore.getState().accept('a', item());
   const mutate = vi.spyOn(useBusySendStore.getState(), 'mutate').mockResolvedValue(true);
   const view = render(<QueueDock session="a" />);
-  const steer = screen.getByRole('button', { name: 'Steer' }) as HTMLButtonElement;
+  const steer = screen.getByRole('button', { name: 'Steer now' }) as HTMLButtonElement;
   expect(steer.disabled).toBe(true);
   fireEvent.click(steer);
   expect(mutate).not.toHaveBeenCalled();
@@ -112,4 +112,14 @@ it('does not show a failed read when nothing is queued', () => {
   useBusySendStore.setState({ queues: { a: { items: [], pending: [], paused: false, busy: [], error: 'Cannot reach the server.' } as never } });
   render(<QueueDock session="a" />);
   expect(screen.queryByRole('alert')).toBeNull();
+});
+
+it('labels each message with when it will be sent and hides Steer once steering', () => {
+  useBusySendStore.getState().accept('a', item());
+  const view = render(<QueueDock session="a" executing />);
+  expect(screen.getByText('Sends after this turn')).toBeTruthy();
+  useBusySendStore.getState().accept('a', { ...item(), mode: 'steer' });
+  view.rerender(<QueueDock session="a" executing />);
+  expect(screen.getByText('Joins the current turn')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Steer now' })).toBeNull();
 });

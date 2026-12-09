@@ -4,9 +4,11 @@ import { useBusySendStore } from '../../stores/useBusySendStore';
 import type { QueueItem } from '../../api/queue';
 import type { UserContent } from '../../utils/userContent';
 import { embeddedImageUrl } from '../../utils/userContent';
+import { useI18n } from '../../hooks/useI18n';
 import './QueueDock.css';
 
 function Preview({ content }: { content: UserContent }) {
+  const { t } = useI18n();
   if (typeof content === 'string') return <span className="queue-preview" title={content}>{content}</span>;
   const text = content.filter(block => block.type === 'text').map(block => block.text).join('\n');
   const attachments = content.filter(block => block.type !== 'text');
@@ -15,13 +17,14 @@ function Preview({ content }: { content: UserContent }) {
     {attachments.length > 0 && <span className="queue-attachments">{attachments.map((block, index) => {
     const url = embeddedImageUrl(block);
     return <span key={index} className="queue-attachment">
-      {url && <img src={url} alt={block.fileName || 'Queued image'} />}
-      <span className="queue-file-name" title={block.fileName}>{block.fileName || 'Image attachment'}</span>
+      {url && <img src={url} alt={block.fileName || t('queueDock.imageAlt')} />}
+      <span className="queue-file-name" title={block.fileName}>{block.fileName || t('queueDock.imageAttachment')}</span>
       {typeof block.size === 'number' && <span className="queue-status">{block.size < 1024 ? `${block.size} B` : `${(block.size / 1024).toFixed(1)} KB`}</span>}
     </span>;
   })}</span>}</span>;
 }
 function QueueRow({ session, item, busy, canSteer }: { session: string; item: QueueItem; busy: boolean; canSteer: boolean }) {
+  const { t } = useI18n();
   const [draft, setDraft] = useState<string | null>(null);
   const [conflict, setConflict] = useState(false);
   const [editRevision, setEditRevision] = useState(item.revision);
@@ -36,18 +39,18 @@ function QueueRow({ session, item, busy, canSteer }: { session: string; item: Qu
   return <div className="queue-row">
     <MessageSquare size={14} className="queue-icon" aria-hidden="true" />
     {draft !== null ? <div className="queue-editor">
-      <textarea aria-label="Edit queued message" value={draft} disabled={!editable} autoFocus onChange={e => setDraft(e.target.value)} onKeyDown={e => {
+      <textarea aria-label={t('queueDock.editAria')} value={draft} disabled={!editable} autoFocus onChange={e => setDraft(e.target.value)} onKeyDown={e => {
         if (e.nativeEvent.isComposing || e.keyCode === 229) return;
         if (e.key === 'Escape') { e.preventDefault(); setDraft(null); setConflict(false); }
         if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void save(); }
       }} />
-      {(conflict || !editable) && <span role="alert">Queue changed; draft retained. Copy it before closing.</span>}
-      <button onClick={() => { setDraft(null); setConflict(false); }}>Cancel edit</button>
+      {(conflict || !editable) && <span role="alert">{t('queueDock.conflict')}</span>}
+      <button onClick={() => { setDraft(null); setConflict(false); }}>{t('queueDock.cancelEdit')}</button>
     </div> : <Preview content={item.content} />}
-    <span className="queue-status">{busy ? 'Saving…' : item.state === 'claimed' ? 'Delivering…' : item.mode === 'steer' ? 'Steer' : ''}</span>
-    {draft === null && <button disabled={!editable || !textOnly} title={!textOnly ? 'Attachment messages cannot be edited' : 'Edit queued message'} aria-label="Edit queued message" onClick={() => { setEditRevision(item.revision); setDraft(text); }}>Edit</button>}
-    <button disabled={!editable || !canSteer || item.mode === 'steer'} title={!canSteer ? 'Steer requires an active execution and an unpaused queue' : 'Guide the current execution'} onClick={() => void useBusySendStore.getState().mutate(session, item, 'steer')}>Steer</button>
-    <button disabled={!editable} aria-label="Delete queued message" onClick={() => void useBusySendStore.getState().mutate(session, item, 'delete')}>×</button>
+    <span className={`queue-status ${item.mode === 'steer' ? 'queue-status-steer' : ''}`}>{t(busy ? 'queueDock.saving' : item.state === 'claimed' ? 'queueDock.delivering' : item.mode === 'steer' ? 'queueDock.statusSteer' : 'queueDock.statusQueued')}</span>
+    {draft === null && <button disabled={!editable || !textOnly} title={!textOnly ? t('queueDock.noEditAttachments') : t('queueDock.editAria')} aria-label={t('queueDock.editAria')} onClick={() => { setEditRevision(item.revision); setDraft(text); }}>{t('queueDock.edit')}</button>}
+    {item.mode !== 'steer' && <button className="queue-steer" disabled={!editable || !canSteer} title={t(canSteer ? 'queueDock.steerTitle' : 'queueDock.steerUnavailable')} onClick={() => void useBusySendStore.getState().mutate(session, item, 'steer')}>{t('queueDock.steer')}</button>}
+    <button disabled={!editable} aria-label={t('queueDock.delete')} title={t('queueDock.delete')} onClick={() => void useBusySendStore.getState().mutate(session, item, 'delete')}>×</button>
   </div>;
 }
 /** Queue polling: fast while a turn runs or messages wait, slow when idle. */
@@ -55,6 +58,7 @@ export const QUEUE_ACTIVE_POLL_MS = 1500;
 export const QUEUE_IDLE_POLL_MS = 30000;
 
 export default function QueueDock({ session, executing = false }: { session: string; executing?: boolean }) {
+  const { t } = useI18n();
   const queue = useBusySendStore(state => state.queues[session]);
   const [expanded, setExpanded] = useState(false);
   const items = queue?.items.filter(item => item.state === 'queued' || item.state === 'claimed') || [];
@@ -92,18 +96,18 @@ export default function QueueDock({ session, executing = false }: { session: str
   useEffect(() => { if (executing) wake.current(); }, [executing]);
   // Without queued messages a failed read changes nothing for the user.
   if (!count) return null;
-  return <section className="queue-dock" aria-label="Queued messages">
-    {count > 1 && <button className="queue-header" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>{expanded ? '▾' : '▸'} Queued ({count})</button>}
-    {queue?.paused && count > 0 && <button onClick={() => void useBusySendStore.getState().resume(session)}>Queue paused · Resume</button>}
+  return <section className="queue-dock" aria-label={t('queueDock.region')}>
+    {count > 1 && <button className="queue-header" aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>{expanded ? '▾' : '▸'} {t('queueDock.header', { count })}</button>}
+    {queue?.paused && count > 0 && <button onClick={() => void useBusySendStore.getState().resume(session)}>{t('queueDock.paused')}</button>}
     {queue?.error && <div role="alert">{queue.error}</div>}
     {(count <= 1 || expanded) && <div className="queue-rows">
       {items.map(item => <QueueRow key={item.id} session={session} item={item} busy={queue?.busy.includes(item.id) || false} canSteer={executing && !queue?.paused} />)}
       {pending.map(item => <div className="queue-row" key={item.requestId}>
         <MessageSquare size={14} className="queue-icon" aria-hidden="true" />
         <Preview content={item.content} />
-        <span className="queue-status">{item.status === 'sending' ? 'Sending…' : 'Failed'}</span>
+        <span className="queue-status">{t(item.status === 'sending' ? 'queueDock.sending' : 'queueDock.failed')}</span>
         {item.error && <span role="alert" title={item.error}>{item.error}</span>}
-        {item.status === 'failed' && <button onClick={() => void useBusySendStore.getState().retry(session, item.requestId)}>Retry</button>}
+        {item.status === 'failed' && <button onClick={() => void useBusySendStore.getState().retry(session, item.requestId)}>{t('queueDock.retry')}</button>}
       </div>)}
     </div>}
   </section>;

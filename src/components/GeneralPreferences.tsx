@@ -52,7 +52,7 @@ export default function GeneralPreferences({ chatFont }: { chatFont?: React.Reac
         <SettingsRow label={t('general.language')}><LanguagePicker /></SettingsRow>
         <SettingsRow label={t('general.busySend')} description={t('general.busySendDescription')}>
           <select aria-label={t('general.busySend')} className={control} value={settings.busySendBehavior} onChange={event => settings.update({ busySendBehavior: event.target.value as typeof settings.busySendBehavior })}>
-            <option value="queue">Queue</option><option value="steer">Steer</option>
+            <option value="queue">{t('queueDock.behaviorQueue')}</option><option value="steer">{t('queueDock.behaviorSteer')}</option>
           </select>
         </SettingsRow>
         <SettingsRow label={t('general.chatLinks')} description={t('general.chatLinksDescription')}>

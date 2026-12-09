@@ -1312,6 +1312,32 @@
     "copied": "已复制",
     "copyFailed": "复制失败",
     "noChanges": "没有改动。",
-    "diffTruncated": "差异已截断"
+    "diffTruncated": "差异已截断",
+    "failedCount": "{n} 个失败"
+  },
+  "queueDock": {
+    "region": "待发送消息",
+    "header": "待发送（{count}）",
+    "paused": "队列已暂停 · 继续",
+    "statusQueued": "本轮结束后发送",
+    "statusSteer": "将插入当前回合",
+    "saving": "保存中…",
+    "delivering": "发送中…",
+    "sending": "发送中…",
+    "failed": "发送失败",
+    "retry": "重试",
+    "edit": "编辑",
+    "editAria": "编辑待发送消息",
+    "noEditAttachments": "带附件的消息不能编辑",
+    "cancelEdit": "取消编辑",
+    "conflict": "队列已变化，草稿已保留，关闭前请先复制。",
+    "steer": "插入当前回合",
+    "steerTitle": "不等本轮结束，在下一步时把这条消息交给正在运行的回合",
+    "steerUnavailable": "只有回合正在运行且队列未暂停时才能插入",
+    "delete": "删除待发送消息",
+    "imageAlt": "待发送图片",
+    "imageAttachment": "图片附件",
+    "behaviorQueue": "排队，本轮结束后发送",
+    "behaviorSteer": "插入正在运行的回合"
   }
 }

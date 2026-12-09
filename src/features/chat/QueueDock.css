@@ -13,6 +13,8 @@
 .queue-file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .queue-attachment .queue-status { flex-shrink: 0; }
 .queue-status { opacity: .7; white-space: nowrap; }
+.queue-status-steer { opacity: 1; color: var(--accent-text, currentColor); }
+.queue-steer { color: var(--accent-text, currentColor); font-weight: 500; }
 .queue-row button { flex-shrink: 0; padding: 4px; }
 .queue-dock button:disabled { opacity: .4; cursor: not-allowed; }
 .queue-dock button:focus-visible, .queue-editor textarea:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }

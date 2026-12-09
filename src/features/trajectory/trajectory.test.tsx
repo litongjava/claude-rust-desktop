@@ -447,9 +447,10 @@ describe('work details and inspect', () => {
     message.processSteps = undefined;
     render(<WorkDetails message={message} index={1} live={false} />);
     const group = screen.getByRole('button', { name: /Ran commands · 2/ });
-    // The collapsed header stays quiet unless something failed.
-    expect(within(group).queryByRole('img', { name: 'Failed' }) !== null).toBe(failed);
-    expect(group.classList.contains('text-red-500')).toBe(failed);
+    // The run ended on a successful call, so an earlier failure is only counted.
+    expect(within(group).queryByRole('img', { name: 'Failed' })).toBeNull();
+    expect(group.classList.contains('text-red-500')).toBe(false);
+    expect(group.textContent?.includes('1 failed')).toBe(failed);
   });
   it('compact groups consecutive shell calls and keeps commentary visible', () => {
     useGeneralSettingsStore.getState().update({ workDetailsByMode: { ...useGeneralSettingsStore.getState().workDetailsByMode, chat: 'compact' } });

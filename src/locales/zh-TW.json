@@ -1312,6 +1312,32 @@
     "copied": "已複製",
     "copyFailed": "複製失敗",
     "noChanges": "沒有變更。",
-    "diffTruncated": "差異已截斷"
+    "diffTruncated": "差異已截斷",
+    "failedCount": "{n} 個失敗"
+  },
+  "queueDock": {
+    "region": "待傳送訊息",
+    "header": "待傳送（{count}）",
+    "paused": "佇列已暫停 · 繼續",
+    "statusQueued": "本輪結束後傳送",
+    "statusSteer": "將插入目前回合",
+    "saving": "儲存中…",
+    "delivering": "傳送中…",
+    "sending": "傳送中…",
+    "failed": "傳送失敗",
+    "retry": "重試",
+    "edit": "編輯",
+    "editAria": "編輯待傳送訊息",
+    "noEditAttachments": "含附件的訊息無法編輯",
+    "cancelEdit": "取消編輯",
+    "conflict": "佇列已變更，草稿已保留，關閉前請先複製。",
+    "steer": "插入目前回合",
+    "steerTitle": "不等本輪結束，在下一步時把這則訊息交給正在執行的回合",
+    "steerUnavailable": "只有回合正在執行且佇列未暫停時才能插入",
+    "delete": "刪除待傳送訊息",
+    "imageAlt": "待傳送圖片",
+    "imageAttachment": "圖片附件",
+    "behaviorQueue": "排隊，本輪結束後傳送",
+    "behaviorSteer": "插入正在執行的回合"
   }
 }

@@ -1312,6 +1312,32 @@
     "copied": "Copied",
     "copyFailed": "Copy failed",
     "noChanges": "No changes.",
-    "diffTruncated": "Diff truncated"
+    "diffTruncated": "Diff truncated",
+    "failedCount": "{n} failed"
+  },
+  "queueDock": {
+    "region": "Queued messages",
+    "header": "Queued ({count})",
+    "paused": "Queue paused · Resume",
+    "statusQueued": "Sends after this turn",
+    "statusSteer": "Joins the current turn",
+    "saving": "Saving…",
+    "delivering": "Delivering…",
+    "sending": "Sending…",
+    "failed": "Failed",
+    "retry": "Retry",
+    "edit": "Edit",
+    "editAria": "Edit queued message",
+    "noEditAttachments": "Attachment messages cannot be edited",
+    "cancelEdit": "Cancel edit",
+    "conflict": "Queue changed; draft retained. Copy it before closing.",
+    "steer": "Steer now",
+    "steerTitle": "Send this to the running turn at its next step instead of waiting for it to finish",
+    "steerUnavailable": "Steer requires an active execution and an unpaused queue",
+    "delete": "Delete queued message",
+    "imageAlt": "Queued image",
+    "imageAttachment": "Image attachment",
+    "behaviorQueue": "Queue until the turn ends",
+    "behaviorSteer": "Steer the running turn"
   }
 }
