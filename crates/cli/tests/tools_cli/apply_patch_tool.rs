@@ -243,6 +243,44 @@ fn write_mixed_tree(workspace: &Path) {
 }
 
 #[tokio::test]
+async fn unread_patch_tells_the_model_to_read_the_file_before_retrying() {
+    let patch = json!({"patch": "*** Begin Patch\n*** Update File: edit.txt\n@@\n-old\n+new\n*** End Patch"});
+    let env = start(vec![
+        ("ApplyPatch", patch.clone()),
+        ("Read", json!({"file_path": "edit.txt"})),
+        ("ApplyPatch", patch),
+    ])
+    .await;
+    let path = env.workspace.join("edit.txt");
+    std::fs::write(&path, "old\n").unwrap();
+    tool_loading::enable(&env.data, &["ApplyPatch"]);
+    let output = run(&env, "update edit.txt", &["accept-edits"]).await;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let requests = env.fixture.requests.lock().unwrap();
+    let definition = requests[0]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| &tool["function"])
+        .find(|function| function["name"] == "ApplyPatch")
+        .unwrap();
+    assert!(definition["description"]
+        .as_str()
+        .unwrap()
+        .contains("First call `Read`"));
+    let error = last_tool_output(&requests[1]).expect("rejected patch result");
+    assert!(
+        error.contains("edit.txt") && error.contains("Call Read"),
+        "{error}"
+    );
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "new\n");
+}
+
+#[tokio::test]
 async fn mixed_patch_applies_through_the_engine_and_persists_one_call() {
     let env = start(vec![
         (
@@ -291,12 +329,19 @@ async fn mixed_patch_applies_through_the_engine_and_persists_one_call() {
     // counts and unresolved state but not the bulk per-file diff rows.
     let requests = env.fixture.requests.lock().unwrap();
     let model_output = last_tool_output(&requests[2]).expect("tool message");
-    let model_value = tool_json(&Value::String(model_output));
-    assert_eq!(model_value["applied"].as_array().unwrap().len(), 4);
-    assert!(model_value["file_change"].is_null());
-    for change in model_value["changes"].as_array().unwrap() {
-        assert!(change.get("file_change").is_none(), "{change}");
-    }
+    let workspace = env.workspace.canonicalize().unwrap();
+    let path = |file: &str| workspace.join(file).display().to_string();
+    assert_eq!(
+        model_output.lines().collect::<Vec<_>>(),
+        [
+            "Applied 4 change(s): 1 added, 1 updated, 1 deleted, 1 moved".to_owned(),
+            "Applied:".to_owned(),
+            format!("- added: {}", path("sub/added.txt")),
+            format!("- updated: {}", path("edit.txt")),
+            format!("- deleted: {}", path("del.txt")),
+            format!("- moved: {} -> {}", path("move.txt"), path("moved.txt")),
+        ]
+    );
     drop(requests);
 
     // The persisted record (what the UI/rewind reads) keeps the diff metadata.

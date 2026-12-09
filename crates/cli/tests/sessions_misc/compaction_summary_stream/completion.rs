@@ -325,7 +325,7 @@ impl Gateway {
             terminal.wait_output(b"Finished.", true).await;
             terminal.wait_output(b"done", true).await;
             Self::submit(&mut terminal, "/compact").await;
-            let saved = b"messages summarized;";
+            let saved = b"records compacted;";
             terminal.wait_output(saved, true).await;
             // Slash output temporarily releases the editor. Wait for the new
             // input row and status footer before sending the next user's text.
@@ -466,12 +466,30 @@ async fn compaction_accounting_matrix() {
                 let estimate = |body: &Value| {
                     ContextUsage::from_body(protocol.api(), body, None, 0).estimated_input_tokens
                 };
-                let before = if measured {
+                let before = if native {
+                    // Every case has a main turn. Its tools and system prompt are
+                    // absent from /compact, but included in the context estimate.
+                    let main = &calls.iter().find(|(kind, _)| kind == "turn").unwrap().1;
+                    let host = ContextUsage::from_body(protocol.api(), main, None, 0);
+                    let history = ContextUsage::from_body(protocol.api(), compact, None, 0);
+                    let compact_prompt = compact["instructions"].as_str().unwrap().len().div_ceil(3) as u64;
+                    let rows = if measured {
+                        31_000u64.saturating_sub(compact_prompt)
+                    } else {
+                        history.history.estimated_tokens
+                    };
+                    Some(
+                        rows + host.instructions.estimated_tokens
+                            + host.tools.estimated_tokens
+                            + host.output_schema.estimated_tokens,
+                    )
+                } else if measured {
                     Some(31_000)
                 } else {
                     estimate(compact)
                 };
                 assert!(before.is_some(), "{case}");
+                assert_eq!(report.input_tokens_measured, measured && !native, "{case}");
                 assert_eq!(report.context_tokens_before, before, "{case}");
                 let (kind, body) = calls.last().unwrap();
                 assert_eq!(kind, "turn", "{case}");

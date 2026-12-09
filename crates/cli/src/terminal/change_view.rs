@@ -24,6 +24,7 @@ pub enum Style {
     AddedWord,
     RemovedGutter,
     AddedGutter,
+    TranscriptGutter { added: bool },
 }
 #[derive(Clone, Debug)]
 pub struct Span {
@@ -166,9 +167,19 @@ fn painted(
     }
     result
 }
+fn gutter_foreground(added: bool, theme: u8) -> &'static str {
+    let style = if added {
+        Style::AddedGutter
+    } else {
+        Style::RemovedGutter
+    };
+    let code = codes(style, theme);
+    code.split_once(";48;").map_or(code, |(fg, _)| fg)
+}
 fn codes(style: Style, theme: u8) -> &'static str {
     if theme >= 4 {
         return match style {
+            Style::TranscriptGutter { added } => gutter_foreground(added, theme),
             Style::TerminalDefault | Style::CommandContinuation => "0;39;49",
             Style::Body | Style::TranscriptBody => "39",
             Style::Muted => "90",
@@ -201,6 +212,7 @@ fn codes(style: Style, theme: u8) -> &'static str {
     }
     if theme % 2 == 1 {
         return match style {
+            Style::TranscriptGutter { added } => gutter_foreground(added, theme),
             Style::TerminalDefault | Style::CommandContinuation => "0;39;49",
             Style::Body | Style::TranscriptBody => "38;2;32;32;32",
             Style::Muted => "38;2;102;102;102",
@@ -208,7 +220,8 @@ fn codes(style: Style, theme: u8) -> &'static str {
             Style::Failure => "38;2;176;32;32",
             Style::ToolName => "38;2;24;90;188",
             Style::Done => "38;2;102;102;102;9",
-            Style::Current | Style::CurrentTodo => "38;2;32;32;32;1",
+            Style::CurrentTodo => "39;1",
+            Style::Current => "38;2;32;32;32;1",
             Style::Removed => "38;2;32;32;32;48;2;255;224;224",
             Style::Added => "38;2;32;32;32;48;2;220;245;220",
             Style::RemovedWord => "38;2;32;32;32;48;2;255;180;180",
@@ -218,6 +231,7 @@ fn codes(style: Style, theme: u8) -> &'static str {
         };
     }
     match style {
+        Style::TranscriptGutter { added } => gutter_foreground(added, theme),
         Style::TerminalDefault | Style::CommandContinuation => "0;39;49",
         Style::TranscriptBody if super::presentation::current().e_ink => "39",
         Style::Body | Style::TranscriptBody => "38;2;248;248;242",
@@ -227,8 +241,8 @@ fn codes(style: Style, theme: u8) -> &'static str {
         Style::ToolName if super::presentation::current().e_ink => "34",
         Style::ToolName => "38;2;96;165;250",
         Style::Done => "38;2;153;153;153;9",
-        Style::CurrentTodo if super::presentation::current().e_ink => "39;1",
-        Style::Current | Style::CurrentTodo => "38;2;248;248;242;1",
+        Style::CurrentTodo => "39;1",
+        Style::Current => "38;2;248;248;242;1",
         Style::Removed => "38;2;248;248;242;48;2;61;1;0",
         Style::Added => "38;2;248;248;242;48;2;2;40;0",
         Style::RemovedWord => "38;2;248;248;242;48;2;92;2;0",
@@ -439,7 +453,7 @@ pub fn todo_item(text: &str, status: &str, first: bool) -> Line {
     let (mark, style) = match status {
         "completed" => ("\u{2612} ", Style::Done),
         "in_progress" => ("\u{2610} ", Style::CurrentTodo),
-        _ => ("\u{2610} ", Style::TranscriptBody),
+        _ => ("\u{2610} ", Style::TerminalDefault),
     };
     Line(vec![
         span(if first { "  \u{23bf}  " } else { "     " }, Style::Muted),
@@ -507,16 +521,21 @@ pub fn change_in_workspace(
                 _ => "Updated",
             };
             let display = super::display_path::label(path, workspace);
+            let (verb_style, path_style) = if verb == "Updated" {
+                (Style::TerminalDefault, Style::TerminalDefault)
+            } else {
+                (Style::ToolName, Style::TranscriptBody)
+            };
             result.push(Line(vec![
                 span("\u{25cf} ", Style::Success),
-                span(verb, Style::ToolName),
+                span(verb, verb_style),
                 span(
                     format!(
                         " {display} (+{} -{})",
                         file_change["added"].as_u64().unwrap_or(0),
                         file_change["removed"].as_u64().unwrap_or(0)
                     ),
-                    Style::TranscriptBody,
+                    path_style,
                 ),
             ]));
             if let Some(notice) = file_change["notice"].as_str() {
@@ -524,7 +543,7 @@ pub fn change_in_workspace(
                 shown += 1;
                 continue;
             }
-            result.extend(diff_rows(file_change, path)?);
+            result.extend(file_diff_rows(file_change, path, true)?);
             shown += 1;
         }
         if shown == 0 {
@@ -547,14 +566,14 @@ pub fn change_in_workspace(
     // As in the reference CLI: `● Updated src/a.rs (+7 -0)`, the diff below.
     let mut result = vec![Line(vec![
         span("\u{25cf} ", Style::Success),
-        span("Updated", Style::ToolName),
+        span("Updated", Style::TerminalDefault),
         span(
             format!(
                 " {display_path} (+{} -{})",
                 change["added"].as_u64().unwrap_or(0),
                 change["removed"].as_u64().unwrap_or(0)
             ),
-            Style::TranscriptBody,
+            Style::TerminalDefault,
         ),
     ])];
     if let Some(notice) = change["notice"].as_str() {
@@ -566,11 +585,15 @@ pub fn change_in_workspace(
             result.push(muted(&format!("  {note}")));
         }
     }
-    result.extend(diff_rows(change, path)?);
+    result.extend(file_diff_rows(change, path, true)?);
     Some(result)
 }
 /// Numbered `+`/`-` rows of a `file_change` value, with word highlights.
 pub fn diff_rows(change: &Value, path: &str) -> Option<Vec<Line>> {
+    file_diff_rows(change, path, false)
+}
+
+fn file_diff_rows(change: &Value, path: &str, transcript: bool) -> Option<Vec<Line>> {
     let rows = change["rows"].as_array()?;
     let mut result = Vec::new();
     for (index, row) in rows.iter().take(120).enumerate() {
@@ -585,6 +608,11 @@ pub fn diff_rows(change: &Value, path: &str) -> Option<Vec<Line>> {
             ),
             "added" => (Style::Added, Style::AddedWord, Style::AddedGutter, "+"),
             _ => (Style::Body, Style::Body, Style::Muted, " "),
+        };
+        let (base, gutter) = if transcript && matches!(kind, "added" | "removed") {
+            (Style::TerminalDefault, Style::TranscriptGutter { added: kind == "added" })
+        } else {
+            (base, gutter)
         };
         let number = row[if kind == "removed" {
             "old_line"
@@ -727,15 +755,15 @@ mod tests {
         );
     }
     #[test]
-    fn verified_replacement_uses_line_and_changed_character_backgrounds() {
+    fn verified_replacement_only_highlights_changed_characters() {
         let output = serde_json::json!({"success":true,"file_change":{"version":1,"verified":true,"path":"a.ts","added":1,"removed":1,"rows":[{"kind":"removed","old_line":1,"text":"return 41;"},{"kind":"added","new_line":1,"text":"return 42;"}]}});
         let lines = change(&output.to_string(), false).unwrap();
         assert_eq!(plain(&lines),"\u{25cf} Updated a.ts (+1 -1)\n      1 -return 41;\n      1 +return 42;");
         let removed = render(&lines[1], 80, true);
         let added = render(&lines[2], 80, true);
-        assert!(removed.contains("48;2;61;1;0"));
+        assert!(!removed.contains("48;2;61;1;0"));
         assert!(removed.contains("48;2;92;2;0"));
-        assert!(added.contains("48;2;2;40;0"));
+        assert!(!added.contains("48;2;2;40;0"));
         assert!(added.contains("48;2;4;71;0"));
         assert!(change(&output.to_string(), true).is_none());
         for width in [0, 1, 8, 12] {
@@ -851,7 +879,7 @@ pub fn collapsed_change(lines: &[Line]) -> Vec<Line> {
                 .filter(|line| {
                     line.0
                         .iter()
-                        .any(|span| matches!(span.style, Style::AddedGutter | Style::RemovedGutter))
+                        .any(|span| matches!(span.style, Style::TranscriptGutter { .. }))
                 })
                 .take(4)
                 .cloned(),

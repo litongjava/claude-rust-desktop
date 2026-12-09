@@ -5843,6 +5843,8 @@ pub struct TurnDisplay {
     /// Notices recorded so tests can assert rendering without a terminal.
     #[cfg(test)]
     notices: Vec<String>,
+    /// Keep background output outside a running compaction's report.
+    deferred_background: Option<Vec<String>>,
 }
 impl TurnDisplay {
     pub fn new(
@@ -5943,6 +5945,7 @@ impl TurnDisplay {
             numbers: Default::default(),
             #[cfg(test)]
             notices: Vec::new(),
+            deferred_background: None,
         })
     }
     pub fn restore_numbers(&mut self, session: &crate::session::Session) -> anyhow::Result<()> {
@@ -6269,7 +6272,7 @@ impl TurnDisplay {
         failed: bool,
         elapsed: Option<Duration>,
     ) {
-        let body = format!("Input:\n{}\n\nOutput:\n{}", effective_input, output);
+        let body = super::tool_view::detail_body(name, effective_input, output);
         live.detail(
             id,
             &format!("{name} - {}", if failed { "error" } else { "completed" }),
@@ -6372,7 +6375,7 @@ impl TurnDisplay {
         elapsed: Option<Duration>,
     ) {
         use super::tool_view;
-        let mut body = format!("Input:\n{}\n\nOutput:\n{}", effective_input, output);
+        let mut body = super::tool_view::detail_body(name, effective_input, output);
         if let Some(diff) = change_view::details(name, output, failed) {
             body = format!("{diff}\n\n{body}");
         }
@@ -6506,6 +6509,31 @@ impl TurnDisplay {
             self.notice(text);
         }
     }
+    pub(crate) fn compaction_notice(&mut self, text: &str) {
+        if crate::compaction::is_threshold_start(text) {
+            self.deferred_background.get_or_insert_with(Vec::new);
+            self.notice(&format!("● {text}"));
+        } else {
+            self.notice(text);
+        }
+    }
+
+    pub(crate) fn background_notice(&mut self, text: String) {
+        if let Some(pending) = &mut self.deferred_background {
+            pending.push(text);
+        } else {
+            self.notice(&text);
+        }
+    }
+
+    pub(crate) fn flush_background_notices(&mut self) {
+        if let Some(pending) = self.deferred_background.take() {
+            for notice in pending {
+                self.notice(&notice);
+            }
+        }
+    }
+
     pub fn notice(&mut self, text: &str) {
         #[cfg(test)]
         self.notices.push(text.to_owned());
@@ -6568,6 +6596,7 @@ impl TurnDisplay {
     }
 
     pub fn finish(&mut self, error: Option<&str>) -> Vec<Action> {
+        self.flush_background_notices();
         self.running_title.take();
         if let Some(live) = self.live.take() {
             let summary = self.change_summary();

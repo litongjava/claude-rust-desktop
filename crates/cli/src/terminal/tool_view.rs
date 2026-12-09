@@ -378,6 +378,25 @@ pub fn result_text(output: &str) -> String {
 
 /// Tool-specific presentation; stored history and model results stay structured.
 pub fn named_result_text(name: &str, output: &str) -> String {
+    if name == "TodoRead" {
+        if let Some(items) = super::todos::from_write(&Value::Null, output) {
+            if items.is_empty() {
+                return "No todos.".into();
+            }
+            let rows: Vec<_> = items
+                .into_iter()
+                .map(|(text, status)| {
+                    let mark = match status.as_str() {
+                        "completed" => "[x]",
+                        "in_progress" => "[~]",
+                        _ => "[ ]",
+                    };
+                    format!("{mark} {text}")
+                })
+                .collect();
+            return plain_terminal_text(&rows.join("\n"));
+        }
+    }
     if matches!(name, "cua_js" | "cua_js_reset") {
         let json = output.strip_prefix("Error: ").unwrap_or(output);
         if let Ok(value) = serde_json::from_str::<Value>(json) {
@@ -435,6 +454,14 @@ pub fn named_result_text(name: &str, output: &str) -> String {
         }
     }
     result_text(output)
+}
+
+pub(super) fn detail_body(name: &str, input: &Value, output: &str) -> String {
+    if name == "TodoRead" {
+        named_result_text(name, output)
+    } else {
+        format!("Input:\n{input}\n\nOutput:\n{output}")
+    }
 }
 
 pub(crate) fn copy_command(name: &str, input: &Value) -> String {

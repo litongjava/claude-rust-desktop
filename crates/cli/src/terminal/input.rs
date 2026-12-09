@@ -209,6 +209,11 @@ struct PendingRead {
     repl: bool,
 }
 
+struct QueuedEvent {
+    input: InputEvent,
+    echo_prompt: bool,
+}
+
 pub struct TerminalInput {
     notices: std::sync::mpsc::Sender<String>,
     observations: std::sync::mpsc::Sender<ObservationMessage>,
@@ -216,7 +221,7 @@ pub struct TerminalInput {
     requests: std::sync::mpsc::Sender<Message>,
     pending: Option<PendingRead>,
     fixture: Option<mpsc::UnboundedReceiver<String>>,
-    queued: std::collections::VecDeque<InputEvent>,
+    queued: std::collections::VecDeque<QueuedEvent>,
     effort: Arc<std::sync::Mutex<Option<String>>>,
     status_bar: Arc<std::sync::Mutex<Option<super::status_bar::StatusBarData>>>,
     effort_steps: mpsc::UnboundedReceiver<bool>,
@@ -548,20 +553,27 @@ impl TerminalInput {
     }
 
     pub fn queue_permission_cycle(&mut self) {
-        self.queued.push_back((PromptEvent::CyclePermission, Default::default()));
+        self.enqueue(PromptEvent::CyclePermission, false);
     }
 
     pub fn queue_prompt(&mut self, prompt: String) {
-        self.queued.push_back((PromptEvent::Line(prompt), Default::default()));
+        self.enqueue(PromptEvent::Line(prompt), true);
     }
     pub fn queue_scheduled(&mut self, prompt: String) {
-        self.queued.push_back((PromptEvent::Scheduled(prompt), Default::default()));
+        self.enqueue(PromptEvent::Scheduled(prompt), false);
+    }
+
+    fn enqueue(&mut self, event: PromptEvent, echo_prompt: bool) {
+        self.queued.push_back(QueuedEvent {
+            input: (event, Default::default()),
+            echo_prompt,
+        });
     }
 
     /// Takes back waiting prompts the user can see, leaving everything else queued.
     pub fn take_prompts(&mut self, shown: &[String]) -> Vec<String> {
         let mut taken = Vec::new();
-        self.queued.retain(|(event, _)| match event {
+        self.queued.retain(|queued| match &queued.input.0 {
             PromptEvent::Line(text) if shown.contains(text) => {
                 taken.push(text.clone());
                 false
@@ -643,7 +655,10 @@ impl TerminalInput {
             Ok(result) => {
                 self.pending = None;
                 match result {
-                    Ok(Ok(Some(event))) => self.queued.push_front(event),
+                    Ok(Ok(Some(input))) => self.queued.push_front(QueuedEvent {
+                        input,
+                        echo_prompt: false, // The editor already printed the submitted line.
+                    }),
                     Ok(Err(error)) if error.kind() == io::ErrorKind::WouldBlock => {}
                     Ok(Err(error)) => return Err(error),
                     Ok(Ok(None)) | Err(_) => {}
@@ -656,10 +671,38 @@ impl TerminalInput {
     /// Queued drafts retain their ordinary user provenance for submission,
     /// but only a fresh editor submission can acknowledge an interrupted turn.
     pub(crate) async fn frontend_prompt(&mut self, prompt: &str) -> io::Result<Option<InputEvent>> {
-        if let Some(queued) = self.queued.pop_front() {
+        if let Some(queued) = self.pop_queued(|text| {
+            if interactive_terminal() {
+                super::release_handoff();
+                let mut history = super::scrollback::Scrollback::handoff();
+                let mut out = crate::terminal_output::stderr_locked();
+                super::prompt_display::write_recorded(
+                    &mut out,
+                    &mut history,
+                    text,
+                    super::size().0.saturating_sub(1) as usize,
+                    crossterm::terminal::is_raw_mode_enabled().unwrap_or(false),
+                )?;
+                out.flush()?;
+            }
+            Ok(())
+        })? {
             return Ok(Some(queued));
         }
         self.read_with(prompt, true, false, None).await
+    }
+
+    fn pop_queued(
+        &mut self,
+        echo: impl FnOnce(&str) -> io::Result<()>,
+    ) -> io::Result<Option<InputEvent>> {
+        if let Some(QueuedEvent {
+            input: (PromptEvent::Line(text), _),
+            echo_prompt: true,
+        }) = self.queued.front() {
+            echo(text)?;
+        }
+        Ok(self.queued.pop_front().map(|queued| queued.input))
     }
 
     #[cfg(test)]
@@ -792,8 +835,46 @@ mod recall_tests {
         assert!(input.take_prompts(&["waiting".into()]).is_empty());
         assert_eq!(input.queued.len(), 2);
         assert!(
-            matches!(input.queued.front(), Some((PromptEvent::Line(text), _)) if text == "/compact")
+            matches!(input.queued.front().map(|q| &q.input.0), Some(PromptEvent::Line(text)) if text == "/compact")
         );
+    }
+
+    #[test]
+    fn deferred_prompt_is_shown_once_between_turns() {
+        let mut input = TerminalInput::from(mpsc::unbounded_channel().1);
+        let text = "下一轮的输入";
+        input.queue_prompt(text.into());
+        input.queue_scheduled("automatic".into());
+        input.queued.push_front(QueuedEvent {
+            input: (PromptEvent::Line(text.into()), Default::default()),
+            echo_prompt: false,
+        });
+        let mut history = super::super::scrollback::Scrollback::default();
+        history.push("previous turn done".into(), None);
+        let mut output = Vec::new();
+        for (expected, echoed) in [
+            (PromptEvent::Line(text.into()), false),
+            (PromptEvent::Line(text.into()), true),
+            (PromptEvent::Scheduled("automatic".into()), false),
+        ] {
+            let start = output.len();
+            let event = input
+                .pop_queued(|prompt| {
+                    super::super::prompt_display::write_recorded(
+                        &mut output, &mut history, prompt, 100, false,
+                    )
+                })
+                .unwrap()
+                .unwrap();
+            assert_eq!(event.0, expected);
+            assert_eq!(output.len() > start, echoed);
+        }
+        history.push("next answer".into(), None);
+        assert_eq!(String::from_utf8(output).unwrap().matches(text).count(), 1);
+        let transcript = history.all().join("\n");
+        assert!(transcript.find("previous turn done").unwrap() < transcript.find(text).unwrap());
+        assert!(transcript.find(text).unwrap() < transcript.find("next answer").unwrap());
+        assert!(!transcript.contains("automatic"));
     }
 
     #[test]

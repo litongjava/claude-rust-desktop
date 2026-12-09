@@ -370,6 +370,7 @@ pub struct CommittedCompaction {
     pub summary_path: Option<String>,
     pub export_error: Option<String>,
     pub context_tokens_before: Option<u64>,
+    pub input_tokens_measured: bool,
     pub context_tokens_after: Option<u64>,
     pub summary_tokens: Option<u64>,
     pub summary: Option<String>,
@@ -447,6 +448,7 @@ impl CompactionTracker {
             summary_path: result.summary_path.clone(),
             export_error: result.export_error.clone(),
             context_tokens_before: result.context_tokens_before,
+            input_tokens_measured: result.input_tokens_measured,
             context_tokens_after: result.context_tokens_after,
             summary_tokens: result.summary_tokens,
             summary: result.summary.clone(),
@@ -490,9 +492,12 @@ pub struct CompactionResult {
     /// A committed compaction whose file export failed; the compaction stands.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub export_error: Option<String>,
-    /// Estimated tokens of the conversation context sent to the summarizer.
+    /// Input tokens before compaction. Native compaction with a known main turn
+    /// includes estimated instructions, tools and schema for that turn.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub context_tokens_before: Option<u64>,
+    #[serde(default)]
+    pub input_tokens_measured: bool,
     /// Estimated tokens of the context the boundary installs: the summary plus
     /// anything kept beside it.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -517,6 +522,7 @@ impl From<CommittedCompaction> for CompactionResult {
             summary_path: committed.summary_path,
             export_error: committed.export_error,
             context_tokens_before: committed.context_tokens_before,
+            input_tokens_measured: committed.input_tokens_measured,
             context_tokens_after: committed.context_tokens_after,
             summary_tokens: committed.summary_tokens,
             summary: committed.summary,
@@ -532,7 +538,16 @@ pub const TRANSCRIPT_NOTICE: &str = "The original transcript remains in /history
 impl CompactionResult {
     pub fn statistics(&self) -> String {
         completion_statistics(
-            self.summarized_messages,
+            format!(
+                "{} transcript record{} compacted",
+                self.summarized_messages,
+                if self.summarized_messages == 1 {
+                    ""
+                } else {
+                    "s"
+                }
+            ),
+            if self.input_tokens_measured { "" } else { "~" },
             self.context_tokens_before,
             self.context_tokens_after,
             self.summary_tokens,
@@ -552,6 +567,7 @@ impl CompactionResult {
             summary_path: None,
             export_error: None,
             context_tokens_before: None,
+            input_tokens_measured: false,
             context_tokens_after: None,
             summary_tokens: None,
             summary: Some(generated.text.clone()),
@@ -565,6 +581,7 @@ impl CompactionResult {
     /// host’s continuation with only the retained rows.
     pub(crate) fn measure(&mut self, generated: &GeneratedSummary, retained: Option<u64>) {
         self.context_tokens_before = generated.input.measured.or(generated.input.estimated);
+        self.input_tokens_measured = generated.input.measured.is_some();
         self.context_tokens_after = retained;
         self.summary_tokens = generated.native.is_none().then(|| {
             crate::native_engine::token_counter::TokenCounter::estimate_text(&generated.text)
@@ -641,7 +658,14 @@ pub fn completion_notice(
 ) -> Vec<String> {
     let mut lines = vec![
         TRANSCRIPT_NOTICE.to_owned(),
-        completion_statistics(summarized, before, after, summary, duration_ms),
+        completion_statistics(
+            format!("{summarized} messages summarized"),
+            "",
+            before,
+            after,
+            summary,
+            duration_ms,
+        ),
     ];
     if let Some(path) = summary_path {
         lines.push("Summary saved to:".into());
@@ -654,16 +678,17 @@ pub fn completion_notice(
 }
 
 fn completion_statistics(
-    summarized: usize,
+    count: String,
+    before_prefix: &str,
     before: Option<u64>,
     after: Option<u64>,
     summary: Option<u64>,
     duration_ms: u64,
 ) -> String {
-    let mut details = format!("{summarized} messages summarized;  ");
+    let mut details = format!("{count};  ");
     if let (Some(before), Some(after)) = (before, after) {
         details.push_str(&format!(
-            "context {} → ~{}",
+            "context {before_prefix}{} → ~{}",
             format_tokens(before),
             format_tokens(after)
         ));
@@ -950,7 +975,7 @@ pub(crate) fn export_summary(
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
     let body = summary.trim();
     let content = format!(
-        "# Conversation summary\n\n- Session: {session}\n- Compacted: {}\n- Messages summarized: {summarized}\n\n{body}\n",
+        "# Conversation summary\n\n- Session: {session}\n- Compacted: {}\n- Transcript records compacted: {summarized}\n\n{body}\n",
         chrono::Local::now().to_rfc3339()
     );
     for attempt in 0..100u32 {
@@ -1969,7 +1994,7 @@ mod export_tests {
         assert_ne!(first, second, "a same-second export must not overwrite");
         let text = std::fs::read_to_string(&first).unwrap();
         assert!(text.contains(&session));
-        assert!(text.contains("Messages summarized: 12"));
+        assert!(text.contains("Transcript records compacted: 12"));
         assert!(text.contains(summary), "{text}");
         assert!(text.ends_with('\n'));
     }

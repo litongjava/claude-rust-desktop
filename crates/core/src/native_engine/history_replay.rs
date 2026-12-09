@@ -984,12 +984,12 @@ impl ToolLoopExecutor {
                         .estimated_tokens
                         .saturating_add(wire_usage.tools.estimated_tokens)
                         .saturating_add(wire_usage.output_schema.estimated_tokens);
-                    if let Some(measured) = generated.input.measured {
+                    if let Some(measured) = generated.input.measured.take() {
                         let compact_prompt =
                             super::super::token_counter::TokenCounter::estimate_text(
                                 &compact_instructions,
                             );
-                        generated.input.measured = Some(
+                        generated.input.estimated = Some(
                             measured
                                 .saturating_sub(compact_prompt)
                                 .saturating_add(main_overhead),

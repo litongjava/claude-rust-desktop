@@ -73,13 +73,13 @@ pub(crate) fn definition() -> super::ToolDefinition {
     super::ToolDefinition {
         summary: Some("Apply one multi-file text patch in the workspace".into()),
         name: "ApplyPatch".into(),
-        description: "Apply one multi-file text patch in the workspace.\n\n\
+        description: "Apply one multi-file text patch in the workspace. First call `Read` on every existing file to be updated, deleted, moved, or overwritten in this session. Wait for the read before patching; skip this step only for new files. If a file has changed since the read, read it again and rebuild the patch.\n\n\
 The patch is line-oriented and must start with `*** Begin Patch` and end with `*** End Patch`:\n\
 - `*** Add File: path` with one `+` line per new line (the file ends with a newline; no `+` lines creates an empty file).\n\
 - `*** Update File: path` followed by hunks: context lines start with a space, removals with `-`, insertions with `+`. A hunk may start with `@@` or `@@ <context>`; `*** End of File` anchors it to the end. Context and removal lines must match the current file exactly and uniquely.\n\
 - `*** Delete File: path`.\n\
 - `*** Move to: path` immediately after an Update header to rename the file (optionally with hunks).\n\n\
-Every path is validated before anything changes; traversal, symbolic-link targets, and files outside the workspace/additional directories are refused, and sensitive configuration paths require explicit user confirmation. Before updating, deleting, or moving an existing file (or overwriting an existing destination), read it in this conversation first and leave it unchanged since; if a call fails with `File has been modified since read`, re-read the file before generating a new patch. The whole patch is applied or refused, and the result lists applied, unchanged, rolled-back and unrestored paths. This is not crash-atomic across files.".into(),
+Every path is validated before anything changes; traversal, symbolic-link targets, and files outside the workspace/additional directories are refused, and sensitive configuration paths require explicit user confirmation. The whole patch is applied or refused, and the result lists applied, unchanged, rolled-back and unrestored paths. This is not crash-atomic across files.".into(),
         input_schema: json!({
             "type": "object",
             "properties": {

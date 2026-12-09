@@ -421,7 +421,7 @@ impl SessionDb {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?
-            .context("File has not been read yet")
+            .context("File has not been read yet. Call Read on this file in this session before retrying.")
         })?;
         let expected = (modified, size);
         let mut file = std::fs::File::open(&path)?;

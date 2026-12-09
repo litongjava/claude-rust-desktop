@@ -3476,7 +3476,7 @@ impl Session {
                             best_effort_live_write("transcript", live_transcript.flush(&transcript, &assistant_id, &text, &thinking_text, &tools));
                         }
                         if interactive_display {
-                            for notice in crate::background_commands::collect_completed(self)? { progress.notice(&notice); }
+                            for notice in crate::background_commands::collect_completed(self)? { progress.background_notice(notice); }
                         }
                         continue;
                     },
@@ -3624,15 +3624,17 @@ impl Session {
                         else { progress.thinking(); }
                     },
                     EngineEvent::MessageStart { .. } => {
+                        progress.flush_background_notices();
                         separate_thinking = true;
                         progress.set_activity("Composing");
                     },
                     EngineEvent::CompactionNotice(message) => {
-                        if cli.output_format != OutputFormat::StreamJson { progress.notice(&message); }
+                        if cli.output_format != OutputFormat::StreamJson { progress.compaction_notice(&message); }
                     },
                     EngineEvent::CompactionCompleted(report) => {
                         if cli.output_format != OutputFormat::StreamJson {
                             progress.notice(&crate::compaction::compact_output(&report, crate::compaction::terminal_width()));
+                            progress.flush_background_notices();
                         }
                     },
                     EngineEvent::OcrProgress(ocr) => {

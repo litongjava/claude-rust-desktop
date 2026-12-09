@@ -275,7 +275,7 @@ cargo test --locked -p deepseek-code-cli --test worker_sessions prompt_submit_st
 | Color scheme | Tool display | 应看到的结果 |
 |---|---|---|
 | default | default | 对照 `0df5fabd` 检查 Todo 的清单、Edit 的 diff 预览，以及 Read 等工具最多四行的结果预览。成功发送和收到的代理消息均按第 9 项显示完整正文。 |
-| e-ink | default | 预览和消息布局相同。在 dark 和 dark-daltonized 主题下，Todo、Edit 标题和后台输出中的近白文字使用终端前景色。逐一核对六个主题的文字颜色和 diff 底色。 |
+| e-ink | default | 预览和消息布局相同。在 dark 和 dark-daltonized 主题下，Todo、Edit 标题和后台输出中的近白文字使用终端前景色。逐一核对六个主题的文字颜色；diff 的普通内容不铺底色。 |
 | default | compact | 保留主题前景色，使用下面的单行工具标题、点击展开和消息格式。 |
 | e-ink | compact | 同时启用上述白底配色和单行布局。 |
 
@@ -289,7 +289,7 @@ cargo test --locked -p deepseek-code-cli --test worker_sessions prompt_submit_st
 6. 在工具返回前按 `Ctrl+O` 并保持详细记录打开。详细记录保留打开时的 `○`，调整宽度或按 `[` 打印时仍使用这份记录。调用返回后重新打开，标题应为 `●`。
 7. `cargo test --locked -p deepseek-code-cli --bin dcl running_status_tests -- --nocapture --test-threads=1`：本地模拟一段 11 行思考，然后分别启动 1、2、3 个调用，最后一个为 Bash。对比第 2 秒和第 3 秒（出现 Ctrl+B 提示）的渲染行；80×15 的两个调用和 80×24 的三个调用都应各有一个 `⎿  Running…`，紧跟自己的空心圆编号标题（如 `○ #2 Bash(ls)`），不能挂在 `Thought for …` 下。缩到 12 行时只能隐藏整个调用；逆序完成后，对应标题变为 `●`，仍在运行的调用保持 `○`。失败、拒绝、中断或命令转入后台时也要核对实心圆；两种工具布局中展开、收起和调整宽度后标记均应正确。
 
-8. 白底终端上检查编号 Todo 的复选框和文字、Edit 标题的路径与计数、Python 输出和展开的后台 Bash 日志。六种主题下均应可读，进行中的 Todo 保持粗体，已完成项仍有删除线，diff 保留自己的底色。用多行脚本分别运行 Python、Bash 和 PowerShell，点击折叠标题应先看到含空行和缩进的完整命令，再看到输出；再点标题或收起提示，标题回到一行。自动检查：`cargo test --locked -p deepseek-code-cli --bin dcl terminal::scrollback::transcript_tests`。
+8. 白底终端上检查编号 Todo 的复选框和文字、Edit 标题的路径与计数、Python 输出和展开的后台 Bash 日志。六种主题下均应可读，TodoWrite 未完成项与 Updated 的动词、路径和计数使用终端前景色。进行中的 Todo 保持粗体，已完成项仍有删除线。展开及默认预览的 diff 不铺整行底色，仍显示行号、`+` / `-` 和替换字符高亮。用 TodoRead 读取三个状态的清单，在默认预览、点击展开和历史中核对 `[ ]`、`[~]`、`[x]` 和任务文字，而不是 JSON；空清单显示 `No todos.`。用多行脚本分别运行 Python、Bash 和 PowerShell，点击折叠标题应先看到含空行和缩进的完整命令，再看到输出；再点标题或收起提示，标题回到一行。自动检查：`cargo test --locked -p deepseek-code-cli --bin dcl terminal::scrollback::transcript_tests`。
 
 9. 两种工具布局中，成功发送的消息都显示 `● #N SendMessage(收件人,queued)`，收到的通知显示 `● Message from Agent (发件人) · queued`，两者在 `⎿` 后保留全文。没有发件人名称时显示会话 ID。在 compact 布局下，普通工具默认一行；Read 显示 `(click to preview)`，缩窄窗口时长路径按终端列宽缩成 `...)` 并保留提示。点击预览应读到最后一行，再次点击恢复原样。
 
@@ -835,7 +835,7 @@ cargo test --locked -p deepseek-code-core --lib performance::tests::typed_tls_ca
 - `cargo test --locked -p deepseek-code-core --test compaction compaction_history::`：检查本地压缩和首轮收件箱投递后的历史完整性、Responses 不透明窗口的分段回退、结构化输出约束、Claude 推理模式下的前缀复用，以及原生网关的路由和鉴权。核对每日缓存分项、跨分支的物理请求数和 Bedrock 缓存读写。
 - `cargo test --locked -p deepseek-code-core --test compaction native_compaction::`：同一 GPT Responses 会话的主请求与原生压缩请求使用相同的 `prompt_cache_key`；分支使用自身会话的键。核对压缩请求可用字段和会话请求指标。真实服务端的命中率需用已启用记录的代理另行测量。
 - `cargo test --locked -p deepseek-code-cli --test sessions_misc compaction_summary_stream::`：通过本地 OpenCode Go Chat 接口续接超阈值会话。角色帧和正文帧被合并为一个流元素时，摘要按 SSE 帧顺序解码，正文中的 JSON 字面文本原样写入边界，续接主请求只发送一次。若单个提供方帧内含两个 JSON 值，首个分段请求失败，保留原历史和解析位置，不重发、不写入边界。下一请求仍能装下时带原上下文继续，装不下时不发送主请求。如果本地估算可发送而提供方返回 413，错误中保留压缩失败原因和恢复方法。
-- `cargo test --locked -p deepseek-code-cli --test sessions_misc compaction_summary_stream::completion::`：先用 `--json-schema` 完成一轮，再执行 `dcl -p "/compact"`。本地 Chat 接口分别按 DeepSeek 的提示词和 API 的 `response_format` 回答；摘要请求应取得自由文本，续接时仍可指定原 schema。同组的 `compaction_accounting_matrix` 用本地提供方捕获 Chat、Responses 文本摘要和原生压缩的实际请求，分别提供和省略输入用量。覆盖无头、独立子命令、SDK 与终端手动压缩、阈值、超限重试、SDK 与终端 worker 回合中压缩（终端用例在 Linux PTY 运行）。逐项核对边界的原始计数：压缩前优先用提供方用量，其次按压缩请求体估算；压缩后按下一请求估算，扣除新提交的用户消息。SDK 成功时还要核对唯一完成报告和对应边界的 `context_reset`。独立子命令 `dcl sessions compact` 无法得知下一轮由哪个终端继续，边界不保存压缩后的数值，通知也不显示 `context`。`standalone_compaction_uses_its_provider_and_leaves_the_session_settings` 用两个本地网关检查：摘要只发给 `--provider`/`--model` 指定的提供方；成功和 401 失败都不改会话保存的权限模式、提供方与模型；下一轮仍走原提供方。
+- `cargo test --locked -p deepseek-code-cli --test sessions_misc compaction_summary_stream::completion::`：先用 `--json-schema` 完成一轮，再执行 `dcl -p "/compact"`。本地 Chat 接口分别按 DeepSeek 的提示词和 API 的 `response_format` 回答；摘要请求应取得自由文本，续接时仍可指定原 schema。同组的 `compaction_accounting_matrix` 用本地提供方捕获 Chat、Responses 文本摘要和原生压缩的实际请求，分别提供和省略输入用量。覆盖无头、独立子命令、SDK 与终端手动压缩、阈值、超限重试、SDK 与终端 worker 回合中压缩（终端用例在 Linux PTY 运行）。文本摘要的压缩前计数优先用提供方用量，缺失时按请求体估算。原生 `/responses/compact` 不包含主请求的系统提示和工具定义；换算回主请求后的数值即使使用了提供方用量，也应标为估算。压缩后按续接请求估算，不计下一条新输入。SDK 成功时还要核对唯一完成报告和对应边界的 `context_reset`。独立子命令 `dcl sessions compact` 无法得知下一轮由哪个终端继续，边界不保存压缩后的数值，通知也不显示 `context`。`standalone_compaction_uses_its_provider_and_leaves_the_session_settings` 用两个本地网关检查：摘要只发给 `--provider`/`--model` 指定的提供方；成功和 401 失败都不改会话保存的权限模式、提供方与模型；下一轮仍走原提供方。
 
 - 同组 `standalone_compaction_requires_the_execution_lease` 检查已有执行者时零摘要请求与零边界；在运行中的 worker 上配置 PreCompact、SessionStart(compact)、PostCompact，三者均不应执行。`standalone_interrupt_reports_only_a_committed_boundary` 分别在 PreCompact、PostCompact 中断，核对退出状态和边界 ID，并检查钩子期间仍持有执行租约。
 
@@ -849,7 +849,7 @@ cargo test --locked -p deepseek-code-core --lib performance::tests::typed_tls_ca
 8. 每个初始分段有独立恢复额度（通常 8 次），成功分段的剩余额度转入合并池；合并池初始 16 次，每个中间合并或最终摘要节点最多使用 8 次。某段额度、拆分深度或输入预算耗尽时，错误列出失败分段的数量与索引、该段拟请求与最后实际发送的预算、已用次数与原因；其中因“无法发出下一个请求”而结束的恢复，还会保留触发它的那次响应（分段、结束原因、字符数与字符上限、实际预算、已报告或未知用量），不会退化成只说明额度用尽。其它分段继续完成并写入缓存，`/history` 中的原始记录不变，缓存中没有截断文本。
 9. 合并按时间顺序分层，每组最多 8 份摘要且不超过单次输入上限；单剩余项直接进入下一层；摘要数量无法减少、或连两份摘要都放不进合并输入预算时明确失败，不发送超限请求、不循环。
 10. 恢复过程中关闭并重新打开数据库与引擎后重试，或中途取消后重试，已完成的分段与子摘要都直接复用；恢复期间历史发生变化时拒绝提交，原有记录与新增记录都保留。
-11. 手动 `/compact` 与自动压缩显示同一套逐段进度。
+11. 手动 `/compact` 与自动压缩显示同一套逐段进度。阈值触发时显示 `● Auto-compacting conversation`。完成块按历史记录条数计数（包含已有压缩边界，一条助手记录可含多个工具结果），不是聊天轮数；上下文估算带 `~`。摘要或原生加密压缩说明后有一条结束横线，期间到达的后台通知在横线后按到达顺序显示。
 12. 真实 ConPTY：相邻开发支持目录的 `compaction-recovery-20261107/compaction_truncation_acceptance.py` 用隔离数据目录和本地模拟接口。每次运行写入独立目录（`--out`，或 `runs/<时间>-<随机>`），目录内保存 `run.json`（二进制路径、SHA256、运行时源码 revision 与是否有未提交改动、相关源码与验收脚本的 SHA256、场景参数、起止时间）和 `results.json`；非空目录直接拒绝，不会覆盖旧证据。运行时 revision 只说明当前检出，不能当作二进制的构建来源。每个场景声明必须产生的检查项；缺少必需项、任一项为假或场景报错都判为失败，重启未就绪与取消被忽略都不能跳过。场景：
     - `auto`、`manual`（窗口 14,000）：超大历史、两段摘要、首段截断。断言原始分段恰为 2、恢复子段恰为 2、合并在子段之后，核对终端 `fragment 1/2` 与 `fragment 2/2`；自动场景还检查 `Auto-compacting conversation`、压缩后原请求继续且只执行一次并携带摘要。完成时，TUI 先显示 `●`、消息数、耗时和原始记录仍在 `/history` 的提示，下一行 `⎿` 给出摘要导出路径，再显示 `Conversation compacted` 分隔行和摘要。没有导出文件时使用 `/history`；原生加密压缩只显示可读说明，不展示密文。
     - `large`、`large-manual`（窗口 100,000）：历史约 86k tokens，整段能放进 90% 安全线但超过 64K 单次上限，因此仍拆成两段；摘要请求使用配置的输出上限，截断请求按同一预算拆分出的子段正常完成。断言所有摘要请求不超过 64K、至少两次截断被恢复且后续请求预算不变、进度可见；自动场景还验证原请求只继续一次并携带摘要。
@@ -1022,6 +1022,8 @@ stream-json 宿主在一轮进行中发送的普通用户消息不再只等这�
 未覆盖：Desktop 运行时、真实外部提供商、Windows/ConPTY，以及启用期间的实时增量（开启时该步骤的文本与思考在步骤完成时才出现）。
 
 ## ApplyPatch 补丁工具
+
+`unread_patch_tells_the_model_to_read_the_file_before_retrying` 检查发给模型的工具说明、未读文件被拒时的路径与 `Read` 提示，以及读过文件后同一补丁能否成功。
 
 `ApplyPatch` 是模型可见的写工具，解析、只读预检和写盘回滚三个内部模块位于 `crates/core/src/tools/apply_patch*.rs`。改动它们或改动 `tools/mod.rs` 的注册/分发时，至少运行：
 

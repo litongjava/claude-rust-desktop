@@ -172,7 +172,11 @@ pub(crate) fn compaction_notice(format: OutputFormat, message: &str) -> Result<(
     if format == OutputFormat::StreamJson {
         emit_json(&serde_json::json!({"type":"compaction_notice","message":message}))
     } else {
-        notice(message);
+        if is_threshold_start(message) {
+            notice(&format!("● {message}"));
+        } else {
+            notice(message);
+        }
         Ok(())
     }
 }
@@ -216,6 +220,7 @@ pub(crate) enum CompactionKind {
     #[default]
     Standard,
     Idle,
+    End,
 }
 
 impl CompactionKind {
@@ -223,6 +228,7 @@ impl CompactionKind {
         match self {
             Self::Standard => [" Conversation compacted ", " Compacted "],
             Self::Idle => [" Idle conversation compacted ", " Idle compacted "],
+            Self::End => ["", ""],
         }
     }
 }
@@ -320,7 +326,12 @@ pub(crate) fn boundary_rows_with_kind(
     }
     rows.push(change_view::compaction_rule_for(width, kind));
     rows.extend(wrapped(summary, "", ""));
+    rows.push(change_view::compaction_rule_for(width, CompactionKind::End));
     rows
+}
+
+pub(crate) fn is_threshold_start(message: &str) -> bool {
+    message.starts_with("Auto-compacting conversation")
 }
 
 pub(crate) fn compact_output(report: &CompactionResult, width: usize) -> String {
@@ -352,6 +363,7 @@ mod tests {
             summary_path: path.map(str::to_owned),
             export_error: error.map(str::to_owned),
             context_tokens_before: Some(298_400),
+            input_tokens_measured: false,
             context_tokens_after: Some(15_900),
             summary_tokens: Some(2_100),
             summary: Some("## Summary\nDetails".into()),
@@ -409,11 +421,12 @@ mod tests {
         assert_eq!(
             output.lines().collect::<Vec<_>>(),
             [
-                "● 2 messages summarized;  context 298.4k → ~15.9k (2.1k summary) · took 1m 5s. The original transcript remains in /history.",
+                "● 2 transcript records compacted;  context ~298.4k → ~15.9k (2.1k summary) · took 1m 5s. The original transcript remains in /history.",
                 "  ⎿  /tmp/a b/2026.md",
                 super::rule_line(179).as_str(),
                 "## Summary",
                 "Details",
+                "-".repeat(179).as_str(),
             ]
         );
         let idle = super::compact_output_with_kind(
@@ -438,10 +451,11 @@ mod tests {
         assert_eq!(
             output.lines().collect::<Vec<_>>(),
             [
-                "● 15 messages summarized;  took 25s. The original transcript remains in /history.",
+                "● 15 transcript records compacted;  took 25s. The original transcript remains in /history.",
                 "  ⎿  /history",
                 super::rule_line(99).as_str(),
                 "Native Responses compaction completed.",
+                "-".repeat(99).as_str(),
             ]
         );
         report.export_error = Some("read-only".into());
@@ -481,9 +495,9 @@ mod tests {
         for saved in [None, Some(&report)] {
             let rows = super::boundary_rows(saved, source, 100);
             let plain = crate::terminal::change_view::plain(&rows);
-            assert!(plain.ends_with("first red\nsecond!"), "{plain:?}");
+            assert!(plain.ends_with(&format!("first red\nsecond!\n{}", "-".repeat(99))), "{plain:?}");
             assert!(!plain.contains("hidden"));
-            assert_eq!(plain.contains("messages summarized"), saved.is_some());
+            assert_eq!(plain.contains("transcript records compacted"), saved.is_some());
             assert!(rows.iter().flat_map(|r| &r.0).all(|s| matches!(
                 s.style,
                 crate::terminal::change_view::Style::TerminalDefault

@@ -983,7 +983,9 @@ async fn observe(
                     match notices {
                         Ok(notices) => {
                             notification_error = None;
-                            for notice in notices { display.notice(&notice); }
+                            display.update(move |view| {
+                                for notice in notices { view.background_notice(notice); }
+                            });
                         },
                         Err(error) => {
                             // Other jobs' notification state is not this turn's failure.
@@ -1430,6 +1432,45 @@ fn ocr_progress_updates_the_status_line_without_printing_notices() {
 }
 
 #[test]
+fn attached_worker_defers_background_notices_until_after_compaction() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut display =
+        TurnDisplay::new(false, "ask", &temp.path().join("keys.json"), vec![]).unwrap();
+    let start =
+        serde_json::json!({"type":"compaction_notice","message":"Auto-compacting conversation"});
+    render(&mut display, &start).unwrap();
+    display.background_notice("Background command failed".into());
+    display.background_notice("Second notification".into());
+    assert_eq!(display.take_notices(), ["● Auto-compacting conversation"]);
+    render(
+        &mut display,
+        &serde_json::json!({"type":"compaction_notice","report":{
+        "message_id":"boundary","summarized_messages":2,"duration_ms":1000
+    },"summary":"Native Responses compaction completed."}),
+    )
+    .unwrap();
+    let notices = display.take_notices();
+    assert!(notices[0].contains("2 transcript records compacted"));
+    assert!(notices[0].ends_with(&format!(
+        "Native Responses compaction completed.\n{}",
+        "-".repeat(crate::compaction::rule_width(
+            crate::compaction::terminal_width()
+        ))
+    )));
+    assert_eq!(
+        &notices[1..],
+        ["Background command failed", "Second notification"]
+    );
+    render(&mut display, &start).unwrap();
+    display.background_notice("Notification during interruption".into());
+    display.finish(Some("Interrupted"));
+    assert_eq!(
+        &display.take_notices()[1..],
+        ["Notification during interruption"]
+    );
+}
+
+#[test]
 fn attached_worker_shows_compaction_notice_and_keeps_recovery_footer() {
     let temp = tempfile::tempdir().unwrap();
     let mut display =
@@ -1469,19 +1510,24 @@ fn render(display: &mut TurnDisplay, event: &Value) -> Result<()> {
     let text = |name: &str| event[name].as_str().unwrap_or("");
     match text("type") {
         "hook_progress" => display.hook_progress(text("hook_id"), event["status_message"].as_str()),
+        "notice" if text("message").strip_prefix("● ").is_some_and(crate::compaction::is_threshold_start) => {
+            display.compaction_notice(text("message").trim_start_matches("● "));
+        }
         "notice" => display.notice(text("message")),
         "compaction_notice" => {
             let message = text("message");
             if let Some(report) = event.get("report").and_then(|r| serde_json::from_value(r.clone()).ok()) {
                 let rows = crate::compaction::boundary_rows(Some(&report), text("summary"), crate::compaction::terminal_width());
                 display.notice(&crate::terminal::change_view::plain(&rows));
+                display.flush_background_notices();
             } else if message.starts_with("Automatic compaction failed:") {
                 display.notice(&format!(
                     "{}. Continuing with the existing context.",
                     compaction_failure_reason(message)
                 ));
+                display.flush_background_notices();
             } else {
-                display.notice(message);
+                display.compaction_notice(message);
             }
         }
         "resource_alert" => {
@@ -1513,7 +1559,10 @@ fn render(display: &mut TurnDisplay, event: &Value) -> Result<()> {
                 display.update_context_usage(used);
             }
         }
-        "message_start" => display.set_activity("Composing"),
+        "message_start" => {
+            display.flush_background_notices();
+            display.set_activity("Composing");
+        }
         "tool_start" => display.tool_started_named(text("id"), text("name"), &event["input"], event["display_title"].as_str()),
         "tool_result" => display.tool_finished(
             text("id"),

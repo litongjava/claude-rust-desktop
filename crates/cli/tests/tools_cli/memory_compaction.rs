@@ -191,7 +191,7 @@ async fn overflow(fail_summary: bool) {
         assert!(stderr.contains("403"), "{stderr}");
         assert!(!messages.iter().any(|r| r["is_compact_boundary"] == true));
     } else {
-        assert!(stderr.contains("2 messages summarized"), "{stderr}");
+        assert!(stderr.contains("2 transcript records compacted"), "{stderr}");
         assert_eq!(calls[3].1, calls[1].1);
         assert_eq!(calls[3].0.matches(QUESTION).count(), 1);
         assert_eq!(calls[3].0.matches(ORIGINAL).count(), 0);
