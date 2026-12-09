@@ -392,7 +392,7 @@ pub(crate) async fn load(
 /// The built-in catalog with each tool's switches in the active mode and its
 /// schema cost.
 fn tool_rows(paths: &RuntimePaths, workspace: &Path) -> Result<Vec<ToolRow>> {
-    let tokens: BTreeMap<String, u64> = builtin_tool_catalog()
+    let mut tokens: BTreeMap<String, u64> = builtin_tool_catalog()
         .into_iter()
         .map(|tool| {
             (
@@ -404,6 +404,17 @@ fn tool_rows(paths: &RuntimePaths, workspace: &Path) -> Result<Vec<ToolRow>> {
             )
         })
         .collect();
+    let file_edit_tokens = tokens
+        .get("ApplyPatch")
+        .copied()
+        .unwrap_or(0)
+        .max(
+            tokens.get("Edit").copied().unwrap_or(0) + tokens.get("Write").copied().unwrap_or(0),
+        );
+    tokens.insert(
+        deepseek_code_core::services::customization::FILE_EDIT_TOOL_NAME.to_owned(),
+        file_edit_tokens,
+    );
     Ok(tool_settings::rows(paths, Some(workspace))?
         .into_iter()
         .map(|row| ToolRow {
@@ -1026,10 +1037,9 @@ const TOOL_GROUPS: &[(&str, &[&str])] = &[
     (
         "Files & workspace",
         &[
-            "ApplyPatch",
-            "Edit",
             "EnterWorktree",
             "ExitWorktree",
+            "FileEdit",
             "Glob",
             "Grep",
             "LSP",
@@ -1037,7 +1047,6 @@ const TOOL_GROUPS: &[(&str, &[&str])] = &[
             "NotebookEdit",
             "OcrImage",
             "Read",
-            "Write",
         ],
     ),
     ("Shell & system", &["Bash", "Monitor", "Python", "SSH", "cua_js", "cua_js_reset", "computer_control"]),
@@ -1162,6 +1171,9 @@ fn tool_entry(tool: &ToolRow, width: usize) -> (Entry, Target) {
     );
     if tool.core {
         title.push_str(" \u{b7} core");
+    }
+    if tool.name == deepseek_code_core::services::customization::FILE_EDIT_TOOL_NAME {
+        title.push_str(" \u{b7} auto: ApplyPatch / Edit+Write");
     }
     (
         Entry {
@@ -1910,8 +1922,10 @@ mod tests {
         assert_eq!(total, grouped.len(), "a tool is listed in two groups");
         let mut catalog: std::collections::BTreeSet<String> = builtin_tool_catalog()
             .into_iter()
+            .filter(|tool| !deepseek_code_core::services::customization::is_file_edit_member(&tool.name))
             .map(|tool| tool.name)
             .collect();
+        catalog.insert(deepseek_code_core::services::customization::FILE_EDIT_TOOL_NAME.to_owned());
         // Listed only where their executables are installed.
         catalog.extend(["ClaudeCode", "Codex", "DeepSeekCode"].map(str::to_owned));
         assert_eq!(
@@ -1935,12 +1949,13 @@ mod tests {
             skills: Vec::new(),
             plugins: Vec::new(),
             mcp: Vec::new(),
-            tools: vec![tool("Write"), tool("Bash"), tool("Agent"), tool("Mystery")],
+            tools: vec![tool("FileEdit"), tool("Bash"), tool("Agent"), tool("Mystery")],
         };
         let rows = tool_entries(&model);
         let titles: Vec<&str> = rows.iter().map(|(entry, _)| entry.title.as_str()).collect();
         assert_eq!(titles[0], "Files & workspace");
-        assert!(titles[1].contains("Write"), "{}", titles[1]);
+        assert!(titles[1].contains("FileEdit"), "{}", titles[1]);
+        assert!(titles[1].contains("auto: ApplyPatch / Edit+Write"), "{}", titles[1]);
         assert_eq!(titles[2], "Shell & system");
         assert!(titles[3].contains("Bash"), "{}", titles[3]);
         assert_eq!(titles[4], "Agents & delegation");

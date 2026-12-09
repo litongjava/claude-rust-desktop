@@ -488,7 +488,13 @@ pub fn set_mode_tool_enabled(
     let ResourceFilter::Selected { items } = &mut mode.tools else {
         bail!("Mode '{active_id}' follows the global tool settings");
     };
-    items.retain(|item| item != tool);
+    if tool == crate::services::customization::FILE_EDIT_TOOL_NAME {
+        items.retain(|item| {
+            item != tool && !crate::services::customization::is_file_edit_member(item)
+        });
+    } else {
+        items.retain(|item| item != tool);
+    }
     if enabled {
         items.push(tool.to_owned());
     }

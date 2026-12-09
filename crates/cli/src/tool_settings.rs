@@ -47,23 +47,40 @@ fn names() -> Vec<String> {
 }
 
 /// The saved switches, or with a workspace the ones its active mode allows.
+///
+/// The three model-switched edit tools (`ApplyPatch`, `Edit`, `Write`) are
+/// presented as one unified `FileEdit` entry whose concrete tool(s) are chosen
+/// by `EditToolProfile` per model.
 pub fn rows(paths: &RuntimePaths, workspace: Option<&std::path::Path>) -> Result<Vec<Row>> {
     let saved = match workspace {
         Some(workspace) => customization::load_for_workspace(&paths.data_dir, workspace)?,
         None => customization::load(&paths.data_dir)?,
     };
-    Ok(builtin_tool_catalog()
-        .into_iter()
-        .map(|tool| {
-            let loading = saved.loading(&tool.name);
-            Row {
-                core: customization::is_core_tool(&tool.name),
-                name: tool.name,
-                enabled: loading.enabled,
-                on_demand: loading.on_demand,
+    let mut result = Vec::new();
+    let mut emitted_file_edit = false;
+    for tool in builtin_tool_catalog() {
+        if customization::is_file_edit_member(&tool.name) {
+            if !emitted_file_edit {
+                emitted_file_edit = true;
+                let loading = saved.file_edit_loading();
+                result.push(Row {
+                    core: customization::is_core_tool(customization::FILE_EDIT_TOOL_NAME),
+                    name: customization::FILE_EDIT_TOOL_NAME.to_owned(),
+                    enabled: loading.enabled,
+                    on_demand: loading.on_demand,
+                });
             }
-        })
-        .collect())
+            continue;
+        }
+        let loading = saved.loading(&tool.name);
+        result.push(Row {
+            core: customization::is_core_tool(&tool.name),
+            name: tool.name,
+            enabled: loading.enabled,
+            on_demand: loading.on_demand,
+        });
+    }
+    Ok(result)
 }
 
 fn normalized(name: &str) -> String {
@@ -77,6 +94,9 @@ fn normalized(name: &str) -> String {
 /// name is an error rather than a guess.
 pub fn resolve(name: &str) -> Result<String> {
     let wanted = normalized(name);
+    if wanted == normalized(customization::FILE_EDIT_TOOL_NAME) {
+        return Ok(customization::FILE_EDIT_TOOL_NAME.to_owned());
+    }
     let mut matches = names().into_iter().filter(|candidate| normalized(candidate) == wanted);
     let Some(first) = matches.next() else {
         bail!("Unknown tool: {name}. Run `dcl config show` to list the tools");
@@ -109,6 +129,15 @@ pub fn parse_value(value: &str) -> Result<bool> {
 pub fn set(paths: &RuntimePaths, name: &str, switch: Switch, value: bool) -> Result<(String, Customization)> {
     let name = resolve(name)?;
     let mut current = customization::load(&paths.data_dir)?;
+    if name == customization::FILE_EDIT_TOOL_NAME {
+        let mut loading = current.file_edit_loading();
+        match switch {
+            Switch::Enabled => loading.enabled = value,
+            Switch::OnDemand => loading.on_demand = value,
+        }
+        let saved = customization::save_file_edit(&paths.data_dir, loading, &names())?;
+        return Ok((name, saved));
+    }
     let mut loading = current.loading(&name);
     match switch {
         Switch::Enabled => loading.enabled = value,
@@ -233,11 +262,44 @@ mod tests {
         let (_root, paths) = fixture();
         let rows = rows(&paths, None).unwrap();
         let core: Vec<&Row> = rows.iter().filter(|row| row.core).collect();
-        assert_eq!(core.len(), customization::CORE_TOOLS.len());
+        // Edit and Write are merged into the single unified FileEdit row.
+        assert_eq!(core.len(), customization::CORE_TOOLS.len() - 1);
         assert!(core.iter().all(|row| row.enabled && row.on_demand));
+        assert!(rows.iter().any(|row| row.name == customization::FILE_EDIT_TOOL_NAME));
+        for member in customization::FILE_EDIT_MEMBERS {
+            assert!(!rows.iter().any(|row| row.name == *member), "{member} should be merged into FileEdit");
+        }
         let list_dir = rows.iter().find(|row| row.name == "ListDir").unwrap();
         assert!(!list_dir.core && !list_dir.enabled && !list_dir.on_demand);
         let monitor = rows.iter().find(|row| row.name == "Monitor").unwrap();
         assert!(!monitor.core && !monitor.enabled && monitor.on_demand);
+    }
+
+    #[test]
+    fn file_edit_resolves_and_resets_explicit_member_overrides() {
+        let (_root, paths) = fixture();
+        assert_eq!(resolve("file_edit").unwrap(), "FileEdit");
+        set(&paths, "ApplyPatch", Switch::Enabled, false).unwrap();
+        set(&paths, "Edit", Switch::Enabled, true).unwrap();
+        assert!(customization::load(&paths.data_dir)
+            .unwrap()
+            .has_explicit_file_edit_override());
+
+        // Toggling FileEdit off then back on returns control to EditToolProfile without leaving member overrides.
+        set(&paths, "FileEdit", Switch::Enabled, false).unwrap();
+        let after_off = customization::load(&paths.data_dir).unwrap();
+        assert!(!after_off.has_explicit_file_edit_override());
+        assert_eq!(
+            after_off.loading("FileEdit"),
+            ToolLoading {
+                enabled: false,
+                on_demand: true
+            }
+        );
+
+        set(&paths, "FileEdit", Switch::Enabled, true).unwrap();
+        let after_on = customization::load(&paths.data_dir).unwrap();
+        assert!(!after_on.has_explicit_file_edit_override());
+        assert!(!after_on.tool_loading.contains_key("FileEdit"));
     }
 }

@@ -79,10 +79,22 @@ pub const CORE_TOOLS: &[&str] = &[
     "WebFetch",
 ];
 
+/// Logical setting name representing the model-selected file editing tools
+/// (`ApplyPatch` for OpenAI-family sessions, `Edit` + `Write` otherwise).
+pub const FILE_EDIT_TOOL_NAME: &str = "FileEdit";
+
+/// Concrete built-in file editing tools managed by [`EditToolProfile`].
+pub const FILE_EDIT_MEMBERS: &[&str] = &["ApplyPatch", "Edit", "Write"];
+
+/// Whether `name` is one of the concrete edit tools governed by `FileEdit`.
+pub fn is_file_edit_member(name: &str) -> bool {
+    FILE_EDIT_MEMBERS.contains(&name)
+}
+
 /// Whether the name belongs to the default core set. The list only decides the
 /// defaults; both switches stay editable for every tool.
 pub fn is_core_tool(name: &str) -> bool {
-    CORE_TOOLS.contains(&name)
+    name == FILE_EDIT_TOOL_NAME || CORE_TOOLS.contains(&name)
 }
 
 /// The two independent switches of one built-in tool.
@@ -256,6 +268,9 @@ pub fn save_tools(data_dir: &Path, submitted: &Customization, builtin: &[String]
             next.tool_loading.insert(name.clone(), *explicit);
         }
     }
+    if let Some(explicit) = submitted.tool_loading.get(FILE_EDIT_TOOL_NAME) {
+        next.set_file_edit_loading(*explicit);
+    }
     next.tool_descriptions = submitted.tool_descriptions.clone();
     next.tool_summaries = submitted.tool_summaries.clone();
     next.custom_tools = submitted.custom_tools.clone();
@@ -265,6 +280,17 @@ pub fn save_tools(data_dir: &Path, submitted: &Customization, builtin: &[String]
     next.disabled_tools.extend(submitted.disabled_tools.iter().cloned());
     next.disabled_tools.sort();
     next.disabled_tools.dedup();
+    let next = next.migrate(builtin);
+    write(data_dir, &next, builtin)?;
+    Ok(next)
+}
+
+/// Updates the unified `FileEdit` switches, clearing any per-tool overrides for
+/// `ApplyPatch`, `Edit`, and `Write`. Restoring the default (`resident, on
+/// demand`) removes the explicit entry so `EditToolProfile` decides per model.
+pub fn save_file_edit(data_dir: &Path, loading: ToolLoading, builtin: &[String]) -> Result<Customization> {
+    let mut next = load(data_dir)?;
+    next.set_file_edit_loading(loading);
     let next = next.migrate(builtin);
     write(data_dir, &next, builtin)?;
     Ok(next)
@@ -333,14 +359,77 @@ impl Customization {
         self.custom_tools = kept;
         self.disabled_tools
             .extend(dropped.into_iter().map(|tool| tool.name));
-        self.mode_tools = Some(selected.iter().cloned().collect());
+        let mut mode_tools: BTreeSet<String> = selected.iter().cloned().collect();
+        if mode_tools.contains(FILE_EDIT_TOOL_NAME) {
+            mode_tools.extend(FILE_EDIT_MEMBERS.iter().map(|name| (*name).to_owned()));
+        }
+        self.mode_tools = Some(mode_tools);
         self
+    }
+
+    /// Whether any concrete file edit tool (`ApplyPatch`, `Edit`, `Write`) has
+    /// an explicit per-tool override in `customization.json`.
+    pub fn has_explicit_file_edit_override(&self) -> bool {
+        FILE_EDIT_MEMBERS
+            .iter()
+            .any(|name| self.tool_loading.contains_key(*name) || self.is_disabled(name))
+    }
+
+    /// Effective switches for the unified `FileEdit` entry.
+    pub fn file_edit_loading(&self) -> ToolLoading {
+        if self.mode_tools.is_some() {
+            let member_loadings: Vec<ToolLoading> = FILE_EDIT_MEMBERS
+                .iter()
+                .map(|member| self.concrete_loading(member))
+                .collect();
+            return ToolLoading {
+                enabled: member_loadings.iter().any(|l| l.enabled),
+                on_demand: member_loadings.iter().any(|l| l.on_demand),
+            };
+        }
+        if let Some(explicit) = self.tool_loading.get(FILE_EDIT_TOOL_NAME) {
+            return *explicit;
+        }
+        if self.has_explicit_file_edit_override() {
+            let member_loadings: Vec<ToolLoading> = FILE_EDIT_MEMBERS
+                .iter()
+                .map(|member| self.saved_loading(member))
+                .collect();
+            return ToolLoading {
+                enabled: member_loadings.iter().any(|l| l.enabled),
+                on_demand: member_loadings.iter().any(|l| l.on_demand),
+            };
+        }
+        default_loading(FILE_EDIT_TOOL_NAME)
+    }
+
+    /// Sets the unified `FileEdit` switches and clears individual `ApplyPatch` /
+    /// `Edit` / `Write` overrides so `EditToolProfile` can decide per model.
+    pub fn set_file_edit_loading(&mut self, loading: ToolLoading) {
+        for member in FILE_EDIT_MEMBERS {
+            self.tool_loading.remove(*member);
+        }
+        self.disabled_tools
+            .retain(|name| !is_file_edit_member(name) && name != FILE_EDIT_TOOL_NAME);
+        if loading == default_loading(FILE_EDIT_TOOL_NAME) {
+            self.tool_loading.remove(FILE_EDIT_TOOL_NAME);
+        } else {
+            self.tool_loading
+                .insert(FILE_EDIT_TOOL_NAME.to_owned(), loading);
+        }
     }
 
     /// The switches that apply to a built-in tool: the saved ones, limited by
     /// the active mode. A tool the mode selects is always usable, so one that is
     /// off in the settings, or that nothing could load, is resident.
     pub fn loading(&self, name: &str) -> ToolLoading {
+        if name == FILE_EDIT_TOOL_NAME {
+            return self.file_edit_loading();
+        }
+        self.concrete_loading(name)
+    }
+
+    fn concrete_loading(&self, name: &str) -> ToolLoading {
         let saved = self.saved_loading(name);
         let Some(selected) = &self.mode_tools else {
             return saved;
@@ -442,6 +531,8 @@ impl Customization {
     /// user has not explicitly overridden in `tool_loading` (or legacy
     /// `disabled_tools`). Explicit user configuration always wins.
     pub fn with_edit_profile(mut self, profile: EditToolProfile) -> Self {
+        let file_edit = self.tool_loading.get(FILE_EDIT_TOOL_NAME).copied();
+        let active_loading = file_edit.unwrap_or_else(|| default_loading(FILE_EDIT_TOOL_NAME));
         let mut set_default = |name: &str, loading: ToolLoading| {
             let has_explicit = self.tool_loading.contains_key(name)
                 || self.disabled_tools.iter().any(|tool| tool == name);
@@ -450,15 +541,17 @@ impl Customization {
             }
         };
         match profile {
-            EditToolProfile::Legacy => {}
+            EditToolProfile::Legacy => {
+                if let Some(loading) = file_edit {
+                    set_default("Edit", loading);
+                    set_default("Write", loading);
+                    if !loading.enabled && !loading.on_demand {
+                        set_default("ApplyPatch", loading);
+                    }
+                }
+            }
             EditToolProfile::ApplyPatch => {
-                set_default(
-                    "ApplyPatch",
-                    ToolLoading {
-                        enabled: true,
-                        on_demand: true,
-                    },
-                );
+                set_default("ApplyPatch", active_loading);
                 set_default(
                     "Edit",
                     ToolLoading {
@@ -475,6 +568,8 @@ impl Customization {
                 );
             }
             EditToolProfile::EditWrite => {
+                set_default("Edit", active_loading);
+                set_default("Write", active_loading);
                 set_default(
                     "ApplyPatch",
                     ToolLoading {
@@ -899,5 +994,99 @@ mod tests {
         assert_eq!(usable(&pick(&["SQLite", "ToolLoad"]), "SQLite"), (false, true));
         // A tool that is off in the settings is usable where a mode selects it.
         assert!(pick(&["ListDir", "ToolLoad"]).loading("ListDir").enabled);
+        // Selecting FileEdit in a mode expands to all three members so the
+        // session's edit profile picks ApplyPatch vs Edit+Write per model.
+        let file_edit_mode = pick(&["Bash", "FileEdit"]);
+        let openai = file_edit_mode.clone().with_edit_profile(EditToolProfile::ApplyPatch);
+        assert!(openai.loading("ApplyPatch").enabled);
+        assert!(!openai.loading("Edit").enabled && !openai.loading("Write").enabled);
+        let other = file_edit_mode.with_edit_profile(EditToolProfile::EditWrite);
+        assert!(!other.loading("ApplyPatch").enabled);
+        assert!(other.loading("Edit").enabled && other.loading("Write").enabled);
+    }
+
+    #[test]
+    fn file_edit_switch_propagates_through_edit_profile_and_clears_member_overrides() {
+        let dir = tempfile::tempdir().unwrap();
+        let builtin: Vec<String> = ["ApplyPatch", "Edit", "Write", "Read"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+
+        // Start with explicit per-tool overrides that would otherwise block EditToolProfile.
+        let mut custom = Customization::default();
+        custom.tool_loading.insert(
+            "ApplyPatch".into(),
+            ToolLoading {
+                enabled: false,
+                on_demand: true,
+            },
+        );
+        custom.tool_loading.insert(
+            "Edit".into(),
+            ToolLoading {
+                enabled: true,
+                on_demand: true,
+            },
+        );
+        save(dir.path(), &custom, &builtin).unwrap();
+
+        // Setting FileEdit to on-demand clears individual overrides and applies to the model's profile.
+        let on_demand = ToolLoading {
+            enabled: false,
+            on_demand: true,
+        };
+        let saved = save_file_edit(dir.path(), on_demand, &builtin).unwrap();
+        assert!(!saved.has_explicit_file_edit_override());
+        assert_eq!(saved.tool_loading.get(FILE_EDIT_TOOL_NAME), Some(&on_demand));
+
+        let openai = saved.clone().with_edit_profile(EditToolProfile::ApplyPatch);
+        assert_eq!(openai.loading("ApplyPatch"), on_demand);
+        assert_eq!(
+            openai.loading("Edit"),
+            ToolLoading {
+                enabled: false,
+                on_demand: false
+            }
+        );
+
+        let other = saved.clone().with_edit_profile(EditToolProfile::EditWrite);
+        assert_eq!(other.loading("Edit"), on_demand);
+        assert_eq!(other.loading("Write"), on_demand);
+        assert_eq!(
+            other.loading("ApplyPatch"),
+            ToolLoading {
+                enabled: false,
+                on_demand: false
+            }
+        );
+
+        // Restoring FileEdit to the default removes the explicit entry so EditToolProfile decides automatically.
+        let restored = save_file_edit(
+            dir.path(),
+            ToolLoading {
+                enabled: true,
+                on_demand: true,
+            },
+            &builtin,
+        )
+        .unwrap();
+        assert!(!restored.tool_loading.contains_key(FILE_EDIT_TOOL_NAME));
+        assert!(!restored.has_explicit_file_edit_override());
+        let openai = restored.with_edit_profile(EditToolProfile::ApplyPatch);
+        assert_eq!(
+            openai.loading("ApplyPatch"),
+            ToolLoading {
+                enabled: true,
+                on_demand: true
+            }
+        );
+        assert_eq!(
+            openai.loading("Edit"),
+            ToolLoading {
+                enabled: false,
+                on_demand: false
+            }
+        );
     }
 }
