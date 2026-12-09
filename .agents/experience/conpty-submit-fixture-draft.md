@@ -14,3 +14,5 @@ Write the draft, wait for the editor row to display it, then send `\r` separatel
 
 ## Verification
 `cargo test --locked -p deepseek-code-cli --test worker_sessions prompt_submit_stability::web_fetch_http_prompt` passed all three tests on Windows, including six interactive ConPTY selections. On macOS a real tmux session submitted `/favorite` twice, closed `/agents`, and opened `/subagents`; the fixture verified both saved files and the selected child's transcript.
+
+In a fresh macOS workspace, the installed CLI also left `/tools` in the draft when the driver sent it at the welcome banner. Waiting for the interactive editor and the full draft before pressing Enter opened the Built-in tab. The same driver then submitted `/mcp enable probe` and observed `connected · 1 tool` in `/mcp`.
