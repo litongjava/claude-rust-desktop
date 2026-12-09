@@ -2,8 +2,10 @@ import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
-import SearchStartupReminder, { isSearchConfigured, WEB_SEARCH_REMINDER_LINE } from './SearchStartupReminder';
+import SearchStartupReminder, { isSearchConfigured } from './SearchStartupReminder';
 import * as api from '../api';
+import { useUIStore } from '../stores/useUIStore';
+import en from '../locales/en.json';
 
 vi.mock('../api', () => ({
   getSearchSettings: vi.fn(),
@@ -11,6 +13,7 @@ vi.mock('../api', () => ({
 
 describe('SearchStartupReminder', () => {
   beforeEach(() => {
+    useUIStore.setState({ language: 'en' });
     vi.clearAllMocks();
   });
 
@@ -38,10 +41,11 @@ describe('SearchStartupReminder', () => {
       </MemoryRouter>
     );
 
-    expect(await screen.findByText('System Reminder')).toBeTruthy();
-    expect(screen.getByText(WEB_SEARCH_REMINDER_LINE)).toBeTruthy();
+    expect(await screen.findByText(en.searchReminder.title)).toBeTruthy();
+    expect(screen.getByText(en.searchReminder.line)).toBeTruthy();
+    expect(screen.queryByText(/search-config/)).toBeNull();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Configure' }));
+    fireEvent.click(screen.getByRole('button', { name: en.searchReminder.configure }));
     expect(await screen.findByText('Settings Page')).toBeTruthy();
   });
 
@@ -59,7 +63,7 @@ describe('SearchStartupReminder', () => {
     );
 
     await waitFor(() => expect(api.getSearchSettings).toHaveBeenCalledTimes(1));
-    expect(screen.queryByText('System Reminder')).toBeNull();
+    expect(screen.queryByText(en.searchReminder.title)).toBeNull();
   });
 
   it('hides when dismissed', async () => {
@@ -75,8 +79,8 @@ describe('SearchStartupReminder', () => {
       </MemoryRouter>
     );
 
-    expect(await screen.findByText('System Reminder')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Dismiss reminder' }));
-    expect(screen.queryByText('System Reminder')).toBeNull();
+    expect(await screen.findByText(en.searchReminder.title)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: en.searchReminder.dismiss }));
+    expect(screen.queryByText(en.searchReminder.title)).toBeNull();
   });
 });

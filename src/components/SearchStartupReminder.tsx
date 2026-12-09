@@ -2,9 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { AlertTriangle, X } from 'lucide-react';
 import { getSearchSettings, type SearchSettings } from '../api';
-
-export const WEB_SEARCH_REMINDER_LINE =
-  'Web search not configured · run /search-config to set up DeepSeek, OpenAI, or Anthropic';
+import { useI18n } from '../hooks/useI18n';
 
 export function isSearchConfigured(settings: SearchSettings): boolean {
   return Boolean(
@@ -15,6 +13,7 @@ export function isSearchConfigured(settings: SearchSettings): boolean {
 }
 
 export default function SearchStartupReminder() {
+  const { t } = useI18n();
   const location = useLocation();
   const navigate = useNavigate();
   const [missing, setMissing] = useState(false);
@@ -50,23 +49,23 @@ export default function SearchStartupReminder() {
     >
       <AlertTriangle size={15} className="shrink-0 text-warning" />
       <div className="min-w-0 flex-1 truncate">
-        <span className="font-medium">System Reminder</span>
+        <span className="font-medium">{t('searchReminder.title')}</span>
         <span className="mx-1.5 text-deepseek-textTertiary">·</span>
-        <span className="text-deepseek-textSecondary">{WEB_SEARCH_REMINDER_LINE}</span>
+        <span className="text-deepseek-textSecondary">{t('searchReminder.line')}</span>
       </div>
       <div className="flex shrink-0 items-center gap-1">
         <button
           type="button"
           onClick={() => navigate('/settings?tab=search')}
-          className="h-7 rounded-md border border-deepseek-border bg-deepseek-input px-2.5 text-[12px] font-medium text-deepseek-text transition-colors hover:bg-deepseek-hover"
+          className="btn btn-secondary h-7 px-2.5 text-[12px]"
         >
-          Configure
+          {t('searchReminder.configure')}
         </button>
         <button
           type="button"
-          aria-label="Dismiss reminder"
+          aria-label={t('searchReminder.dismiss')}
           onClick={() => setDismissed(true)}
-          className="rounded-md p-1.5 text-deepseek-textTertiary transition-colors hover:bg-deepseek-hover hover:text-deepseek-text"
+          className="btn-icon"
         >
           <X size={14} />
         </button>
