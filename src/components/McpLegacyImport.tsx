@@ -1,6 +1,9 @@
 import { useState } from 'react';
 import { mcpApi, type McpImportReport as Report } from '../api/mcp';
+import { useI18n } from '../hooks/useI18n';
+
 export default function McpLegacyImport({ onImported }: { onImported: () => Promise<void> }) {
+  const { t } = useI18n();
   const [source, setSource] = useState('');
   const [report, setReport] = useState<Report | null>(null);
   const [error, setError] = useState('');
@@ -11,16 +14,26 @@ export default function McpLegacyImport({ onImported }: { onImported: () => Prom
       const result = await mcpApi.importLegacy(source, preview);
       setReport(result);
       if (!preview) await onImported();
-    } catch (e) { setError(String(e)); }
+    } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(false); }
   };
-  return <section className="space-y-2 rounded border p-3">
-    <h3>导入旧 CLI MCP 配置</h3>
-    <p>选择旧 settings.json 的绝对路径。保留命令、参数、环境变量、工作目录及自动启动设置；导入时不启动服务器。</p>
-    <input aria-label="旧 MCP 配置路径" className="w-full rounded border p-2" value={source} disabled={busy} onChange={e => { setSource(e.target.value); setReport(null); setError(''); }} />
-    <button className="rounded border p-2" disabled={busy || !source.trim()} onClick={() => void run(true)}>预览 MCP 导入</button>
-    <button className="rounded border p-2" disabled={busy || !report?.preview || report.imported.length === 0} onClick={() => void run(false)}>确认导入 MCP</button>
-    {report && <div role="status"><p>{report.preview ? '预览' : '已完成'}：新增 {report.imported.length}，跳过 {report.skipped.length}</p><p>{report.imported.join('、')}</p>{report.backup && <p>备份：{report.backup}</p>}</div>}
-    {error && <p role="alert">{error}</p>}
+  const counts = report && { added: report.imported.length, skipped: report.skipped.length };
+  return <section className="space-y-3 rounded-xl border border-deepseek-border p-4">
+    <div>
+      <h3 className="text-[14px] font-medium text-deepseek-text">{t('mcpPage.importTitle')}</h3>
+      <p className="mt-1 text-[12px] leading-[18px] text-deepseek-textSecondary">{t('mcpPage.importHint')}</p>
+    </div>
+    <div className="flex flex-wrap gap-2">
+      <input aria-label={t('mcpPage.importPath')} placeholder="/path/to/settings.json" className="field-control min-w-0 flex-1 font-mono" value={source} disabled={busy}
+        onChange={e => { setSource(e.target.value); setReport(null); setError(''); }} />
+      <button className="btn btn-secondary" disabled={busy || !source.trim()} onClick={() => void run(true)}>{t('mcpPage.importPreview')}</button>
+      <button className="btn btn-primary" disabled={busy || !report?.preview || report.imported.length === 0} onClick={() => void run(false)}>{t('mcpPage.importConfirm')}</button>
+    </div>
+    {report && counts && <div role="status" className="space-y-1 text-[13px] text-deepseek-textSecondary">
+      <p>{t(report.preview ? 'mcpPage.importPreviewResult' : 'mcpPage.importDone', counts)}</p>
+      {report.imported.length > 0 && <p className="font-mono">{report.imported.join(', ')}</p>}
+      {report.backup && <p>{t('mcpPage.importBackup', { path: report.backup })}</p>}
+    </div>}
+    {error && <p role="alert" className="text-[13px] text-danger">{error}</p>}
   </section>;
 }
