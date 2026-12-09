@@ -255,11 +255,52 @@ impl Stores {
         )?;
         Ok(result)
     }
+
+    /// Scan all session shards once for both skill usage and MCP last-used
+    /// timestamps. Like `skill_usage`, an unreadable session is skipped and
+    /// reported instead of failing the whole scan.
+    pub fn panel_usage(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<PanelUsage> {
+        let mut result = PanelUsage::default();
+        let stopped = std::cell::Cell::new(false);
+        let cancelled = || {
+            stopped.set(stopped.get() || cancelled());
+            stopped.get()
+        };
+        result.failures = self.scan_usage_shards(
+            Default::default(),
+            &cancelled,
+            |_, r| crate::services::skill_usage::panel_snapshot(r.0, now, &cancelled),
+            |(skills, mcp)| {
+                for (name, current) in skills {
+                    let total = result.skills.entry(name).or_default();
+                    total.uses = total.uses.saturating_add(current.uses);
+                    total.tokens_7d = total.tokens_7d.saturating_add(current.tokens_7d);
+                    total.last_used = total.last_used.max(current.last_used);
+                }
+                for (name, at) in mcp {
+                    let last = result.mcp_last_used.entry(name).or_insert(at);
+                    *last = (*last).max(at);
+                }
+            },
+        )?;
+        Ok(result)
+    }
 }
 
 #[derive(Debug, Default)]
 pub struct McpUsage {
     pub latest: BTreeMap<String, chrono::DateTime<chrono::Utc>>,
+    pub failures: Vec<(String, String)>,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct PanelUsage {
+    pub skills: BTreeMap<String, crate::services::skill_usage::Usage>,
+    pub mcp_last_used: BTreeMap<String, chrono::DateTime<chrono::Utc>>,
     pub failures: Vec<(String, String)>,
 }
 impl crate::db::DbManager {
@@ -302,6 +343,58 @@ mod usage_shard_tests {
         assert_eq!(usage.failures.len(), 1);
         assert_eq!(usage.failures[0].0, "broken");
         assert!(stores.mcp_last_used(|| true).is_err(), "cancellation still stops the scan");
+        Ok(())
+    }
+
+    #[test]
+    fn panel_usage_combines_skill_and_mcp_in_single_scan() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let stores = Stores::open(root.path())?;
+        stores.create("healthy", Default::default())?.write(|w| {
+            let msg = w.append("assistant", "using tools")?;
+            w.tool(
+                &ToolCallRow {
+                    id: "t1".into(),
+                    message_id: msg.clone(),
+                    name: "Skill".into(),
+                    input: Some(r#"{"skill":"example"}"#.into()),
+                    output: Some("abcdefgh".into()),
+                    is_error: false,
+                    sort_order: 0,
+                },
+                None,
+            )?;
+            w.tool(
+                &ToolCallRow {
+                    id: "t2".into(),
+                    message_id: msg,
+                    name: "mcp__github__search".into(),
+                    input: Some("{}".into()),
+                    output: Some("ok".into()),
+                    is_error: false,
+                    sort_order: 1,
+                },
+                None,
+            )
+        })?;
+        stores.create("broken", Default::default())?;
+        stores.fixture_shard("broken", |c| {
+            c.execute_batch("DROP TABLE deepseek_code_manifest")
+        })??;
+
+        let now = Utc::now();
+        let combined = stores.panel_usage(now, || false)?;
+        let separate_skills = stores.skill_usage(now, || false)?;
+        let separate_mcp = stores.mcp_last_used(|| false)?;
+
+        assert_eq!(combined.skills, separate_skills.totals);
+        assert_eq!(combined.mcp_last_used, separate_mcp.latest);
+        assert_eq!(combined.failures.len(), 1);
+        assert_eq!(combined.failures[0].0, "broken");
+        assert!(
+            stores.panel_usage(now, || true).is_err(),
+            "cancellation still stops the combined scan"
+        );
         Ok(())
     }
 

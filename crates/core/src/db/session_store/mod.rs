@@ -92,7 +92,7 @@ pub use task_state::TaskState;
 pub use delivery::*;
 pub use history::*;
 pub use state::{GlobalPreferences, GlobalSetting};
-pub use usage::{CorpusUsage, DailyUsage, McpUsage, SkillUsage};
+pub use usage::{CorpusUsage, DailyUsage, McpUsage, PanelUsage, SkillUsage};
 mod layout;
 pub(crate) use layout::without_lifecycle_wait;
 mod lifecycle;

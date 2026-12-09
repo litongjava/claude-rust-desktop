@@ -337,6 +337,44 @@ impl McpServerManager {
         self.start_control()
     }
 
+    /// Read configured MCP servers from disk without creating files, starting
+    /// the control host, or spawning any MCP server processes.
+    pub fn read_configured_servers(config_path: &std::path::Path) -> Result<Vec<McpServerStatus>> {
+        if config_path.exists() {
+            let content = std::fs::read(config_path)?;
+            let parsed = Self::parse_config(&content)?;
+            return Ok(parsed.into_values().map(|state| state.status).collect());
+        }
+        Ok(default_servers()
+            .into_iter()
+            .map(|config| {
+                let transport_type = config.transport_name().to_string();
+                let env = if config.env.is_empty() {
+                    None
+                } else {
+                    Some(config.env)
+                };
+                McpServerStatus {
+                    id: config.id,
+                    name: config.name,
+                    command: config.command,
+                    args: config.args,
+                    env,
+                    cwd: config.cwd,
+                    enabled: config.enabled,
+                    running: false,
+                    pid: None,
+                    tools_count: 0,
+                    resources_count: 0,
+                    error: None,
+                    transport_type,
+                    url: config.url,
+                    headers: config.headers,
+                }
+            })
+            .collect())
+    }
+
     fn start_control(&self) -> Result<()> {
         let mut control=self.control.lock().unwrap();
         if control.is_none() {
@@ -802,21 +840,23 @@ impl McpServerManager {
                 })
                 .collect()
         };
-        let mut all_tools = Vec::new();
-        for (server_name, connector, cached) in snapshot {
-            let tools = match connector.try_lock() {
-                Ok(conn) => conn.list_tools().await.unwrap_or_default(),
-                Err(_) => cached,
-            };
-            for tool in tools {
-                all_tools.push(McpTool {
-                    server_name: server_name.clone(),
-                    ..tool
-                });
-            }
-        }
-
-        all_tools
+        let per_server = futures::future::join_all(snapshot.into_iter().map(
+            |(server_name, connector, cached)| async move {
+                let tools = match connector.try_lock() {
+                    Ok(conn) => conn.list_tools().await.unwrap_or_default(),
+                    Err(_) => cached,
+                };
+                tools
+                    .into_iter()
+                    .map(move |tool| McpTool {
+                        server_name: server_name.clone(),
+                        ..tool
+                    })
+                    .collect::<Vec<_>>()
+            },
+        ))
+        .await;
+        per_server.into_iter().flatten().collect()
     }
 
     pub async fn get_all_resources(&self) -> Vec<McpResource> {

@@ -16,6 +16,11 @@ impl Session {
         self.mcp.is_none()
     }
 
+    #[cfg(test)]
+    pub(crate) fn mcp_initialized(&self) -> bool {
+        self.mcp_ready.initialized()
+    }
+
     pub(crate) fn local_mcp(&self) -> Result<&McpServerManager> {
         self.mcp
             .as_deref()
@@ -56,6 +61,49 @@ impl Session {
             &self.mcp_ready,
         ))
         .await
+    }
+
+    /// Read the MCP server list without cold-starting a worker or spawning
+    /// MCP server processes when this session has not initialized MCP yet.
+    /// When MCP (or its worker) is already running, returns the live status
+    /// and tool list from the owning manager.
+    pub(crate) async fn mcp_servers_snapshot(
+        &self,
+    ) -> Result<(
+        Vec<deepseek_code_core::mcp::McpServerStatus>,
+        Vec<deepseek_code_core::mcp::McpTool>,
+    )> {
+        let live_ready = if self.uses_worker() {
+            worker::current(&self.paths.data_dir, &self.id)?
+                .is_some_and(|host| host.status == "ready")
+        } else {
+            self.mcp_ready.initialized()
+        };
+        if live_ready {
+            if let Ok(McpResult::Servers { servers, tools }) =
+                self.mcp_call(McpOp::ListServers).await
+            {
+                return Ok((servers, tools));
+            }
+        }
+        let active_mode = deepseek_code_core::modes::active_mode_for_workspace(
+            &self.paths.data_dir,
+            Some(&self.workspace),
+        );
+        let servers = McpServerManager::read_configured_servers(
+            &self.paths.data_dir.join("mcp-servers.json"),
+        )?
+        .into_iter()
+        .map(|mut server| {
+            server.enabled = deepseek_code_core::modes::effective_mcp_enabled(
+                &active_mode,
+                &server.id,
+                server.enabled,
+            );
+            server
+        })
+        .collect();
+        Ok((servers, Vec::new()))
     }
 
     pub(super) async fn reset_local_mcp(&mut self) -> Result<()> {

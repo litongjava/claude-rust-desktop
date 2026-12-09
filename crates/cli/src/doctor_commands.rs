@@ -54,9 +54,15 @@ pub(crate) fn experience_rows(
 /// that have not been used recently.
 pub(crate) async fn skill_report(paths: &RuntimePaths, session: &Session) -> Result<Vec<String>> {
     let now = chrono::Utc::now();
-    let mut rows = skill_rows(paths, session).await?;
-    let plugins = plugins_panel::load(paths, session, plugins_panel::Scope::Plugins).await?;
-    let stale = plugins_panel::stale_plugin_rows(&plugins, now);
+    // Scope::Plugins loads both skills and plugins from a single usage scan.
+    let model = plugins_panel::load(paths, session, plugins_panel::Scope::Plugins).await?;
+    let mut rows = plugins_panel::stats_rows(
+        plugins_panel::Scope::Skills,
+        &model,
+        now,
+        plugins_panel::StatsStyle::Print,
+    );
+    let stale = plugins_panel::stale_plugin_rows(&model, now);
     if !stale.is_empty() {
         rows.push(String::new());
         rows.extend(stale);

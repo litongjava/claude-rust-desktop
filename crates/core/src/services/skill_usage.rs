@@ -110,6 +110,66 @@ pub(crate) fn mcp_snapshot(
     Ok(usage)
 }
 
+/// Combined skill usage and MCP last-used timestamps from a single query over
+/// one SQLite connection, so callers that need both scan each shard only once.
+pub(crate) fn panel_snapshot(
+    conn: &rusqlite::Connection,
+    now: DateTime<Utc>,
+    cancelled: &impl Fn() -> bool,
+) -> Result<(BTreeMap<String, Usage>, BTreeMap<String, DateTime<Utc>>)> {
+    let mut statement = conn.prepare(
+        "SELECT t.name, t.input, t.output, m.created_at FROM deepseek_code_tool_calls t \
+              JOIN deepseek_code_messages m ON m.id = t.message_id \
+              WHERE t.name = 'Skill' OR t.name LIKE 'mcp\\_\\_%' ESCAPE '\\'",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, Option<String>>(1)?,
+            row.get::<_, Option<String>>(2)?,
+            row.get::<_, String>(3)?,
+        ))
+    })?;
+    let since = now - chrono::Duration::days(7);
+    let mut skills = BTreeMap::<String, Usage>::new();
+    let mut mcp = BTreeMap::<String, DateTime<Utc>>::new();
+    for row in rows {
+        anyhow::ensure!(!cancelled(), "Usage scan cancelled");
+        let (tool_name, input, output, created_at) = row?;
+        let Ok(created_at) =
+            DateTime::parse_from_rfc3339(&created_at).map(|time| time.with_timezone(&Utc))
+        else {
+            continue;
+        };
+        if tool_name == "Skill" {
+            let Some(name) = input
+                .as_deref()
+                .and_then(|input| serde_json::from_str::<serde_json::Value>(input).ok())
+                .and_then(|input| input.get("skill")?.as_str().map(str::to_owned))
+            else {
+                continue;
+            };
+            let entry = skills.entry(name).or_default();
+            entry.uses += 1;
+            if entry.last_used.is_none_or(|last| created_at > last) {
+                entry.last_used = Some(created_at);
+            }
+            if created_at >= since {
+                entry.tokens_7d += estimate_tokens(output.as_deref().unwrap_or(""));
+            }
+        } else if let Some((server, _tool)) = tool_name
+            .strip_prefix("mcp__")
+            .and_then(|rest| rest.split_once("__"))
+        {
+            let entry = mcp.entry(server.to_owned()).or_insert(created_at);
+            if created_at > *entry {
+                *entry = created_at;
+            }
+        }
+    }
+    Ok((skills, mcp))
+}
+
 /// Tokens the skill's line in the model listing costs every turn; 0 when the
 /// skill is not listed (not model-invocable). Mirrors the listing JSON built in
 /// native_engine/engine_core.rs: {"name","description","context"}, without
