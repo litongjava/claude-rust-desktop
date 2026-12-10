@@ -18,6 +18,7 @@ mod design;
 mod permission_mode;
 pub mod skills;
 pub mod tasks;
+mod scheduled_tasks;
 pub mod mcp;
 mod mcp_manage;
 pub mod engines;
@@ -75,6 +76,7 @@ pub fn build_all_routes(knowledge: std::sync::Arc<crate::knowledge::KnowledgeBas
         .merge(permission_mode::routes())
         .merge(skills::routes())
         .merge(tasks::routes())
+        .merge(scheduled_tasks::routes())
         .merge(mcp::routes())
         .merge(mcp_manage::routes())
         .merge(engines::routes())

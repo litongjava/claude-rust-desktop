@@ -10,6 +10,8 @@ export class DesktopOnlyError extends Error {
 
 type Args = Record<string, unknown>;
 
+const scheduledTaskPath = (id: unknown) => `/scheduled-tasks/${encodeURIComponent(String(id))}`;
+
 async function bridgeJson(path: string, method = 'GET', body?: unknown): Promise<unknown> {
   const { request } = await import('../api/client');
   const response = await request(path, { method, body: JSON.stringify(body) });
@@ -22,6 +24,12 @@ async function bridgeJson(path: string, method = 'GET', body?: unknown): Promise
  */
 const webFallbacks: Record<string, (args: Args) => Promise<unknown>> = {
   peripheral_command: args => bridgeJson('/peripheral', 'POST', { request: args.request }),
+  list_scheduled_tasks: () => bridgeJson('/scheduled-tasks'),
+  create_scheduled_task: args => bridgeJson('/scheduled-tasks', 'POST', args),
+  update_scheduled_task: ({ taskId, ...changes }) => bridgeJson(scheduledTaskPath(taskId), 'PATCH', changes),
+  delete_scheduled_task: args => bridgeJson(scheduledTaskPath(args.taskId), 'DELETE'),
+  execute_task_now: args => bridgeJson(`${scheduledTaskPath(args.taskId)}/run`, 'POST'),
+  get_task_runs: ({ taskId, limit }) => bridgeJson(`${scheduledTaskPath(taskId)}/runs${limit == null ? '' : `?limit=${encodeURIComponent(String(limit))}`}`),
   kb_list: () => bridgeJson('/knowledge'),
   kb_get: args => bridgeJson(`/knowledge/${encodeURIComponent(String(args.id))}`),
   kb_search: args => bridgeJson(`/knowledge/search?q=${encodeURIComponent(String(args.query ?? ''))}`),

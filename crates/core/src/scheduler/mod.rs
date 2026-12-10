@@ -1,3 +1,5 @@
+pub mod management;
+
 use crate::db::session_store::Schedules;
 use crate::db::task_repo::ScheduledTaskRow;
 use anyhow::Result;
@@ -149,6 +151,12 @@ impl ScheduledTaskScheduler {
         }
 
         let execution_result = match task.task_type.as_str() {
+            kind if management::requires_owner(kind) => TaskExecutionResult {
+                success: false,
+                output: None,
+                error: Some(management::TaskError::OwnerOnly.to_string()),
+                duration_ms: 0,
+            },
             "prompt" => self.execute_prompt_task(task).await,
             "webhook" => self.execute_webhook_task(task).await,
             "system" => self.execute_system_task(task).await,

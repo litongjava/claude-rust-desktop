@@ -1,6 +1,7 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { invoke } from '@tauri-apps/api/core';
 import SettingsPage from './SettingsPage';
 import { useI18n } from '../hooks/useI18n';
 import { useUIStore } from '../stores/useUIStore';
@@ -9,9 +10,8 @@ import zh from '../locales/zh.json';
 import { normalizeGeneralSettings, useGeneralSettingsStore } from '../stores/useGeneralSettingsStore';
 import { useChatStore } from '../stores/useChatStore';
 
-const host = vi.hoisted(() => ({ desktop: false }));
-vi.mock('../services/bridgeConnection', async original => ({ ...(await original<object>()), hasNativeDesktop: () => host.desktop }));
-vi.mock('../utils/tauriAPI', async original => ({ ...(await original<object>()), taskAPI: { listTasks: vi.fn(async () => []) } }));
+vi.unmock('../platform/native');
+vi.mock('../services/bridgeConnection', async original => ({ ...(await original<object>()), waitForApiReady: async () => {} }));
 
 vi.mock('../api', () => ({
   getUserUsage: vi.fn(async () => ({})),
@@ -24,8 +24,6 @@ vi.mock('./ProviderSettings', () => ({ default: () => null }));
 vi.mock('./ShellSettings', () => ({ default: () => null }));
 vi.mock('./McpSettingsPage', () => ({ default: () => <h2>MCP Servers</h2> }));
 vi.mock('./ServicesSettings', () => ({ default: () => <p>Services content</p> }));
-vi.mock('./TaskList', () => ({ default: ({ onAdd }: { onAdd: () => void }) => <button onClick={onAdd}>Add task</button> }));
-vi.mock('./NewTaskModal', () => ({ default: ({ open, onClose }: { open: boolean; onClose: () => void }) => open ? <div role="dialog" aria-label="New task"><button onClick={onClose}>Close task</button></div> : null }));
 
 function OtherLanguageConsumer() {
   const { t } = useI18n();
@@ -50,6 +48,11 @@ beforeEach(() => {
   localStorage.setItem('user_mode', 'selfhosted');
   useUIStore.getState().setLanguage('en');
   useGeneralSettingsStore.setState({ ...normalizeGeneralSettings({}), saveError: '' });
+});
+
+afterEach(() => {
+  delete (window as any).__TAURI_INTERNALS__;
+  vi.restoreAllMocks();
 });
 
 describe('general preferences', () => {
@@ -80,11 +83,18 @@ describe('general preferences', () => {
     expect(screen.getByRole('spinbutton', { name: 'Font size' })).toBeInTheDocument();
   });
 
-  it('explains outside Desktop that scheduled tasks need the Desktop app', async () => {
+  it('lists scheduled tasks from the Bridge in a browser and opens the editor', async () => {
+    expect((window as any).__TAURI_INTERNALS__).toBeUndefined();
+    const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(Response.json([
+      { id: '1', name: 'Weekday report', cron_expression: '0 9 * * 1-5', task_type: 'report', task_config: 'Summarize the day', is_enabled: true },
+    ]));
     await renderSettings();
     fireEvent.click(screen.getByRole('button', { name: en.tasks.title }));
-    expect(screen.getByRole('note')).toHaveTextContent(en.tasks.desktopOnly);
-    expect(screen.queryByRole('button', { name: 'Add task' })).not.toBeInTheDocument();
+    expect(await screen.findByText('Weekday report')).toBeVisible();
+    expect(fetch).toHaveBeenCalledWith(expect.stringMatching(/\/api\/scheduled-tasks$/), expect.objectContaining({ method: 'GET' }));
+    fireEvent.click(screen.getByRole('button', { name: en.sidebar.edit }));
+    expect(screen.getByRole('heading', { name: en.tasks.editTask })).toBeVisible();
+    expect(screen.getByDisplayValue('Weekday report')).toBeVisible();
   });
 
   it('opens services and team from its navigation item', async () => {
@@ -95,14 +105,14 @@ describe('general preferences', () => {
   });
 
   it('opens and closes the task editor from the tasks tab', async () => {
-    host.desktop = true;
+    (window as any).__TAURI_INTERNALS__ = {};
+    vi.mocked(invoke).mockResolvedValueOnce([]);
     await renderSettings();
     fireEvent.click(screen.getByRole('button', { name: en.tasks.title }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Add task' }));
-    expect(screen.getByRole('dialog', { name: 'New task' })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Close task' }));
-    expect(screen.queryByRole('dialog', { name: 'New task' })).not.toBeInTheDocument();
-    host.desktop = false;
+    fireEvent.click(await screen.findByRole('button', { name: en.tasks.newTask }));
+    expect(screen.getByRole('heading', { name: en.tasks.newScheduledTask })).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: en.common.cancel }));
+    expect(screen.queryByRole('heading', { name: en.tasks.newScheduledTask })).not.toBeInTheDocument();
   });
 
   it('places Account first and About after the other navigation items', async () => {

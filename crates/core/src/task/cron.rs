@@ -36,6 +36,9 @@ fn parse_field(field: &str, min: u32, max: u32) -> Result<Vec<u32>, String> {
             let mut v = start;
             while v <= end {
                 values.push(v);
+                if step > end - v {
+                    break;
+                }
                 v += step;
             }
         } else if part.contains('-') {
@@ -57,13 +60,16 @@ fn parse_field(field: &str, min: u32, max: u32) -> Result<Vec<u32>, String> {
     Ok(values)
 }
 
-fn parse_range(part: &str, _min: u32, _max: u32) -> Result<(u32, u32), String> {
+fn parse_range(part: &str, min: u32, max: u32) -> Result<(u32, u32), String> {
     let parts: Vec<&str> = part.split('-').collect();
     if parts.len() != 2 {
         return Err(format!("Invalid range: {}", part));
     }
     let start: u32 = parts[0].trim().parse().map_err(|_| format!("Invalid range start: {}", parts[0]))?;
     let end: u32 = parts[1].trim().parse().map_err(|_| format!("Invalid range end: {}", parts[1]))?;
+    if start < min || end > max || start > end {
+        return Err(format!("Invalid cron range {part}; expected {min}–{max} in ascending order"));
+    }
     Ok((start, end))
 }
 

@@ -200,7 +200,7 @@ const SettingsPage = ({ onCreateWithDeepSeek }: { onCreateWithDeepSeek?: () => v
   const initials = (fullName || profile?.nickname || 'U').charAt(0).toUpperCase();
 
   useEffect(() => {
-    if (tab === 'tasks' && hasNativeDesktop()) {
+    if (tab === 'tasks') {
       loadTasks();
     }
   }, [tab]);
@@ -351,10 +351,7 @@ const SettingsPage = ({ onCreateWithDeepSeek }: { onCreateWithDeepSeek?: () => v
             {tab === 'usage' && renderUsage()}
             {tab === 'tasks' && (
               <div className="h-full flex flex-col">
-                {!hasNativeDesktop() ? (
-                  <><h2 className="page-title mb-4">{t('tasks.title')}</h2>
-                  <p role="note" className="rounded-lg border border-deepseek-border bg-deepseek-hover px-4 py-3 text-[13px] leading-5 text-deepseek-textSecondary">{t('tasks.desktopOnly')}</p></>
-                ) : tasksLoading ? (
+                {tasksLoading ? (
                   <div className="flex items-center justify-center h-full">
                     <span className="text-[13px] text-deepseek-textSecondary">{t('tasks.loading')}</span>
                   </div>

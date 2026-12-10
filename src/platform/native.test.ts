@@ -40,6 +40,22 @@ it.each<[string, Record<string, unknown>, string, string, unknown]>([
   expect(invoke).not.toHaveBeenCalled();
 });
 
+it.each<[string, Record<string, unknown>, string, string, unknown]>([
+  ['list_scheduled_tasks', {}, 'GET', '/scheduled-tasks', undefined],
+  ['create_scheduled_task', { name: 'Daily', cronExpression: '0 9 * * *' }, 'POST', '/scheduled-tasks', { name: 'Daily', cronExpression: '0 9 * * *' }],
+  ['update_scheduled_task', { taskId: 'a/b', isEnabled: false, name: null }, 'PATCH', '/scheduled-tasks/a%2Fb', { isEnabled: false, name: null }],
+  ['delete_scheduled_task', { taskId: 'a/b' }, 'DELETE', '/scheduled-tasks/a%2Fb', undefined],
+  ['execute_task_now', { taskId: 'a/b' }, 'POST', '/scheduled-tasks/a%2Fb/run', undefined],
+  ['get_task_runs', { taskId: 'a/b', limit: null }, 'GET', '/scheduled-tasks/a%2Fb/runs', undefined],
+  ['get_task_runs', { taskId: 'a/b', limit: 3 }, 'GET', '/scheduled-tasks/a%2Fb/runs?limit=3', undefined],
+])('maps %s to %s on the scheduled-task Bridge', async (command, args, method, path, body) => {
+  request.mockResolvedValue(Response.json('result'));
+  const { invokeDesktop } = await import('./native');
+  await expect(invokeDesktop(command, args)).resolves.toBe('result');
+  expect(request).toHaveBeenCalledWith(path, { method, body: JSON.stringify(body) });
+  expect(invoke).not.toHaveBeenCalled();
+});
+
 it('reports Desktop-only commands clearly in a browser', async () => {
   const { invokeDesktop, DesktopOnlyError, hasWebFallback } = await import('./native');
   await expect(invokeDesktop('show_item_in_folder', { path: '/x' })).rejects.toBeInstanceOf(DesktopOnlyError);

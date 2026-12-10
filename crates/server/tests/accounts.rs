@@ -11,6 +11,8 @@ use tower::ServiceExt;
 
 #[path = "accounts/knowledge.rs"]
 mod knowledge;
+#[path = "accounts/scheduled_tasks.rs"]
+mod scheduled_tasks;
 
 const KEY: &str = "owner-access-key-0123456789";
 
