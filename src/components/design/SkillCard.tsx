@@ -13,6 +13,9 @@ import {
 } from 'lucide-react';
 import type { SkillInfo } from '../../services/previewService';
 
+import { useI18n } from '../../hooks/useI18n';
+import { modeLabelKeys, scenarioLabelKeys } from './skillLabelKeys';
+
 interface SkillCardProps {
   skill: SkillInfo;
   isSelected: boolean;
@@ -20,44 +23,23 @@ interface SkillCardProps {
   onViewDetail: (skill: SkillInfo) => void;
 }
 
-const MODE_CONFIG: Record<string, { icon: React.ElementType; label: string; color: string }> = {
-  prototype: { icon: Monitor, label: '原型', color: '#8B5CF6' },
-  deck: { icon: FileText, label: '幻灯片', color: '#3B82F6' },
-  image: { icon: Palette, label: '图像', color: '#EC4899' },
-  video: { icon: Video, label: '视频', color: '#F59E0B' },
-  audio: { icon: Music, label: '音频', color: '#10B981' },
-  review: { icon: Eye, label: '评审', color: '#EF4444' },
+const MODE_ICONS: Record<string, React.ElementType> = {
+  prototype: Monitor, deck: FileText, image: Palette, video: Video, audio: Music, review: Eye,
 };
 
-const FIDELITY_CONFIG: Record<string, string> = {
-  'high-fidelity': '高保真',
-  'medium-fidelity': '中保真',
-  'low-fidelity': '低保真',
-};
-
-const SCENARIO_CONFIG: Record<string, string> = {
-  design: '设计',
-  marketing: '营销',
-  operation: '运营',
-  engineering: '工程',
-  product: '产品',
-  finance: '金融',
-  hr: '人力资源',
-  sale: '销售',
-  personal: '个人',
-};
+const FIDELITIES = ['high-fidelity', 'medium-fidelity', 'low-fidelity'];
 
 const SkillCard: React.FC<SkillCardProps> = ({ skill, isSelected, onSelect, onViewDetail }) => {
+  const { t } = useI18n();
   const od = skill.od_metadata;
-  const mode = od?.mode || 'prototype';
-  const modeConf = MODE_CONFIG[mode] || MODE_CONFIG.prototype;
-  const ModeIcon = modeConf.icon;
+  const mode = od?.mode && modeLabelKeys[od.mode] ? od.mode : 'prototype';
+  const ModeIcon = MODE_ICONS[mode];
 
   return (
     <div
-      className={`relative bg-deepseek-input border rounded-xl transition-all duration-200 cursor-pointer group overflow-hidden ${
+      className={`relative surface-card rounded-xl transition-all duration-200 cursor-pointer group overflow-hidden ${
         isSelected
-          ? 'border-[#8B5CF6] ring-1 ring-[#8B5CF6]/30 shadow-lg shadow-[#8B5CF6]/10'
+          ? 'border-deepseek-accent ring-1 ring-deepseek-accent/30 shadow-lg'
           : 'border-deepseek-border hover:border-deepseek-textSecondary/40 hover:shadow-md'
       }`}
       onClick={() => onSelect(skill)}
@@ -65,17 +47,16 @@ const SkillCard: React.FC<SkillCardProps> = ({ skill, isSelected, onSelect, onVi
       {od?.featured && od.featured >= 1 && (
         <div className="absolute top-2 right-2 flex items-center gap-1 px-2 py-0.5 bg-amber-500/10 border border-amber-500/20 rounded-full">
           <Star size={10} className="text-amber-400 fill-amber-400" />
-          <span className="text-[10px] font-semibold text-amber-400">推荐</span>
+          <span className="text-[10px] font-semibold text-amber-400">{t('designSkills.featured')}</span>
         </div>
       )}
 
       <div className="p-4">
         <div className="flex items-start gap-3 mb-3">
           <div
-            className="w-10 h-10 rounded-lg flex items-center justify-center flex-shrink-0"
-            style={{ backgroundColor: modeConf.color + '20' }}
+            className="w-10 h-10 rounded-lg flex items-center justify-center flex-shrink-0 bg-deepseek-hover text-deepseek-accent"
           >
-            <ModeIcon size={20} style={{ color: modeConf.color }} />
+            <ModeIcon size={20} />
           </div>
           <div className="min-w-0 flex-1">
             <h3 className="text-[14px] font-semibold text-deepseek-text truncate">
@@ -89,26 +70,25 @@ const SkillCard: React.FC<SkillCardProps> = ({ skill, isSelected, onSelect, onVi
 
         <div className="flex flex-wrap gap-1.5 mb-3">
           <span
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-medium"
-            style={{ backgroundColor: modeConf.color + '15', color: modeConf.color }}
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-medium bg-deepseek-hover text-deepseek-accent"
           >
-            {modeConf.label}
+            {t(modeLabelKeys[mode])}
           </span>
-          {od?.fidelity && FIDELITY_CONFIG[od.fidelity] && (
+          {od?.fidelity && FIDELITIES.includes(od.fidelity) && (
             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-medium bg-deepseek-hover text-deepseek-textSecondary">
               <Zap size={10} />
-              {FIDELITY_CONFIG[od.fidelity]}
+              {t(`designSkills.fidelity.${od.fidelity}`)}
             </span>
           )}
           {od?.platform && (
             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-medium bg-deepseek-hover text-deepseek-textSecondary">
               {od.platform === 'mobile' ? <Smartphone size={10} /> : <Monitor size={10} />}
-              {od.platform === 'mobile' ? '移动端' : '桌面端'}
+              {t(od.platform === 'mobile' ? 'designSkills.platform.mobile' : 'designSkills.platform.desktop')}
             </span>
           )}
-          {od?.scenario && SCENARIO_CONFIG[od.scenario] && (
+          {od?.scenario && scenarioLabelKeys[od.scenario] && (
             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-medium bg-deepseek-hover text-deepseek-textSecondary">
-              {SCENARIO_CONFIG[od.scenario]}
+              {t(scenarioLabelKeys[od.scenario])}
             </span>
           )}
         </div>
@@ -119,22 +99,18 @@ const SkillCard: React.FC<SkillCardProps> = ({ skill, isSelected, onSelect, onVi
               e.stopPropagation();
               onViewDetail(skill);
             }}
-            className="text-[11px] font-medium text-deepseek-textSecondary hover:text-deepseek-text transition-colors"
+            className="btn btn-secondary btn-sm text-[11px]"
           >
-            查看详情
+            {t('adminPages.upgrade.details')}
           </button>
           <button
             onClick={(e) => {
               e.stopPropagation();
               onSelect(skill);
             }}
-            className={`flex items-center gap-1 px-3 py-1.5 rounded-lg text-[12px] font-medium transition-all ${
-              isSelected
-                ? 'bg-[#8B5CF6] text-white'
-                : 'bg-deepseek-text text-deepseek-bg hover:opacity-80'
-            }`}
+            className={`btn btn-sm text-[12px] ${isSelected ? 'btn-primary' : 'btn-secondary'}`}
           >
-            {isSelected ? '已选择' : '使用此技能'}
+            {t(isSelected ? 'languagePicker.selected' : 'designSkills.card.select')}
             <ArrowRight size={12} />
           </button>
         </div>

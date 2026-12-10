@@ -2442,5 +2442,152 @@
       "timeoutHint": "支付超時。請重新下單。",
       "retryPayment": "重新選擇套餐"
     }
+  },
+  "designSkills": {
+    "panel": {
+      "title": "設計面板",
+      "tabs": {
+        "components": "組件",
+        "styles": "樣式",
+        "layout": "佈局",
+        "settings": "已儲存的設計"
+      },
+      "categories": {
+        "basic": "基礎組件",
+        "composite": "複合組件",
+        "sections": "頁面區域"
+      },
+      "components": {
+        "button": "按鈕",
+        "input": "輸入框",
+        "heading": "標題",
+        "paragraph": "段落",
+        "divider": "分隔線",
+        "card": "卡片",
+        "badge": "徽章",
+        "avatar": "頭像",
+        "image": "圖片",
+        "grid": "網格",
+        "navbar": "導覽列",
+        "hero": "首屏展示區"
+      },
+      "stylePresets": "風格預設",
+      "presets": {
+        "modern": "現代簡約",
+        "elegant": "優雅暗色",
+        "minimal": "極簡留白",
+        "playful": "活潑色彩",
+        "corporate": "商務風格"
+      },
+      "customColors": "自訂顏色",
+      "colors": {
+        "primary": "主色調",
+        "background": "背景色",
+        "text": "文字顏色"
+      },
+      "typography": "排版",
+      "font": "字體",
+      "bodySize": "正文字號",
+      "headingSize": "標題字號",
+      "spacing": "間距與圓角",
+      "padding": "內邊距：{size} 像素",
+      "radius": "圓角半徑：{size} 像素",
+      "layoutsTitle": "佈局模板",
+      "layouts": {
+        "flex_row": {
+          "name": "橫向彈性佈局",
+          "hint": "水平排列元素"
+        },
+        "flex_col": {
+          "name": "縱向彈性佈局",
+          "hint": "垂直堆疊元素"
+        },
+        "grid_2": {
+          "name": "雙列網格",
+          "hint": "使用兩列等寬佈局"
+        },
+        "grid_3": {
+          "name": "三列網格",
+          "hint": "使用三列等寬佈局"
+        },
+        "centered": {
+          "name": "居中佈局",
+          "hint": "將內容水平和垂直居中"
+        },
+        "sidebar": {
+          "name": "側邊欄佈局",
+          "hint": "將側邊欄放在主內容區左側"
+        }
+      },
+      "reset": "重置畫布",
+      "copyState": "複製設計狀態",
+      "savedCount": "已儲存的設計：{count}",
+      "empty": "儲存設計後即可在這裡查看。",
+      "load": "載入設計",
+      "saveCurrent": "儲存目前設計",
+      "name": "設計名稱",
+      "save": "儲存設計"
+    },
+    "modes": {
+      "prototype": "原型",
+      "video": "影片",
+      "audio": "音訊"
+    },
+    "scenarios": {
+      "operation": "營運",
+      "engineering": "工程",
+      "product": "產品",
+      "hr": "人力資源",
+      "sale": "銷售",
+      "personal": "個人"
+    },
+    "featured": "推薦",
+    "fidelity": {
+      "high-fidelity": "高保真",
+      "medium-fidelity": "中保真",
+      "low-fidelity": "低保真"
+    },
+    "platform": {
+      "mobile": "行動端",
+      "desktop": "桌面端"
+    },
+    "card": {
+      "select": "使用此技能"
+    },
+    "gallery": {
+      "loading": "正在載入設計技能…",
+      "loadError": "無法載入設計技能，請重試。",
+      "empty": "暫無設計技能",
+      "enableHint": "若要啟用設計技能，請在 {file} 中新增此元資料鍵：",
+      "search": "搜尋技能名稱、描述或範例提示詞",
+      "clearSearch": "清空搜尋",
+      "filters": "篩選",
+      "scenario": "場景",
+      "clearFilters": "清除所有篩選條件",
+      "noMatches": "沒有匹配的設計技能",
+      "noMatchesHint": "請調整篩選條件或更換搜尋字詞。",
+      "count": "技能數：{count}",
+      "filteredCount": "匹配的技能數：{count}",
+      "example": "範例提示詞",
+      "useCases": "適用場景",
+      "outputs": "輸出格式",
+      "inputs": "輸入參數",
+      "required": "必填",
+      "generate": "使用此技能創建設計"
+    },
+    "stats": {
+      "loading": "正在載入統計數據…",
+      "title": "設計統計",
+      "sample": "範例數據",
+      "total": "技能總數",
+      "today": "今日用量",
+      "byMode": "按模式",
+      "byScenario": "按場景",
+      "segments": "記憶片段",
+      "savedTokens": "省下的詞元數",
+      "compression": "已處理詞元數 / 壓縮比",
+      "platform": "平台",
+      "sampleHint": "正在顯示本機範例數據"
+    }
   }
 }

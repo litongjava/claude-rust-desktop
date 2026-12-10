@@ -1,3 +1,4 @@
+import { useI18n } from '../../hooks/useI18n';
 import React, { useState, useRef, useCallback } from 'react';
 import {
   Box, Type, Palette, Layout, Plus, Trash2, Save,
@@ -28,50 +29,43 @@ type PanelTab = 'components' | 'styles' | 'layout' | 'settings';
 
 const COMPONENT_CATEGORIES = [
   {
-    name: '基础组件',
+    id: 'basic',
     items: [
-      { id: 'button', label: '按钮', icon: '▢' },
-      { id: 'input', label: '输入框', icon: '✎' },
-      { id: 'heading', label: '标题', icon: 'H' },
-      { id: 'paragraph', label: '段落', icon: '¶' },
-      { id: 'divider', label: '分割线', icon: '—' },
+      { id: 'button', icon: '▢' },
+      { id: 'input', icon: '✎' },
+      { id: 'heading', icon: 'H' },
+      { id: 'paragraph', icon: '¶' },
+      { id: 'divider', icon: '—' },
     ],
   },
   {
-    name: '复合组件',
+    id: 'composite',
     items: [
-      { id: 'card', label: '卡片', icon: '▣' },
-      { id: 'badge', label: '徽章', icon: '◉' },
-      { id: 'avatar', label: '头像', icon: '◎' },
-      { id: 'image', label: '图片', icon: '▨' },
-      { id: 'grid', label: '网格', icon: '⊞' },
+      { id: 'card', icon: '▣' },
+      { id: 'badge', icon: '◉' },
+      { id: 'avatar', icon: '◎' },
+      { id: 'image', icon: '▨' },
+      { id: 'grid', icon: '⊞' },
     ],
   },
   {
-    name: '页面区域',
+    id: 'sections',
     items: [
-      { id: 'navbar', label: '导航栏', icon: '≡' },
-      { id: 'hero', label: 'Hero区域', icon: '★' },
+      { id: 'navbar', icon: '≡' },
+      { id: 'hero', icon: '★' },
     ],
   },
 ];
 
 const STYLE_PRESETS = [
-  { id: 'modern', name: '现代简约', colors: { primary: '#3B82F6', background: '#ffffff', text: '#1f2937' }, typography: { fontFamily: '-apple-system, BlinkMacSystemFont, sans-serif', fontSize: 14, headingSize: 24 } },
-  { id: 'elegant', name: '优雅暗色', colors: { primary: '#8B5CF6', background: '#1a1a2e', text: '#e5e7eb' }, typography: { fontFamily: 'Georgia, serif', fontSize: 15, headingSize: 28 } },
-  { id: 'minimal', name: '极简留白', colors: { primary: '#111827', background: '#ffffff', text: '#374151' }, typography: { fontFamily: '-apple-system, sans-serif', fontSize: 16, headingSize: 20 } },
-  { id: 'playful', name: '活泼色彩', colors: { primary: '#EC4899', background: '#fdf2f8', text: '#831843' }, typography: { fontFamily: "'Segoe UI', sans-serif", fontSize: 14, headingSize: 26 } },
-  { id: 'corporate', name: '企业专业', colors: { primary: '#2563EB', background: '#f8fafc', text: '#334155' }, typography: { fontFamily: 'Arial, sans-serif', fontSize: 14, headingSize: 22 } },
+  { id: 'modern', colors: { primary: '#3B82F6', background: '#ffffff', text: '#1f2937' }, typography: { fontFamily: '-apple-system, BlinkMacSystemFont, sans-serif', fontSize: 14, headingSize: 24 } },
+  { id: 'elegant', colors: { primary: '#8B5CF6', background: '#1a1a2e', text: '#e5e7eb' }, typography: { fontFamily: 'Georgia, serif', fontSize: 15, headingSize: 28 } },
+  { id: 'minimal', colors: { primary: '#111827', background: '#ffffff', text: '#374151' }, typography: { fontFamily: '-apple-system, sans-serif', fontSize: 16, headingSize: 20 } },
+  { id: 'playful', colors: { primary: '#EC4899', background: '#fdf2f8', text: '#831843' }, typography: { fontFamily: "'Segoe UI', sans-serif", fontSize: 14, headingSize: 26 } },
+  { id: 'corporate', colors: { primary: '#2563EB', background: '#f8fafc', text: '#334155' }, typography: { fontFamily: 'Arial, sans-serif', fontSize: 14, headingSize: 22 } },
 ];
 
-const LAYOUT_OPTIONS = [
-  { id: 'flex_row', name: 'Flex 横向', description: '水平排列元素' },
-  { id: 'flex_col', name: 'Flex 纵向', description: '垂直堆叠元素' },
-  { id: 'grid_2', name: '双列网格', description: '2列等宽布局' },
-  { id: 'grid_3', name: '三列网格', description: '3列等宽布局' },
-  { id: 'centered', name: '居中布局', description: '内容水平垂直居中' },
-  { id: 'sidebar', name: '侧边栏布局', description: '左侧边栏 + 主内容区' },
-];
+const LAYOUT_OPTIONS = ['flex_row', 'flex_col', 'grid_2', 'grid_3', 'centered', 'sidebar'];
 
 const FONT_FAMILIES = [
   '-apple-system, BlinkMacSystemFont, sans-serif',
@@ -89,6 +83,7 @@ const DesignPanel: React.FC<DesignPanelProps> = ({
   onLoadDesign,
   onDeleteDesign,
 }) => {
+  const { t, locale } = useI18n();
   const [activeTab, setActiveTab] = useState<PanelTab>('components');
   const [copied, setCopied] = useState(false);
   const [saveName, setSaveName] = useState('');
@@ -113,8 +108,9 @@ const DesignPanel: React.FC<DesignPanelProps> = ({
   const applyStylePreset = (presetId: string) => {
     const preset = STYLE_PRESETS.find(p => p.id === presetId);
     if (!preset) return;
-    setStyleConfig(prev => ({ ...prev, ...preset }));
-    sendCanvas('update_style', preset);
+    const style = { ...preset, name: t(`designSkills.panel.presets.${preset.id}`) };
+    setStyleConfig(prev => ({ ...prev, ...style }));
+    sendCanvas('update_style', style);
   };
 
   const applyLayout = (layoutId: string) => {
@@ -182,10 +178,10 @@ const DesignPanel: React.FC<DesignPanelProps> = ({
   };
 
   const tabs = [
-    { id: 'components' as PanelTab, label: '组件', icon: Box },
-    { id: 'styles' as PanelTab, label: '样式', icon: Palette },
-    { id: 'layout' as PanelTab, label: '布局', icon: Layout },
-    { id: 'settings' as PanelTab, label: '方案', icon: Save },
+    { id: 'components' as PanelTab, icon: Box },
+    { id: 'styles' as PanelTab, icon: Palette },
+    { id: 'layout' as PanelTab, icon: Layout },
+    { id: 'settings' as PanelTab, icon: Save },
   ];
 
   return (
@@ -193,7 +189,7 @@ const DesignPanel: React.FC<DesignPanelProps> = ({
       <div className="flex-shrink-0 px-3 py-2 border-b border-deepseek-border">
         <h3 className="text-[13px] font-semibold text-deepseek-text flex items-center gap-2">
           <Layers size={14} />
-          Design Panel
+          {t('designSkills.panel.title')}
         </h3>
       </div>
 
@@ -209,7 +205,7 @@ const DesignPanel: React.FC<DesignPanelProps> = ({
             }`}
           >
             <tab.icon size={13} />
-            {tab.label}
+            {t(`designSkills.panel.tabs.${tab.id}`)}
           </button>
         ))}
       </div>
@@ -218,19 +214,19 @@ const DesignPanel: React.FC<DesignPanelProps> = ({
         {activeTab === 'components' && (
           <div className="p-3 space-y-4">
             {COMPONENT_CATEGORIES.map(cat => (
-              <div key={cat.name}>
+              <div key={cat.id}>
                 <h4 className="text-[11px] font-semibold text-deepseek-textSecondary uppercase tracking-wider mb-2">
-                  {cat.name}
+                  {t(`designSkills.panel.categories.${cat.id}`)}
                 </h4>
                 <div className="grid grid-cols-2 gap-1.5">
                   {cat.items.map(item => (
                     <button
                       key={item.id}
                       onClick={() => insertComponent(item.id)}
-                      className="flex items-center gap-2 px-3 py-2 rounded-md text-[12px] text-deepseek-text bg-deepseek-hover/50 hover:bg-deepseek-hover transition-colors border border-deepseek-border/50"
+                      className="btn btn-secondary justify-start text-[12px]"
                     >
-                      <span className="text-[14px] w-5 text-center">{item.icon}</span>
-                      {item.label}
+                      <span aria-hidden="true" className="text-[14px] w-5 text-center">{item.icon}</span>
+                      {t(`designSkills.panel.components.${item.id}`)}
                     </button>
                   ))}
                 </div>
@@ -243,20 +239,20 @@ const DesignPanel: React.FC<DesignPanelProps> = ({
           <div className="p-3 space-y-4">
             <div>
               <h4 className="text-[11px] font-semibold text-deepseek-textSecondary uppercase tracking-wider mb-2">
-                风格预设
+                {t('designSkills.panel.stylePresets')}
               </h4>
               <div className="space-y-1">
                 {STYLE_PRESETS.map(preset => (
                   <button
                     key={preset.id}
                     onClick={() => applyStylePreset(preset.id)}
-                    className="w-full flex items-center gap-3 px-3 py-2 rounded-md text-[12px] hover:bg-deepseek-hover transition-colors"
+                    className="btn btn-secondary w-full justify-start gap-3 text-[12px]"
                   >
                     <div
                       className="w-6 h-6 rounded-full border border-deepseek-border flex-shrink-0"
                       style={{ background: `linear-gradient(135deg, ${preset.colors.primary}, ${preset.colors.background})` }}
                     />
-                    <span className="text-deepseek-text">{preset.name}</span>
+                    <span className="text-deepseek-text">{t(`designSkills.panel.presets.${preset.id}`)}</span>
                   </button>
                 ))}
               </div>
@@ -264,30 +260,27 @@ const DesignPanel: React.FC<DesignPanelProps> = ({
 
             <div>
               <h4 className="text-[11px] font-semibold text-deepseek-textSecondary uppercase tracking-wider mb-2">
-                自定义颜色
+                {t('designSkills.panel.customColors')}
               </h4>
               <div className="space-y-2">
-                {[
-                  { key: 'primary', label: '主色调' },
-                  { key: 'background', label: '背景色' },
-                  { key: 'text', label: '文字色' },
-                ].map(({ key, label }) => (
+                {(['primary', 'background', 'text'] as const).map(key => (
                   <div key={key} className="flex items-center gap-2">
-                    <label className="text-[12px] text-deepseek-textSecondary w-16 flex-shrink-0">{label}</label>
+                    <label className="text-[12px] text-deepseek-textSecondary w-16 flex-shrink-0">{t(`designSkills.panel.colors.${key}`)}</label>
                     <div className="relative flex-1">
                       <input
                         type="color"
-                        value={styleConfig.colors[key as keyof typeof styleConfig.colors]}
+                        aria-label={t(`designSkills.panel.colors.${key}`)}
+                        value={styleConfig.colors[key]}
                         onChange={e => updateColor(key, e.target.value)}
                         className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
                       />
                       <div className="flex items-center gap-2 px-2 py-1 rounded border border-deepseek-border bg-deepseek-bg">
                         <div
-                          className="w-4 h-4 rounded-full border border-gray-300"
-                          style={{ backgroundColor: styleConfig.colors[key as keyof typeof styleConfig.colors] }}
+                          className="w-4 h-4 rounded-full border border-deepseek-border"
+                          style={{ backgroundColor: styleConfig.colors[key] }}
                         />
                         <span className="text-[11px] text-deepseek-textSecondary font-mono">
-                          {styleConfig.colors[key as keyof typeof styleConfig.colors]}
+                          {styleConfig.colors[key]}
                         </span>
                       </div>
                     </div>
@@ -298,15 +291,15 @@ const DesignPanel: React.FC<DesignPanelProps> = ({
 
             <div>
               <h4 className="text-[11px] font-semibold text-deepseek-textSecondary uppercase tracking-wider mb-2">
-                排版
+                {t('designSkills.panel.typography')}
               </h4>
               <div className="space-y-2">
                 <div>
-                  <label className="text-[11px] text-deepseek-textSecondary block mb-1">字体</label>
+                  <label className="text-[11px] text-deepseek-textSecondary block mb-1">{t('designSkills.panel.font')}</label>
                   <select
                     value={styleConfig.typography.fontFamily}
                     onChange={e => updateTypography('fontFamily', e.target.value)}
-                    className="w-full px-2 py-1.5 text-[12px] rounded border border-deepseek-border bg-deepseek-bg text-deepseek-text"
+                    className="field-control text-[12px]"
                   >
                     {FONT_FAMILIES.map(f => (
                       <option key={f} value={f}>{f.split(',')[0].replace(/'/g, '')}</option>
@@ -315,23 +308,23 @@ const DesignPanel: React.FC<DesignPanelProps> = ({
                 </div>
                 <div className="flex gap-2">
                   <div className="flex-1">
-                    <label className="text-[11px] text-deepseek-textSecondary block mb-1">正文字号</label>
+                    <label className="text-[11px] text-deepseek-textSecondary block mb-1">{t('designSkills.panel.bodySize')}</label>
                     <input
                       type="number"
                       value={styleConfig.typography.fontSize}
                       onChange={e => updateTypography('fontSize', Number(e.target.value))}
-                      className="w-full px-2 py-1.5 text-[12px] rounded border border-deepseek-border bg-deepseek-bg text-deepseek-text"
+                      className="field-control text-[12px]"
                       min={10}
                       max={24}
                     />
                   </div>
                   <div className="flex-1">
-                    <label className="text-[11px] text-deepseek-textSecondary block mb-1">标题字号</label>
+                    <label className="text-[11px] text-deepseek-textSecondary block mb-1">{t('designSkills.panel.headingSize')}</label>
                     <input
                       type="number"
                       value={styleConfig.typography.headingSize}
                       onChange={e => updateTypography('headingSize', Number(e.target.value))}
-                      className="w-full px-2 py-1.5 text-[12px] rounded border border-deepseek-border bg-deepseek-bg text-deepseek-text"
+                      className="field-control text-[12px]"
                       min={14}
                       max={48}
                     />
@@ -342,12 +335,12 @@ const DesignPanel: React.FC<DesignPanelProps> = ({
 
             <div>
               <h4 className="text-[11px] font-semibold text-deepseek-textSecondary uppercase tracking-wider mb-2">
-                间距与圆角
+                {t('designSkills.panel.spacing')}
               </h4>
               <div className="space-y-2">
                 <div>
                   <label className="text-[11px] text-deepseek-textSecondary block mb-1">
-                    内边距: {styleConfig.spacing.padding}px
+                    {t('designSkills.panel.padding', { size: styleConfig.spacing.padding })}
                   </label>
                   <input
                     type="range"
@@ -360,7 +353,7 @@ const DesignPanel: React.FC<DesignPanelProps> = ({
                 </div>
                 <div>
                   <label className="text-[11px] text-deepseek-textSecondary block mb-1">
-                    圆角: {styleConfig.borderRadius}px
+                    {t('designSkills.panel.radius', { size: styleConfig.borderRadius })}
                   </label>
                   <input
                     type="range"
@@ -379,17 +372,17 @@ const DesignPanel: React.FC<DesignPanelProps> = ({
         {activeTab === 'layout' && (
           <div className="p-3 space-y-3">
             <h4 className="text-[11px] font-semibold text-deepseek-textSecondary uppercase tracking-wider mb-2">
-              布局模板
+              {t('designSkills.panel.layoutsTitle')}
             </h4>
             <div className="space-y-1.5">
-              {LAYOUT_OPTIONS.map(lo => (
+              {LAYOUT_OPTIONS.map(id => (
                 <button
-                  key={lo.id}
-                  onClick={() => applyLayout(lo.id)}
-                  className="w-full text-left px-3 py-2.5 rounded-md hover:bg-deepseek-hover transition-colors border border-deepseek-border/50"
+                  key={id}
+                  onClick={() => applyLayout(id)}
+                  className="btn btn-secondary block h-auto w-full whitespace-normal py-2.5 text-left"
                 >
-                  <div className="text-[12px] font-medium text-deepseek-text">{lo.name}</div>
-                  <div className="text-[11px] text-deepseek-textSecondary mt-0.5">{lo.description}</div>
+                  <div className="text-[12px] font-medium text-deepseek-text">{t(`designSkills.panel.layouts.${id}.name`)}</div>
+                  <div className="text-[11px] text-deepseek-textSecondary mt-0.5">{t(`designSkills.panel.layouts.${id}.hint`)}</div>
                 </button>
               ))}
             </div>
@@ -397,10 +390,10 @@ const DesignPanel: React.FC<DesignPanelProps> = ({
             <div className="pt-3 border-t border-deepseek-border">
               <button
                 onClick={resetCanvas}
-                className="w-full flex items-center justify-center gap-2 px-3 py-2 text-[12px] text-red-500 hover:bg-red-50 rounded-md transition-colors"
+                className="btn btn-secondary w-full text-[12px]"
               >
                 <RotateCcw size={13} />
-                重置画布
+                {t('designSkills.panel.reset')}
               </button>
             </div>
           </div>
@@ -411,30 +404,30 @@ const DesignPanel: React.FC<DesignPanelProps> = ({
             <div className="flex gap-2">
               <button
                 onClick={handleCopyState}
-                className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 text-[12px] font-medium bg-deepseek-hover text-deepseek-text rounded-md hover:bg-deepseek-border transition-colors"
+                className="flex-1 btn btn-secondary text-[12px]"
               >
                 {copied ? <Check size={13} className="text-green-500" /> : <Copy size={13} />}
-                {copied ? '已复制' : '复制状态'}
+                {copied ? t('customize.copied') : t('designSkills.panel.copyState')}
               </button>
               <button
                 onClick={() => canvasRef.current?.reloadPreview()}
-                className="flex items-center justify-center gap-1.5 px-3 py-2 text-[12px] font-medium bg-deepseek-hover text-deepseek-text rounded-md hover:bg-deepseek-border transition-colors"
+                className="btn btn-secondary text-[12px]"
               >
                 <RefreshCw size={13} />
-                刷新
+                {t('customize.refresh')}
               </button>
             </div>
 
             <div className="border-t border-deepseek-border pt-3">
               <div className="flex items-center justify-between mb-2">
                 <h4 className="text-[11px] font-semibold text-deepseek-textSecondary uppercase tracking-wider">
-                  已保存方案 ({savedDesigns.length})
+                  {t('designSkills.panel.savedCount', { count: savedDesigns.length })}
                 </h4>
               </div>
 
               {savedDesigns.length === 0 ? (
                 <p className="text-[12px] text-deepseek-textSecondary/60 py-3 text-center">
-                  暂无保存的设计方案
+                  {t('designSkills.panel.empty')}
                 </p>
               ) : (
                 <div className="space-y-1.5 max-h-48 overflow-y-auto">
@@ -446,20 +439,20 @@ const DesignPanel: React.FC<DesignPanelProps> = ({
                       <div className="flex-1 min-w-0">
                         <div className="text-[12px] text-deepseek-text truncate">{design.name}</div>
                         <div className="text-[10px] text-deepseek-textSecondary">
-                          {new Date(design.createdAt).toLocaleDateString()}
+                          {new Date(design.createdAt).toLocaleDateString(locale)}
                         </div>
                       </div>
                       <button
                         onClick={() => onLoadDesign(design)}
                         className="p-1 text-deepseek-textSecondary hover:text-deepseek-accent opacity-0 group-hover:opacity-100 transition-all"
-                        title="加载方案"
+                        title={t('designSkills.panel.load')}
                       >
                         <Download size={12} />
                       </button>
                       <button
                         onClick={() => onDeleteDesign(design.id)}
                         className="p-1 text-deepseek-textSecondary hover:text-red-500 opacity-0 group-hover:opacity-100 transition-all"
-                        title="删除方案"
+                        title={t('designPage.delete')}
                       >
                         <Trash2 size={12} />
                       </button>
@@ -472,10 +465,10 @@ const DesignPanel: React.FC<DesignPanelProps> = ({
             <div className="border-t border-deepseek-border pt-3">
               <button
                 onClick={() => setShowSaveDialog(true)}
-                className="w-full flex items-center justify-center gap-2 px-3 py-2 text-[12px] font-medium bg-deepseek-accent text-white rounded-md hover:opacity-90 transition-opacity"
+                className="btn btn-primary w-full text-[12px]"
               >
                 <Save size={13} />
-                保存当前方案
+                {t('designSkills.panel.saveCurrent')}
               </button>
             </div>
 
@@ -485,23 +478,24 @@ const DesignPanel: React.FC<DesignPanelProps> = ({
                   type="text"
                   value={saveName}
                   onChange={e => setSaveName(e.target.value)}
-                  placeholder="方案名称..."
-                  className="w-full px-2 py-1.5 text-[12px] rounded border border-deepseek-border bg-deepseek-input text-deepseek-text"
+                  placeholder={t('designSkills.panel.name')}
+                  aria-label={t('designSkills.panel.name')}
+                  className="field-control text-[12px]"
                   autoFocus
                   onKeyDown={e => e.key === 'Enter' && handleSave()}
                 />
                 <div className="flex gap-2">
                   <button
                     onClick={handleSave}
-                    className="flex-1 px-3 py-1.5 text-[12px] font-medium bg-deepseek-accent text-white rounded hover:opacity-90"
+                    className="btn btn-primary flex-1 text-[12px]"
                   >
-                    保存
+                    {t('designSkills.panel.save')}
                   </button>
                   <button
                     onClick={() => setShowSaveDialog(false)}
-                    className="px-3 py-1.5 text-[12px] text-deepseek-textSecondary hover:text-deepseek-text rounded"
+                    className="btn btn-secondary text-[12px]"
                   >
-                    取消
+                    {t('common.cancel')}
                   </button>
                 </div>
               </div>

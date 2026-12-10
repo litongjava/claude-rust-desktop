@@ -2442,5 +2442,152 @@
       "deleteRecord": "이 충전 기록을 삭제하시겠습니까?",
       "removeRecord": "충전 삭제"
     }
+  },
+  "designSkills": {
+    "panel": {
+      "title": "디자인 패널",
+      "tabs": {
+        "components": "구성요소",
+        "styles": "스타일",
+        "layout": "공들여 나열한 것",
+        "settings": "저장된 디자인"
+      },
+      "categories": {
+        "basic": "기본 구성 요소",
+        "composite": "복합 부품",
+        "sections": "페이지 섹션"
+      },
+      "components": {
+        "button": "단추",
+        "input": "입력 필드",
+        "heading": "표제",
+        "paragraph": "절",
+        "divider": "분할기",
+        "card": "카드",
+        "badge": "배지",
+        "avatar": "화신",
+        "image": "영상",
+        "grid": "그리드",
+        "navbar": "네비게이션 바",
+        "hero": "영웅 섹션"
+      },
+      "stylePresets": "스타일 사전 설정",
+      "presets": {
+        "modern": "현대적인 단순함",
+        "elegant": "우아한 다크",
+        "minimal": "최소",
+        "playful": "유쾌한 색상",
+        "corporate": "기업"
+      },
+      "customColors": "맞춤 색상",
+      "colors": {
+        "primary": "원색",
+        "background": "배경색",
+        "text": "텍스트 색상"
+      },
+      "typography": "타이포그래피",
+      "font": "글꼴 계열",
+      "bodySize": "본문 크기",
+      "headingSize": "제목 크기",
+      "spacing": "간격 및 모서리",
+      "padding": "패딩: {size}픽셀",
+      "radius": "코너 반경: {size}픽셀",
+      "layoutsTitle": "레이아웃 템플릿",
+      "layouts": {
+        "flex_row": {
+          "name": "플렉스 행",
+          "hint": "요소를 가로로 정렬"
+        },
+        "flex_col": {
+          "name": "플렉스 컬럼",
+          "hint": "요소를 수직으로 쌓기"
+        },
+        "grid_2": {
+          "name": "2열 그리드",
+          "hint": "너비가 같은 두 개의 열 사용"
+        },
+        "grid_3": {
+          "name": "3열 그리드",
+          "hint": "동일한 너비의 열 3개 사용"
+        },
+        "centered": {
+          "name": "중앙 레이아웃",
+          "hint": "콘텐츠를 가로 및 세로로 가운데에 배치"
+        },
+        "sidebar": {
+          "name": "사이드바 레이아웃",
+          "hint": "메인 콘텐츠 왼쪽에 사이드바 배치"
+        }
+      },
+      "reset": "캔버스 재설정",
+      "copyState": "디자인 상태 복사",
+      "savedCount": "저장된 디자인: {count}",
+      "empty": "여기에서 보려면 디자인을 저장하세요.",
+      "load": "부하 설계",
+      "saveCurrent": "현재 디자인 저장",
+      "name": "디자인명",
+      "save": "디자인 저장"
+    },
+    "modes": {
+      "prototype": "원기",
+      "video": "동영상",
+      "audio": "오디오"
+    },
+    "scenarios": {
+      "operation": "운영",
+      "engineering": "공학",
+      "product": "제품",
+      "hr": "인적 자원",
+      "sale": "매상",
+      "personal": "개인의"
+    },
+    "featured": "추천",
+    "fidelity": {
+      "high-fidelity": "높은 충실도",
+      "medium-fidelity": "중간 충실도",
+      "low-fidelity": "낮은 충실도"
+    },
+    "platform": {
+      "mobile": "이동하는",
+      "desktop": "데스크탑"
+    },
+    "card": {
+      "select": "이 스킬을 사용하세요"
+    },
+    "gallery": {
+      "loading": "디자인 기술 로드 중…",
+      "loadError": "디자인 기술을 로드할 수 없습니다. 다시 시도해 보세요.",
+      "empty": "아직 디자인 스킬이 없음",
+      "enableHint": "디자인 기술을 활성화하려면 다음 메타데이터 키를 {file}에 추가하세요.",
+      "search": "스킬 이름, 설명 또는 예시 프롬프트로 검색",
+      "clearSearch": "검색 지우기",
+      "filters": "필터",
+      "scenario": "대본",
+      "clearFilters": "모든 필터 지우기",
+      "noMatches": "어울리는 디자인 기술이 없습니다",
+      "noMatchesHint": "필터를 변경하거나 다른 검색어를 사용해 보세요.",
+      "count": "스킬: {count}",
+      "filteredCount": "매칭 스킬: {count}",
+      "example": "예시 프롬프트",
+      "useCases": "사용 사례",
+      "outputs": "출력 형식",
+      "inputs": "입력 매개변수",
+      "required": "필수의",
+      "generate": "이 기술로 디자인을 만들어 보세요"
+    },
+    "stats": {
+      "loading": "통계 로드 중…",
+      "title": "설계통계",
+      "sample": "샘플 데이터",
+      "total": "총 기술",
+      "today": "오늘의 사용법",
+      "byMode": "모드별",
+      "byScenario": "시나리오별",
+      "segments": "메모리 세그먼트",
+      "savedTokens": "저장된 토큰",
+      "compression": "처리된 토큰 / 압축 비율",
+      "platform": "플랫폼",
+      "sampleHint": "로컬 샘플 데이터 표시"
+    }
   }
 }

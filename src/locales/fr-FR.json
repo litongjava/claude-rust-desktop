@@ -2442,5 +2442,152 @@
       "deleteRecord": "Supprimer cet enregistrement de recharge ?",
       "removeRecord": "Supprimer la recharge"
     }
+  },
+  "designSkills": {
+    "panel": {
+      "title": "Panneau de conception",
+      "tabs": {
+        "components": "Composants",
+        "styles": "Styles",
+        "layout": "Mise en page",
+        "settings": "Conceptions enregistrées"
+      },
+      "categories": {
+        "basic": "Composants de base",
+        "composite": "Composants composites",
+        "sections": "Sections de pages"
+      },
+      "components": {
+        "button": "Bouton",
+        "input": "Champ de saisie",
+        "heading": "Titre",
+        "paragraph": "Paragraphe",
+        "divider": "Diviseur",
+        "card": "Carte",
+        "badge": "Badge",
+        "avatar": "Avatar",
+        "image": "Image",
+        "grid": "Grille",
+        "navbar": "Barre de navigation",
+        "hero": "Section Héros"
+      },
+      "stylePresets": "Préréglages de style",
+      "presets": {
+        "modern": "Simplicité moderne",
+        "elegant": "Sombre élégant",
+        "minimal": "Minimal",
+        "playful": "Des couleurs ludiques",
+        "corporate": "Entreprise"
+      },
+      "customColors": "Couleurs personnalisées",
+      "colors": {
+        "primary": "Couleur primaire",
+        "background": "Couleur de fond",
+        "text": "Couleur du texte"
+      },
+      "typography": "Typographie",
+      "font": "Famille de polices",
+      "bodySize": "Taille du corps du texte",
+      "headingSize": "Taille du titre",
+      "spacing": "Espacement et coins",
+      "padding": "Remplissage : {size} px",
+      "radius": "Rayon de coin : {size} px",
+      "layoutsTitle": "Modèles de mise en page",
+      "layouts": {
+        "flex_row": {
+          "name": "Rangée flexible",
+          "hint": "Disposer les éléments horizontalement"
+        },
+        "flex_col": {
+          "name": "Colonne flexible",
+          "hint": "Empiler les éléments verticalement"
+        },
+        "grid_2": {
+          "name": "Grille à deux colonnes",
+          "hint": "Utilisez deux colonnes de même largeur"
+        },
+        "grid_3": {
+          "name": "Grille à trois colonnes",
+          "hint": "Utilisez trois colonnes de largeur égale"
+        },
+        "centered": {
+          "name": "Disposition centrée",
+          "hint": "Centrer le contenu horizontalement et verticalement"
+        },
+        "sidebar": {
+          "name": "Disposition de la barre latérale",
+          "hint": "Placez une barre latérale à gauche du contenu principal"
+        }
+      },
+      "reset": "Réinitialiser le canevas",
+      "copyState": "Copier l'état de conception",
+      "savedCount": "Conceptions enregistrées : {count}",
+      "empty": "Enregistrez un design pour le voir ici.",
+      "load": "Conception de la charge",
+      "saveCurrent": "Enregistrer la conception actuelle",
+      "name": "Nom du modèle",
+      "save": "Enregistrer la conception"
+    },
+    "modes": {
+      "prototype": "Prototype",
+      "video": "Vidéo",
+      "audio": "Audio"
+    },
+    "scenarios": {
+      "operation": "Opérations",
+      "engineering": "Ingénierie",
+      "product": "Produit",
+      "hr": "Ressources humaines",
+      "sale": "Ventes",
+      "personal": "Personnel"
+    },
+    "featured": "En vedette",
+    "fidelity": {
+      "high-fidelity": "Haute fidélité",
+      "medium-fidelity": "Fidélité moyenne",
+      "low-fidelity": "Basse fidélité"
+    },
+    "platform": {
+      "mobile": "Mobile",
+      "desktop": "Bureau"
+    },
+    "card": {
+      "select": "Utilisez cette compétence"
+    },
+    "gallery": {
+      "loading": "Chargement des compétences en conception…",
+      "loadError": "Impossible de charger les compétences de conception. Essayer à nouveau.",
+      "empty": "Aucune compétence en conception pour l'instant",
+      "enableHint": "Pour activer une compétence de conception, ajoutez cette clé de métadonnées à {file} :",
+      "search": "Rechercher par nom de compétence, description ou exemple d'invite",
+      "clearSearch": "Effacer la recherche",
+      "filters": "Filtres",
+      "scenario": "Scénario",
+      "clearFilters": "Supprimer tous les filtres",
+      "noMatches": "Aucune compétence en conception correspondante",
+      "noMatchesHint": "Modifiez vos filtres ou essayez un autre terme de recherche.",
+      "count": "Compétences : {count}",
+      "filteredCount": "Compétences correspondantes : {count}",
+      "example": "Exemple d'invite",
+      "useCases": "Cas d'utilisation",
+      "outputs": "Formats de sortie",
+      "inputs": "Paramètres d'entrée",
+      "required": "Requis",
+      "generate": "Créez un design avec cette compétence"
+    },
+    "stats": {
+      "loading": "Chargement des statistiques…",
+      "title": "Statistiques de conception",
+      "sample": "Exemples de données",
+      "total": "Compétences totales",
+      "today": "L'utilisation d'aujourd'hui",
+      "byMode": "Par mode",
+      "byScenario": "Par scénario",
+      "segments": "Segments de mémoire",
+      "savedTokens": "Jetons sauvegardés",
+      "compression": "Jetons traités / taux de compression",
+      "platform": "Plate-forme",
+      "sampleHint": "Affichage d'exemples de données locales"
+    }
   }
 }

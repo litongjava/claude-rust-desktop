@@ -15,14 +15,8 @@ import {
 } from 'lucide-react';
 import { skillService, type DesignStats } from '../../services/previewService';
 
-const MODE_LABELS: Record<string, string> = {
-  prototype: '原型',
-  deck: '幻灯片',
-  image: '图像',
-  video: '视频',
-  audio: '音频',
-  review: '评审',
-};
+import { useI18n } from '../../hooks/useI18n';
+import { modeLabelKeys, scenarioLabelKeys } from './skillLabelKeys';
 
 const MODE_COLORS: Record<string, string> = {
   prototype: '#8B5CF6',
@@ -31,18 +25,6 @@ const MODE_COLORS: Record<string, string> = {
   video: '#EF4444',
   audio: '#06B6D4',
   review: '#3B82F6',
-};
-
-const SCENARIO_LABELS: Record<string, string> = {
-  design: '设计',
-  marketing: '营销',
-  operation: '运营',
-  engineering: '工程',
-  product: '产品',
-  finance: '金融',
-  hr: '人力资源',
-  sale: '销售',
-  personal: '个人',
 };
 
 const SCENARIO_COLORS: Record<string, string> = {
@@ -73,6 +55,7 @@ interface SkillStatsPanelProps {
 }
 
 const SkillStatsPanel: React.FC<SkillStatsPanelProps> = ({ totalSkills }) => {
+  const { t, locale } = useI18n();
   const [stats, setStats] = useState<DesignStats | null>(null);
   const [loading, setLoading] = useState(true);
   const [usingMock, setUsingMock] = useState(false);
@@ -112,7 +95,7 @@ const SkillStatsPanel: React.FC<SkillStatsPanelProps> = ({ totalSkills }) => {
       <div className="w-[260px] flex-shrink-0 border-r border-deepseek-border bg-deepseek-surface/30 flex items-center justify-center">
         <div className="flex flex-col items-center gap-2 text-deepseek-textSecondary">
           <Loader2 size={20} className="animate-spin opacity-40" />
-          <span className="text-[11px]">加载统计...</span>
+          <span className="text-[11px]">{t('designSkills.stats.loading')}</span>
         </div>
       </div>
     );
@@ -124,11 +107,11 @@ const SkillStatsPanel: React.FC<SkillStatsPanelProps> = ({ totalSkills }) => {
     <div className="w-[260px] flex-shrink-0 border-r border-deepseek-border bg-deepseek-surface/20 flex flex-col overflow-y-auto">
       <div className="px-3.5 pt-3 pb-2">
         <div className="flex items-center gap-2 mb-2">
-          <BarChart3 size={14} className="text-[#8B5CF6]" />
-          <span className="text-[12px] font-semibold text-deepseek-text">设计统计</span>
+          <BarChart3 size={14} className="text-deepseek-accent" />
+          <span className="text-[12px] font-semibold text-deepseek-text">{t('designSkills.stats.title')}</span>
           {usingMock && (
             <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-400 border border-amber-500/20">
-              MOCK
+              {t('designSkills.stats.sample')}
             </span>
           )}
         </div>
@@ -138,15 +121,15 @@ const SkillStatsPanel: React.FC<SkillStatsPanelProps> = ({ totalSkills }) => {
         <div className="grid grid-cols-2 gap-1.5">
           <div className="bg-deepseek-hover rounded-lg p-2.5">
             <div className="flex items-center gap-1 mb-0.5">
-              <Layers size={11} className="text-[#8B5CF6]" />
-              <span className="text-[10px] text-deepseek-textSecondary">技能总数</span>
+              <Layers size={11} className="text-deepseek-accent" />
+              <span className="text-[10px] text-deepseek-textSecondary">{t('designSkills.stats.total')}</span>
             </div>
             <p className="text-[16px] font-semibold text-deepseek-text">{displayStats.total_design_skills}</p>
           </div>
           <div className="bg-deepseek-hover rounded-lg p-2.5">
             <div className="flex items-center gap-1 mb-0.5">
               <Sparkles size={11} className="text-amber-400" />
-              <span className="text-[10px] text-deepseek-textSecondary">推荐</span>
+              <span className="text-[10px] text-deepseek-textSecondary">{t('designSkills.featured')}</span>
             </div>
             <p className="text-[16px] font-semibold text-deepseek-text">{displayStats.featured_skills}</p>
           </div>
@@ -154,28 +137,28 @@ const SkillStatsPanel: React.FC<SkillStatsPanelProps> = ({ totalSkills }) => {
 
         <div className="bg-deepseek-hover rounded-lg p-2.5 space-y-1.5">
           <div className="flex items-center gap-1.5 mb-0.5">
-            <Zap size={11} className="text-[#10B981]" />
-            <span className="text-[10px] font-medium text-deepseek-textSecondary">今日用量</span>
+            <Zap size={11} className="text-deepseek-accent" />
+            <span className="text-[10px] font-medium text-deepseek-textSecondary">{t('designSkills.stats.today')}</span>
             <span className="text-[9px] text-deepseek-textSecondary/60 ml-auto">{displayStats.today_usage.date}</span>
           </div>
           <div className="flex items-center justify-between">
-            <span className="text-[10px] text-deepseek-textSecondary">消息</span>
+            <span className="text-[10px] text-deepseek-textSecondary">{t('contextUsage.catMessages')}</span>
             <span className="text-[12px] font-medium text-deepseek-text">{displayStats.today_usage.today_messages}</span>
           </div>
           <div className="flex items-center justify-between">
-            <span className="text-[10px] text-deepseek-textSecondary">会话</span>
+            <span className="text-[10px] text-deepseek-textSecondary">{t('customize.conversations')}</span>
             <span className="text-[12px] font-medium text-deepseek-text">{displayStats.today_usage.today_conversations}</span>
           </div>
           <div className="flex items-center justify-between">
-            <span className="text-[10px] text-deepseek-textSecondary">Token</span>
-            <span className="text-[12px] font-medium text-deepseek-text">{displayStats.today_usage.today_tokens.toLocaleString()}</span>
+            <span className="text-[10px] text-deepseek-textSecondary">{t('trace.tokens')}</span>
+            <span className="text-[12px] font-medium text-deepseek-text">{displayStats.today_usage.today_tokens.toLocaleString(locale)}</span>
           </div>
         </div>
 
         <div>
           <div className="flex items-center gap-1.5 mb-2">
-            <Target size={11} className="text-[#8B5CF6]" />
-            <span className="text-[10px] font-medium text-deepseek-textSecondary">按模式</span>
+            <Target size={11} className="text-deepseek-accent" />
+            <span className="text-[10px] font-medium text-deepseek-textSecondary">{t('designSkills.stats.byMode')}</span>
           </div>
           <div className="space-y-1">
             {Object.entries(displayStats.by_mode)
@@ -183,7 +166,7 @@ const SkillStatsPanel: React.FC<SkillStatsPanelProps> = ({ totalSkills }) => {
               .map(([mode, count]) => (
                 <div key={mode} className="flex items-center gap-1.5">
                   <span className="text-[10px] text-deepseek-textSecondary w-12 text-right flex-shrink-0">
-                    {MODE_LABELS[mode] || mode}
+                    {modeLabelKeys[mode] ? t(modeLabelKeys[mode]) : mode}
                   </span>
                   <div className="flex-1 h-3.5 bg-deepseek-hover rounded-full overflow-hidden">
                     <div
@@ -202,8 +185,8 @@ const SkillStatsPanel: React.FC<SkillStatsPanelProps> = ({ totalSkills }) => {
 
         <div>
           <div className="flex items-center gap-1.5 mb-2">
-            <TrendingUp size={11} className="text-[#10B981]" />
-            <span className="text-[10px] font-medium text-deepseek-textSecondary">按场景</span>
+            <TrendingUp size={11} className="text-deepseek-accent" />
+            <span className="text-[10px] font-medium text-deepseek-textSecondary">{t('designSkills.stats.byScenario')}</span>
           </div>
           <div className="flex flex-wrap gap-1">
             {Object.entries(displayStats.by_scenario)
@@ -217,7 +200,7 @@ const SkillStatsPanel: React.FC<SkillStatsPanelProps> = ({ totalSkills }) => {
                     color: SCENARIO_COLORS[scenario] || '#8B5CF6',
                   }}
                 >
-                  {SCENARIO_LABELS[scenario] || scenario}
+                  {scenarioLabelKeys[scenario] ? t(scenarioLabelKeys[scenario]) : scenario}
                   <span className="opacity-60">{count}</span>
                 </span>
               ))}
@@ -226,25 +209,25 @@ const SkillStatsPanel: React.FC<SkillStatsPanelProps> = ({ totalSkills }) => {
 
         <div>
           <div className="flex items-center gap-1.5 mb-2">
-            <Brain size={11} className="text-[#06B6D4]" />
+            <Brain size={11} className="text-deepseek-accent" />
             <span className="text-[10px] font-medium text-deepseek-textSecondary">Caveman RTK</span>
           </div>
           <div className="grid grid-cols-2 gap-1.5">
             <div className="bg-deepseek-hover rounded-lg p-2">
-              <span className="text-[9px] text-deepseek-textSecondary">记忆片段</span>
+              <span className="text-[9px] text-deepseek-textSecondary">{t('designSkills.stats.segments')}</span>
               <p className="text-[13px] font-semibold text-deepseek-text">{displayStats.caveman.total_segments}</p>
             </div>
             <div className="bg-deepseek-hover rounded-lg p-2">
-              <span className="text-[9px] text-deepseek-textSecondary">节省 Token</span>
-              <p className="text-[13px] font-semibold text-[#10B981]">{displayStats.caveman.tokens_saved.toLocaleString()}</p>
+              <span className="text-[9px] text-deepseek-textSecondary">{t('designSkills.stats.savedTokens')}</span>
+              <p className="text-[13px] font-semibold text-deepseek-accent">{displayStats.caveman.tokens_saved.toLocaleString(locale)}</p>
             </div>
             <div className="bg-deepseek-hover rounded-lg p-2 col-span-2">
               <div className="flex items-center justify-between">
-                <span className="text-[9px] text-deepseek-textSecondary">处理 / 压缩比</span>
+                <span className="text-[9px] text-deepseek-textSecondary">{t('designSkills.stats.compression')}</span>
                 <div className="flex items-center gap-2">
-                  <span className="text-[11px] text-deepseek-text">{displayStats.caveman.total_tokens_processed.toLocaleString()}</span>
-                  <span className="text-[9px] px-1 py-0.5 rounded bg-[#06B6D4]/10 text-[#06B6D4]">
-                    {(displayStats.caveman.avg_compression_ratio * 100).toFixed(1)}%
+                  <span className="text-[11px] text-deepseek-text">{displayStats.caveman.total_tokens_processed.toLocaleString(locale)}</span>
+                  <span className="text-[9px] px-1 py-0.5 rounded bg-deepseek-hover text-deepseek-accent">
+                    {displayStats.caveman.avg_compression_ratio.toLocaleString(locale, { style: 'percent', minimumFractionDigits: 1, maximumFractionDigits: 1 })}
                   </span>
                 </div>
               </div>
@@ -255,7 +238,7 @@ const SkillStatsPanel: React.FC<SkillStatsPanelProps> = ({ totalSkills }) => {
         <div>
           <div className="flex items-center gap-1.5 mb-2">
             <Monitor size={11} className="text-deepseek-textSecondary" />
-            <span className="text-[10px] font-medium text-deepseek-textSecondary">平台</span>
+            <span className="text-[10px] font-medium text-deepseek-textSecondary">{t('designSkills.stats.platform')}</span>
           </div>
           <div className="flex items-center gap-3">
             {Object.entries(displayStats.by_platform).map(([platform, count]) => (
@@ -266,7 +249,7 @@ const SkillStatsPanel: React.FC<SkillStatsPanelProps> = ({ totalSkills }) => {
                   <Monitor size={11} className="text-deepseek-textSecondary" />
                 )}
                 <span className="text-[10px] text-deepseek-textSecondary">
-                  {platform === 'mobile' ? '移动' : '桌面'}:
+                  {t(platform === 'mobile' ? 'designSkills.platform.mobile' : 'designSkills.platform.desktop')}
                 </span>
                 <span className="text-[11px] font-medium text-deepseek-text">{count}</span>
               </div>
@@ -277,7 +260,7 @@ const SkillStatsPanel: React.FC<SkillStatsPanelProps> = ({ totalSkills }) => {
         {usingMock && (
           <div className="flex items-center gap-1.5 text-[9px] text-amber-400/70">
             <Shield size={10} />
-            <span>使用本地模拟数据</span>
+            <span>{t('designSkills.stats.sampleHint')}</span>
           </div>
         )}
       </div>

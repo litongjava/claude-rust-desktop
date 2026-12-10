@@ -2442,5 +2442,152 @@
       "deleteRecord": "Hapus catatan isi ulang ini?",
       "removeRecord": "Hapus isi ulang"
     }
+  },
+  "designSkills": {
+    "panel": {
+      "title": "Panel desain",
+      "tabs": {
+        "components": "Komponen",
+        "styles": "Gaya",
+        "layout": "Tata Letak",
+        "settings": "Desain yang disimpan"
+      },
+      "categories": {
+        "basic": "Komponen dasar",
+        "composite": "Komponen komposit",
+        "sections": "Bagian halaman"
+      },
+      "components": {
+        "button": "Tombol",
+        "input": "Bidang masukan",
+        "heading": "Menuju",
+        "paragraph": "Ayat",
+        "divider": "Pembagi",
+        "card": "Kartu",
+        "badge": "Lencana",
+        "avatar": "Avatar",
+        "image": "Gambar",
+        "grid": "jaringan",
+        "navbar": "Bilah navigasi",
+        "hero": "Bagian pahlawan"
+      },
+      "stylePresets": "Prasetel gaya",
+      "presets": {
+        "modern": "Kesederhanaan masa kini",
+        "elegant": "Gelap yang elegan",
+        "minimal": "Minimal",
+        "playful": "Warna-warna lucu",
+        "corporate": "Perusahaan"
+      },
+      "customColors": "Warna khusus",
+      "colors": {
+        "primary": "Warna primer",
+        "background": "Warna latar belakang",
+        "text": "Warna teks"
+      },
+      "typography": "Tipografi",
+      "font": "Keluarga font",
+      "bodySize": "Ukuran teks isi",
+      "headingSize": "Ukuran judul",
+      "spacing": "Jarak dan sudut",
+      "padding": "Lapisan: {size} piksel",
+      "radius": "Jari-jari sudut: {size} piksel",
+      "layoutsTitle": "Templat tata letak",
+      "layouts": {
+        "flex_row": {
+          "name": "Baris fleksibel",
+          "hint": "Atur elemen secara horizontal"
+        },
+        "flex_col": {
+          "name": "Kolom fleksibel",
+          "hint": "Tumpuk elemen secara vertikal"
+        },
+        "grid_2": {
+          "name": "Kisi dua kolom",
+          "hint": "Gunakan dua kolom dengan lebar yang sama"
+        },
+        "grid_3": {
+          "name": "Kisi tiga kolom",
+          "hint": "Gunakan tiga kolom dengan lebar yang sama"
+        },
+        "centered": {
+          "name": "Tata letak terpusat",
+          "hint": "Pusatkan konten secara horizontal dan vertikal"
+        },
+        "sidebar": {
+          "name": "Tata letak bilah sisi",
+          "hint": "Tempatkan sidebar di sebelah kiri konten utama"
+        }
+      },
+      "reset": "Setel ulang kanvas",
+      "copyState": "Salin status desain",
+      "savedCount": "Desain yang disimpan: {count}",
+      "empty": "Simpan desain untuk melihatnya di sini.",
+      "load": "Desain beban",
+      "saveCurrent": "Simpan desain saat ini",
+      "name": "Nama desain",
+      "save": "Simpan desain"
+    },
+    "modes": {
+      "prototype": "Prototipe",
+      "video": "Video",
+      "audio": "Audio"
+    },
+    "scenarios": {
+      "operation": "Operasi",
+      "engineering": "Rekayasa",
+      "product": "Produk",
+      "hr": "Sumber daya manusia",
+      "sale": "Penjualan",
+      "personal": "Pribadi"
+    },
+    "featured": "Unggulan",
+    "fidelity": {
+      "high-fidelity": "Kesetiaan yang tinggi",
+      "medium-fidelity": "Kesetiaan sedang",
+      "low-fidelity": "Kesetiaan yang rendah"
+    },
+    "platform": {
+      "mobile": "Seluler",
+      "desktop": "Desktop"
+    },
+    "card": {
+      "select": "Gunakan keterampilan ini"
+    },
+    "gallery": {
+      "loading": "Memuat keterampilan desain…",
+      "loadError": "Tidak dapat memuat keterampilan desain. Coba lagi.",
+      "empty": "Belum ada keterampilan desain",
+      "enableHint": "Untuk mengaktifkan keterampilan desain, tambahkan kunci metadata ini ke {file}:",
+      "search": "Cari berdasarkan nama keterampilan, deskripsi, atau contoh prompt",
+      "clearSearch": "Hapus pencarian",
+      "filters": "Filter",
+      "scenario": "Skenario",
+      "clearFilters": "Hapus semua filter",
+      "noMatches": "Tidak ada keterampilan desain yang cocok",
+      "noMatchesHint": "Ubah filter Anda atau coba istilah pencarian lain.",
+      "count": "Keterampilan: {count}",
+      "filteredCount": "Keterampilan mencocokkan: {count}",
+      "example": "Contoh perintah",
+      "useCases": "Kasus penggunaan",
+      "outputs": "Format keluaran",
+      "inputs": "Parameter masukan",
+      "required": "Diperlukan",
+      "generate": "Buat desain dengan keterampilan ini"
+    },
+    "stats": {
+      "loading": "Memuat statistik…",
+      "title": "Statistik desain",
+      "sample": "Contoh data",
+      "total": "Keterampilan total",
+      "today": "Penggunaan hari ini",
+      "byMode": "Berdasarkan modus",
+      "byScenario": "Berdasarkan skenario",
+      "segments": "Segmen memori",
+      "savedTokens": "Token disimpan",
+      "compression": "Token diproses / rasio kompresi",
+      "platform": "Platform",
+      "sampleHint": "Menampilkan data sampel lokal"
+    }
   }
 }

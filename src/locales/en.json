@@ -2442,5 +2442,152 @@
       "timeoutHint": "The payment timed out. Place a new order to try again.",
       "retryPayment": "Choose plan again"
     }
+  },
+  "designSkills": {
+    "panel": {
+      "title": "Design panel",
+      "tabs": {
+        "components": "Components",
+        "styles": "Styles",
+        "layout": "Layout",
+        "settings": "Saved designs"
+      },
+      "categories": {
+        "basic": "Basic components",
+        "composite": "Composite components",
+        "sections": "Page sections"
+      },
+      "components": {
+        "button": "Button",
+        "input": "Input field",
+        "heading": "Heading",
+        "paragraph": "Paragraph",
+        "divider": "Divider",
+        "card": "Card",
+        "badge": "Badge",
+        "avatar": "Avatar",
+        "image": "Image",
+        "grid": "Grid",
+        "navbar": "Navigation bar",
+        "hero": "Hero section"
+      },
+      "stylePresets": "Style presets",
+      "presets": {
+        "modern": "Modern simplicity",
+        "elegant": "Elegant dark",
+        "minimal": "Minimal",
+        "playful": "Playful colors",
+        "corporate": "Corporate"
+      },
+      "customColors": "Custom colors",
+      "colors": {
+        "primary": "Primary color",
+        "background": "Background color",
+        "text": "Text color"
+      },
+      "typography": "Typography",
+      "font": "Font family",
+      "bodySize": "Body text size",
+      "headingSize": "Heading size",
+      "spacing": "Spacing and corners",
+      "padding": "Padding: {size} px",
+      "radius": "Corner radius: {size} px",
+      "layoutsTitle": "Layout templates",
+      "layouts": {
+        "flex_row": {
+          "name": "Flex row",
+          "hint": "Arrange elements horizontally"
+        },
+        "flex_col": {
+          "name": "Flex column",
+          "hint": "Stack elements vertically"
+        },
+        "grid_2": {
+          "name": "Two-column grid",
+          "hint": "Use two columns of equal width"
+        },
+        "grid_3": {
+          "name": "Three-column grid",
+          "hint": "Use three columns of equal width"
+        },
+        "centered": {
+          "name": "Centered layout",
+          "hint": "Center content horizontally and vertically"
+        },
+        "sidebar": {
+          "name": "Sidebar layout",
+          "hint": "Place a sidebar to the left of the main content"
+        }
+      },
+      "reset": "Reset canvas",
+      "copyState": "Copy design state",
+      "savedCount": "Saved designs: {count}",
+      "empty": "Save a design to see it here.",
+      "load": "Load design",
+      "saveCurrent": "Save current design",
+      "name": "Design name",
+      "save": "Save design"
+    },
+    "modes": {
+      "prototype": "Prototype",
+      "video": "Video",
+      "audio": "Audio"
+    },
+    "scenarios": {
+      "operation": "Operations",
+      "engineering": "Engineering",
+      "product": "Product",
+      "hr": "Human resources",
+      "sale": "Sales",
+      "personal": "Personal"
+    },
+    "featured": "Featured",
+    "fidelity": {
+      "high-fidelity": "High fidelity",
+      "medium-fidelity": "Medium fidelity",
+      "low-fidelity": "Low fidelity"
+    },
+    "platform": {
+      "mobile": "Mobile",
+      "desktop": "Desktop"
+    },
+    "card": {
+      "select": "Use this skill"
+    },
+    "gallery": {
+      "loading": "Loading design skills…",
+      "loadError": "Could not load design skills. Try again.",
+      "empty": "No design skills yet",
+      "enableHint": "To enable a design skill, add this metadata key to {file}:",
+      "search": "Search by skill name, description, or example prompt",
+      "clearSearch": "Clear search",
+      "filters": "Filters",
+      "scenario": "Scenario",
+      "clearFilters": "Clear all filters",
+      "noMatches": "No matching design skills",
+      "noMatchesHint": "Change your filters or try another search term.",
+      "count": "Skills: {count}",
+      "filteredCount": "Matching skills: {count}",
+      "example": "Example prompt",
+      "useCases": "Use cases",
+      "outputs": "Output formats",
+      "inputs": "Input parameters",
+      "required": "Required",
+      "generate": "Create a design with this skill"
+    },
+    "stats": {
+      "loading": "Loading statistics…",
+      "title": "Design statistics",
+      "sample": "Sample data",
+      "total": "Total skills",
+      "today": "Today’s usage",
+      "byMode": "By mode",
+      "byScenario": "By scenario",
+      "segments": "Memory segments",
+      "savedTokens": "Tokens saved",
+      "compression": "Tokens processed / compression ratio",
+      "platform": "Platform",
+      "sampleHint": "Showing local sample data"
+    }
   }
 }

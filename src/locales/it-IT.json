@@ -2442,5 +2442,152 @@
       "deleteRecord": "Eliminare questo record di ricarica?",
       "removeRecord": "Cancella ricarica"
     }
+  },
+  "designSkills": {
+    "panel": {
+      "title": "Pannello di progettazione",
+      "tabs": {
+        "components": "Componenti",
+        "styles": "Stili",
+        "layout": "Disposizione",
+        "settings": "Disegni salvati"
+      },
+      "categories": {
+        "basic": "Componenti di base",
+        "composite": "Componenti compositi",
+        "sections": "Sezioni di pagina"
+      },
+      "components": {
+        "button": "Pulsante",
+        "input": "Campo di immissione",
+        "heading": "Intestazione",
+        "paragraph": "Paragrafo",
+        "divider": "Divisore",
+        "card": "Carta",
+        "badge": "Distintivo",
+        "avatar": "Avatar",
+        "image": "Immagine",
+        "grid": "Griglia",
+        "navbar": "Barra di navigazione",
+        "hero": "Sezione Eroi"
+      },
+      "stylePresets": "Preset di stile",
+      "presets": {
+        "modern": "Semplicità moderna",
+        "elegant": "Scuro elegante",
+        "minimal": "Minimo",
+        "playful": "Colori giocosi",
+        "corporate": "Aziendale"
+      },
+      "customColors": "Colori personalizzati",
+      "colors": {
+        "primary": "Colore primario",
+        "background": "Colore di sfondo",
+        "text": "Colore del testo"
+      },
+      "typography": "Tipografia",
+      "font": "Famiglia di caratteri",
+      "bodySize": "Dimensioni del corpo del testo",
+      "headingSize": "Dimensione dell'intestazione",
+      "spacing": "Spaziature e angoli",
+      "padding": "Imbottitura: {size} px",
+      "radius": "Raggio dell'angolo: {size} px",
+      "layoutsTitle": "Modelli di layout",
+      "layouts": {
+        "flex_row": {
+          "name": "Riga flessibile",
+          "hint": "Disporre gli elementi orizzontalmente"
+        },
+        "flex_col": {
+          "name": "Colonna flessibile",
+          "hint": "Impila gli elementi verticalmente"
+        },
+        "grid_2": {
+          "name": "Griglia a due colonne",
+          "hint": "Utilizza due colonne di uguale larghezza"
+        },
+        "grid_3": {
+          "name": "Griglia a tre colonne",
+          "hint": "Utilizza tre colonne di uguale larghezza"
+        },
+        "centered": {
+          "name": "Disposizione centrata",
+          "hint": "Centrare il contenuto orizzontalmente e verticalmente"
+        },
+        "sidebar": {
+          "name": "Disposizione della barra laterale",
+          "hint": "Posiziona una barra laterale a sinistra del contenuto principale"
+        }
+      },
+      "reset": "Ripristina tela",
+      "copyState": "Copia lo stato di progettazione",
+      "savedCount": "Disegni salvati: {count}",
+      "empty": "Salva un disegno per vederlo qui.",
+      "load": "Carica il disegno",
+      "saveCurrent": "Salva il progetto corrente",
+      "name": "Nome del disegno",
+      "save": "Salva disegno"
+    },
+    "modes": {
+      "prototype": "Prototipo",
+      "video": "Video",
+      "audio": "Audio"
+    },
+    "scenarios": {
+      "operation": "Operazioni",
+      "engineering": "Ingegneria",
+      "product": "Prodotto",
+      "hr": "Risorse umane",
+      "sale": "Saldi",
+      "personal": "Personale"
+    },
+    "featured": "In primo piano",
+    "fidelity": {
+      "high-fidelity": "Alta fedeltà",
+      "medium-fidelity": "Fedeltà media",
+      "low-fidelity": "Bassa fedeltà"
+    },
+    "platform": {
+      "mobile": "Mobile",
+      "desktop": "Desktop"
+    },
+    "card": {
+      "select": "Usa questa abilità"
+    },
+    "gallery": {
+      "loading": "Caricamento competenze di progettazione…",
+      "loadError": "Impossibile caricare le competenze di progettazione. Riprova.",
+      "empty": "Nessuna competenza di progettazione ancora",
+      "enableHint": "Per abilitare una competenza di progettazione, aggiungi questa chiave di metadati a {file}:",
+      "search": "Cerca per nome della competenza, descrizione o richiesta di esempio",
+      "clearSearch": "Cancella ricerca",
+      "filters": "Filtri",
+      "scenario": "Scenario",
+      "clearFilters": "Cancella tutti i filtri",
+      "noMatches": "Nessuna capacità di progettazione corrispondente",
+      "noMatchesHint": "Modifica i filtri o prova un altro termine di ricerca.",
+      "count": "Competenze: {count}",
+      "filteredCount": "Competenze corrispondenti: {count}",
+      "example": "Richiesta di esempio",
+      "useCases": "Casi d'uso",
+      "outputs": "Formati di output",
+      "inputs": "Parametri di input",
+      "required": "Necessario",
+      "generate": "Crea un disegno con questa abilità"
+    },
+    "stats": {
+      "loading": "Caricamento statistiche…",
+      "title": "Statistiche di progettazione",
+      "sample": "Dati di esempio",
+      "total": "Competenze totali",
+      "today": "Utilizzo odierno",
+      "byMode": "Per modalità",
+      "byScenario": "Per scenario",
+      "segments": "Segmenti di memoria",
+      "savedTokens": "Gettoni salvati",
+      "compression": "Token elaborati/rapporto di compressione",
+      "platform": "Piattaforma",
+      "sampleHint": "Visualizzazione dei dati del campione locale"
+    }
   }
 }

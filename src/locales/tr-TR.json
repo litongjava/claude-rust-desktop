@@ -2442,5 +2442,152 @@
       "deleteRecord": "Bu ekleme kaydı silinsin mi?",
       "removeRecord": "Yüklemeyi sil"
     }
+  },
+  "designSkills": {
+    "panel": {
+      "title": "Tasarım paneli",
+      "tabs": {
+        "components": "Bileşenler",
+        "styles": "Stiller",
+        "layout": "Düzen",
+        "settings": "Kaydedilen tasarımlar"
+      },
+      "categories": {
+        "basic": "Temel bileşenler",
+        "composite": "Kompozit bileşenler",
+        "sections": "Sayfa bölümleri"
+      },
+      "components": {
+        "button": "Düğme",
+        "input": "Giriş alanı",
+        "heading": "Başlık",
+        "paragraph": "Paragraf",
+        "divider": "Bölücü",
+        "card": "Kart",
+        "badge": "Rozet",
+        "avatar": "avatar",
+        "image": "Resim",
+        "grid": "Izgara",
+        "navbar": "Gezinme çubuğu",
+        "hero": "Kahraman bölümü"
+      },
+      "stylePresets": "Stil ön ayarları",
+      "presets": {
+        "modern": "Modern sadelik",
+        "elegant": "Zarif koyu",
+        "minimal": "Asgari",
+        "playful": "Eğlenceli renkler",
+        "corporate": "Kurumsal"
+      },
+      "customColors": "Özel renkler",
+      "colors": {
+        "primary": "Ana renk",
+        "background": "Arka plan rengi",
+        "text": "Metin rengi"
+      },
+      "typography": "Tipografi",
+      "font": "Yazı tipi ailesi",
+      "bodySize": "Gövde metni boyutu",
+      "headingSize": "Başlık boyutu",
+      "spacing": "Aralık ve köşeler",
+      "padding": "Dolgu: {size} piksel",
+      "radius": "Köşe yarıçapı: {size} piksel",
+      "layoutsTitle": "Düzen şablonları",
+      "layouts": {
+        "flex_row": {
+          "name": "Esnek satır",
+          "hint": "Öğeleri yatay olarak düzenleyin"
+        },
+        "flex_col": {
+          "name": "Esnek sütun",
+          "hint": "Öğeleri dikey olarak yığınlayın"
+        },
+        "grid_2": {
+          "name": "İki sütunlu ızgara",
+          "hint": "Eşit genişlikte iki sütun kullanın"
+        },
+        "grid_3": {
+          "name": "Üç sütunlu ızgara",
+          "hint": "Eşit genişlikte üç sütun kullanın"
+        },
+        "centered": {
+          "name": "Ortalanmış düzen",
+          "hint": "İçeriği yatay ve dikey olarak ortalayın"
+        },
+        "sidebar": {
+          "name": "Kenar çubuğu düzeni",
+          "hint": "Ana içeriğin soluna bir kenar çubuğu yerleştirin"
+        }
+      },
+      "reset": "Tuvali sıfırla",
+      "copyState": "Tasarım durumunu kopyala",
+      "savedCount": "Kaydedilen tasarımlar: {count}",
+      "empty": "Burada görmek için bir tasarımı kaydedin.",
+      "load": "Yük tasarımı",
+      "saveCurrent": "Mevcut tasarımı kaydet",
+      "name": "Tasarım adı",
+      "save": "Tasarımı kaydet"
+    },
+    "modes": {
+      "prototype": "Prototip",
+      "video": "Video",
+      "audio": "Ses"
+    },
+    "scenarios": {
+      "operation": "Operasyonlar",
+      "engineering": "Mühendislik",
+      "product": "Ürün",
+      "hr": "İnsan kaynakları",
+      "sale": "Satış",
+      "personal": "Kişisel"
+    },
+    "featured": "Öne Çıkanlar",
+    "fidelity": {
+      "high-fidelity": "Yüksek doğruluk",
+      "medium-fidelity": "Orta doğruluk",
+      "low-fidelity": "Düşük doğruluk"
+    },
+    "platform": {
+      "mobile": "Mobil",
+      "desktop": "Masaüstü"
+    },
+    "card": {
+      "select": "Bu beceriyi kullan"
+    },
+    "gallery": {
+      "loading": "Tasarım becerileri yükleniyor…",
+      "loadError": "Tasarım becerileri yüklenemedi. Tekrar deneyin.",
+      "empty": "Henüz tasarım becerisi yok",
+      "enableHint": "Bir tasarım becerisini etkinleştirmek için bu meta veri anahtarını {file}'ye ekleyin:",
+      "search": "Beceri adı, açıklama veya örnek istem ile arama yapın",
+      "clearSearch": "Aramayı temizle",
+      "filters": "Filtreler",
+      "scenario": "Senaryo",
+      "clearFilters": "Tüm filtreleri temizle",
+      "noMatches": "Eşleşen tasarım becerisi yok",
+      "noMatchesHint": "Filtrelerinizi değiştirin veya başka bir arama terimi deneyin.",
+      "count": "Beceriler: {count}",
+      "filteredCount": "Eşleştirme becerileri: {count}",
+      "example": "Örnek istem",
+      "useCases": "Kullanım örnekleri",
+      "outputs": "Çıkış formatları",
+      "inputs": "Giriş parametreleri",
+      "required": "Gerekli",
+      "generate": "Bu beceriyle bir tasarım yaratın"
+    },
+    "stats": {
+      "loading": "İstatistikler yükleniyor…",
+      "title": "Tasarım istatistikleri",
+      "sample": "Örnek veriler",
+      "total": "Toplam beceriler",
+      "today": "Bugünkü kullanım",
+      "byMode": "Moda göre",
+      "byScenario": "Senaryoya göre",
+      "segments": "Bellek bölümleri",
+      "savedTokens": "Jetonlar kaydedildi",
+      "compression": "İşlenen jetonlar / sıkıştırma oranı",
+      "platform": "platformu",
+      "sampleHint": "Yerel örnek veriler gösteriliyor"
+    }
   }
 }

@@ -2442,5 +2442,152 @@
       "deleteRecord": "Dit opwaardeerrecord verwijderen?",
       "removeRecord": "Opwaarderen verwijderen"
     }
+  },
+  "designSkills": {
+    "panel": {
+      "title": "Ontwerppaneel",
+      "tabs": {
+        "components": "Componenten",
+        "styles": "Stijlen",
+        "layout": "Indeling",
+        "settings": "Opgeslagen ontwerpen"
+      },
+      "categories": {
+        "basic": "Basiscomponenten",
+        "composite": "Samengestelde componenten",
+        "sections": "Paginasecties"
+      },
+      "components": {
+        "button": "Knop",
+        "input": "Invoerveld",
+        "heading": "Rubriek",
+        "paragraph": "Paragraaf",
+        "divider": "Verdeler",
+        "card": "Kaart",
+        "badge": "Kenteken",
+        "avatar": "Avatar",
+        "image": "Afbeelding",
+        "grid": "Rooster",
+        "navbar": "Navigatiebalk",
+        "hero": "Heldensectie"
+      },
+      "stylePresets": "Stijlvoorinstellingen",
+      "presets": {
+        "modern": "Moderne eenvoud",
+        "elegant": "Elegant donker",
+        "minimal": "Minimaal",
+        "playful": "Speelse kleuren",
+        "corporate": "Zakelijk"
+      },
+      "customColors": "Aangepaste kleuren",
+      "colors": {
+        "primary": "Primaire kleur",
+        "background": "Achtergrondkleur",
+        "text": "Tekstkleur"
+      },
+      "typography": "Typografie",
+      "font": "Lettertypefamilie",
+      "bodySize": "Grootte van de hoofdtekst",
+      "headingSize": "Grootte van de kop",
+      "spacing": "Afstanden en hoeken",
+      "padding": "Opvulling: {size} px",
+      "radius": "Hoekradius: {size} px",
+      "layoutsTitle": "Lay-outsjablonen",
+      "layouts": {
+        "flex_row": {
+          "name": "Flexibele rij",
+          "hint": "Elementen horizontaal rangschikken"
+        },
+        "flex_col": {
+          "name": "Flexibele kolom",
+          "hint": "Stapel elementen verticaal"
+        },
+        "grid_2": {
+          "name": "Raster met twee kolommen",
+          "hint": "Gebruik twee kolommen van gelijke breedte"
+        },
+        "grid_3": {
+          "name": "Raster met drie kolommen",
+          "hint": "Gebruik drie kolommen van gelijke breedte"
+        },
+        "centered": {
+          "name": "Gecentreerde indeling",
+          "hint": "Centreer de inhoud horizontaal en verticaal"
+        },
+        "sidebar": {
+          "name": "Indeling zijbalk",
+          "hint": "Plaats een zijbalk links van de hoofdinhoud"
+        }
+      },
+      "reset": "Canvas opnieuw instellen",
+      "copyState": "Kopieer de ontwerpstatus",
+      "savedCount": "Opgeslagen ontwerpen: {count}",
+      "empty": "Sla een ontwerp op om het hier te bekijken.",
+      "load": "Ontwerp laden",
+      "saveCurrent": "Huidig ​​ontwerp opslaan",
+      "name": "Ontwerpnaam",
+      "save": "Ontwerp opslaan"
+    },
+    "modes": {
+      "prototype": "Prototype",
+      "video": "Video",
+      "audio": "Audio"
+    },
+    "scenarios": {
+      "operation": "Operaties",
+      "engineering": "Engineering",
+      "product": "Product",
+      "hr": "Personeelszaken",
+      "sale": "Verkoop",
+      "personal": "Persoonlijk"
+    },
+    "featured": "Uitgelicht",
+    "fidelity": {
+      "high-fidelity": "Hoge betrouwbaarheid",
+      "medium-fidelity": "Middelmatige betrouwbaarheid",
+      "low-fidelity": "Lage betrouwbaarheid"
+    },
+    "platform": {
+      "mobile": "Mobiel",
+      "desktop": "Bureaublad"
+    },
+    "card": {
+      "select": "Gebruik deze vaardigheid"
+    },
+    "gallery": {
+      "loading": "Ontwerpvaardigheden laden…",
+      "loadError": "Kan ontwerpvaardigheden niet laden. Probeer het opnieuw.",
+      "empty": "Nog geen ontwerpvaardigheden",
+      "enableHint": "Om een ​​ontwerpvaardigheid in te schakelen, voegt u deze metadatasleutel toe aan {file}:",
+      "search": "Zoek op vaardigheidsnaam, beschrijving of voorbeeldprompt",
+      "clearSearch": "Duidelijke zoekopdracht",
+      "filters": "Filters",
+      "scenario": "Scenario",
+      "clearFilters": "Wis alle filters",
+      "noMatches": "Geen bijpassende ontwerpvaardigheden",
+      "noMatchesHint": "Wijzig uw filters of probeer een andere zoekterm.",
+      "count": "Vaardigheden: {count}",
+      "filteredCount": "Matchende vaardigheden: {count}",
+      "example": "Voorbeeld prompt",
+      "useCases": "Gebruiksgevallen",
+      "outputs": "Uitvoerformaten",
+      "inputs": "Invoerparameters",
+      "required": "Vereist",
+      "generate": "Maak een ontwerp met deze vaardigheid"
+    },
+    "stats": {
+      "loading": "Statistieken laden…",
+      "title": "Ontwerpstatistieken",
+      "sample": "Voorbeeldgegevens",
+      "total": "Totale vaardigheden",
+      "today": "Het hedendaagse gebruik",
+      "byMode": "Per modus",
+      "byScenario": "Per scenario",
+      "segments": "Geheugensegmenten",
+      "savedTokens": "Tokens opgeslagen",
+      "compression": "Tokens verwerkt / compressieverhouding",
+      "platform": "Platform",
+      "sampleHint": "Lokale voorbeeldgegevens weergeven"
+    }
   }
 }

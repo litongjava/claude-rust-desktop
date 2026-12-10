@@ -2442,5 +2442,152 @@
       "deleteRecord": "¿Eliminar este registro de recarga?",
       "removeRecord": "Eliminar recarga"
     }
+  },
+  "designSkills": {
+    "panel": {
+      "title": "Panel de diseño",
+      "tabs": {
+        "components": "Componentes",
+        "styles": "Estilos",
+        "layout": "Disposición",
+        "settings": "Diseños guardados"
+      },
+      "categories": {
+        "basic": "Componentes básicos",
+        "composite": "Componentes compuestos",
+        "sections": "Secciones de página"
+      },
+      "components": {
+        "button": "Botón",
+        "input": "Campo de entrada",
+        "heading": "Título",
+        "paragraph": "Párrafo",
+        "divider": "Divisor",
+        "card": "Tarjeta",
+        "badge": "Insignia",
+        "avatar": "Avatar",
+        "image": "Imagen",
+        "grid": "Red",
+        "navbar": "barra de navegación",
+        "hero": "Sección de héroe"
+      },
+      "stylePresets": "Ajustes preestablecidos de estilo",
+      "presets": {
+        "modern": "Simplicidad moderna",
+        "elegant": "Oscuro elegante",
+        "minimal": "Mínimo",
+        "playful": "Colores juguetones",
+        "corporate": "Corporativo"
+      },
+      "customColors": "Colores personalizados",
+      "colors": {
+        "primary": "color primario",
+        "background": "Color de fondo",
+        "text": "Color del texto"
+      },
+      "typography": "Tipografía",
+      "font": "Familia de fuentes",
+      "bodySize": "Tamaño del texto del cuerpo",
+      "headingSize": "Tamaño del título",
+      "spacing": "Espaciado y esquinas",
+      "padding": "Relleno: {size} px",
+      "radius": "Radio de esquina: {size} px",
+      "layoutsTitle": "Plantillas de diseño",
+      "layouts": {
+        "flex_row": {
+          "name": "Fila flexible",
+          "hint": "Organizar elementos horizontalmente"
+        },
+        "flex_col": {
+          "name": "Columna flexible",
+          "hint": "Apilar elementos verticalmente"
+        },
+        "grid_2": {
+          "name": "Cuadrícula de dos columnas",
+          "hint": "Utilice dos columnas de igual ancho"
+        },
+        "grid_3": {
+          "name": "Cuadrícula de tres columnas",
+          "hint": "Utilice tres columnas de igual ancho"
+        },
+        "centered": {
+          "name": "Diseño centrado",
+          "hint": "Centrar el contenido horizontal y verticalmente"
+        },
+        "sidebar": {
+          "name": "Diseño de barra lateral",
+          "hint": "Coloque una barra lateral a la izquierda del contenido principal."
+        }
+      },
+      "reset": "Restablecer lienzo",
+      "copyState": "Copiar estado de diseño",
+      "savedCount": "Diseños guardados: {count}",
+      "empty": "Guarde un diseño para verlo aquí.",
+      "load": "Diseño de carga",
+      "saveCurrent": "Guardar diseño actual",
+      "name": "Nombre del diseño",
+      "save": "Guardar diseño"
+    },
+    "modes": {
+      "prototype": "Prototipo",
+      "video": "Video",
+      "audio": "Audio"
+    },
+    "scenarios": {
+      "operation": "Operaciones",
+      "engineering": "Ingeniería",
+      "product": "Producto",
+      "hr": "Recursos humanos",
+      "sale": "Ventas",
+      "personal": "Personal"
+    },
+    "featured": "Presentado",
+    "fidelity": {
+      "high-fidelity": "Alta fidelidad",
+      "medium-fidelity": "Fidelidad media",
+      "low-fidelity": "Baja fidelidad"
+    },
+    "platform": {
+      "mobile": "Móvil",
+      "desktop": "De oficina"
+    },
+    "card": {
+      "select": "Usa esta habilidad"
+    },
+    "gallery": {
+      "loading": "Cargando habilidades de diseño...",
+      "loadError": "No se pudieron cargar las habilidades de diseño. Intentar otra vez.",
+      "empty": "Aún no tengo habilidades de diseño",
+      "enableHint": "Para habilitar una habilidad de diseño, agregue esta clave de metadatos a {file}:",
+      "search": "Buscar por nombre de habilidad, descripción o mensaje de ejemplo",
+      "clearSearch": "Borrar búsqueda",
+      "filters": "Filtros",
+      "scenario": "Guión",
+      "clearFilters": "Limpiar todos los filtros",
+      "noMatches": "No hay habilidades de diseño coincidentes",
+      "noMatchesHint": "Cambie sus filtros o pruebe con otro término de búsqueda.",
+      "count": "Habilidades: {count}",
+      "filteredCount": "Habilidades de combinación: {count}",
+      "example": "Mensaje de ejemplo",
+      "useCases": "Casos de uso",
+      "outputs": "Formatos de salida",
+      "inputs": "Parámetros de entrada",
+      "required": "Requerido",
+      "generate": "Crea un diseño con esta habilidad"
+    },
+    "stats": {
+      "loading": "Cargando estadísticas…",
+      "title": "Estadísticas de diseño",
+      "sample": "Datos de muestra",
+      "total": "Habilidades totales",
+      "today": "El uso actual",
+      "byMode": "Por modo",
+      "byScenario": "Por escenario",
+      "segments": "Segmentos de memoria",
+      "savedTokens": "Fichas guardadas",
+      "compression": "Tokens procesados/relación de compresión",
+      "platform": "Plataforma",
+      "sampleHint": "Mostrando datos de muestra locales"
+    }
   }
 }

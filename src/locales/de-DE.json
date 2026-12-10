@@ -2442,5 +2442,152 @@
       "deleteRecord": "Diesen Aufladedatensatz löschen?",
       "removeRecord": "Aufladung löschen"
     }
+  },
+  "designSkills": {
+    "panel": {
+      "title": "Design-Panel",
+      "tabs": {
+        "components": "Komponenten",
+        "styles": "Stile",
+        "layout": "Layout",
+        "settings": "Gespeicherte Designs"
+      },
+      "categories": {
+        "basic": "Grundkomponenten",
+        "composite": "Verbundbauteile",
+        "sections": "Seitenabschnitte"
+      },
+      "components": {
+        "button": "Taste",
+        "input": "Eingabefeld",
+        "heading": "Überschrift",
+        "paragraph": "Absatz",
+        "divider": "Teiler",
+        "card": "Karte",
+        "badge": "Abzeichen",
+        "avatar": "Avatar",
+        "image": "Bild",
+        "grid": "Netz",
+        "navbar": "Navigationsleiste",
+        "hero": "Heldenbereich"
+      },
+      "stylePresets": "Stilvoreinstellungen",
+      "presets": {
+        "modern": "Moderne Einfachheit",
+        "elegant": "Elegantes Dunkel",
+        "minimal": "Minimal",
+        "playful": "Verspielte Farben",
+        "corporate": "Unternehmen"
+      },
+      "customColors": "Benutzerdefinierte Farben",
+      "colors": {
+        "primary": "Grundfarbe",
+        "background": "Hintergrundfarbe",
+        "text": "Textfarbe"
+      },
+      "typography": "Typografie",
+      "font": "Schriftfamilie",
+      "bodySize": "Größe des Textkörpers",
+      "headingSize": "Überschriftengröße",
+      "spacing": "Abstände und Ecken",
+      "padding": "Polsterung: {size} px",
+      "radius": "Eckenradius: {size} px",
+      "layoutsTitle": "Layoutvorlagen",
+      "layouts": {
+        "flex_row": {
+          "name": "Flex-Reihe",
+          "hint": "Elemente horizontal anordnen"
+        },
+        "flex_col": {
+          "name": "Flex-Säule",
+          "hint": "Elemente vertikal stapeln"
+        },
+        "grid_2": {
+          "name": "Zweispaltiges Raster",
+          "hint": "Verwenden Sie zwei gleich breite Spalten"
+        },
+        "grid_3": {
+          "name": "Dreispaltiges Raster",
+          "hint": "Verwenden Sie drei gleich breite Spalten"
+        },
+        "centered": {
+          "name": "Zentriertes Layout",
+          "hint": "Zentrieren Sie Inhalte horizontal und vertikal"
+        },
+        "sidebar": {
+          "name": "Seitenleistenlayout",
+          "hint": "Platzieren Sie eine Seitenleiste links vom Hauptinhalt"
+        }
+      },
+      "reset": "Leinwand zurücksetzen",
+      "copyState": "Entwurfsstatus kopieren",
+      "savedCount": "Gespeicherte Designs: {count}",
+      "empty": "Speichern Sie ein Design, um es hier anzuzeigen.",
+      "load": "Design laden",
+      "saveCurrent": "Aktuelles Design speichern",
+      "name": "Designname",
+      "save": "Design speichern"
+    },
+    "modes": {
+      "prototype": "Prototyp",
+      "video": "Video",
+      "audio": "Audio"
+    },
+    "scenarios": {
+      "operation": "Operationen",
+      "engineering": "Maschinenbau",
+      "product": "Produkt",
+      "hr": "Personalwesen",
+      "sale": "Verkäufe",
+      "personal": "Persönlich"
+    },
+    "featured": "Hervorgehoben",
+    "fidelity": {
+      "high-fidelity": "Hohe Wiedergabetreue",
+      "medium-fidelity": "Mittlere Wiedergabetreue",
+      "low-fidelity": "Geringe Wiedergabetreue"
+    },
+    "platform": {
+      "mobile": "Mobile",
+      "desktop": "Desktop"
+    },
+    "card": {
+      "select": "Nutzen Sie diese Fähigkeit"
+    },
+    "gallery": {
+      "loading": "Designkenntnisse werden geladen…",
+      "loadError": "Designfähigkeiten konnten nicht geladen werden. Versuchen Sie es erneut.",
+      "empty": "Noch keine Designkenntnisse",
+      "enableHint": "Um einen Design-Skill zu aktivieren, fügen Sie diesen Metadatenschlüssel zu {file} hinzu:",
+      "search": "Suchen Sie nach Fertigkeitsname, Beschreibung oder Beispielaufforderung",
+      "clearSearch": "Suche löschen",
+      "filters": "Filter",
+      "scenario": "Szenario",
+      "clearFilters": "Alle Filter löschen",
+      "noMatches": "Keine passenden Designkenntnisse",
+      "noMatchesHint": "Ändern Sie Ihre Filter oder versuchen Sie es mit einem anderen Suchbegriff.",
+      "count": "Fähigkeiten: {count}",
+      "filteredCount": "Matching-Fähigkeiten: {count}",
+      "example": "Beispielaufforderung",
+      "useCases": "Anwendungsfälle",
+      "outputs": "Ausgabeformate",
+      "inputs": "Eingabeparameter",
+      "required": "Erforderlich",
+      "generate": "Erstellen Sie mit dieser Fähigkeit ein Design"
+    },
+    "stats": {
+      "loading": "Statistiken werden geladen…",
+      "title": "Designstatistiken",
+      "sample": "Beispieldaten",
+      "total": "Gesamtkompetenzen",
+      "today": "Heutige Verwendung",
+      "byMode": "Nach Modus",
+      "byScenario": "Nach Szenario",
+      "segments": "Speichersegmente",
+      "savedTokens": "Tokens gespeichert",
+      "compression": "Verarbeitete Token/Komprimierungsverhältnis",
+      "platform": "Plattform",
+      "sampleHint": "Lokale Beispieldaten werden angezeigt"
+    }
   }
 }

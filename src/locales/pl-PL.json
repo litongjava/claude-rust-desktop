@@ -2442,5 +2442,152 @@
       "deleteRecord": "Usunąć ten rekord doładowania?",
       "removeRecord": "Usuń doładowanie"
     }
+  },
+  "designSkills": {
+    "panel": {
+      "title": "Panel projektowy",
+      "tabs": {
+        "components": "Komponenty",
+        "styles": "Style",
+        "layout": "Układ",
+        "settings": "Zapisane projekty"
+      },
+      "categories": {
+        "basic": "Podstawowe komponenty",
+        "composite": "Komponenty kompozytowe",
+        "sections": "Sekcje strony"
+      },
+      "components": {
+        "button": "Przycisk",
+        "input": "Pole wejściowe",
+        "heading": "Nagłówek",
+        "paragraph": "Ustęp",
+        "divider": "Rozdzielacz",
+        "card": "Karta",
+        "badge": "Odznaka",
+        "avatar": "Awatara",
+        "image": "Obraz",
+        "grid": "Siatka",
+        "navbar": "Pasek nawigacji",
+        "hero": "Sekcja bohatera"
+      },
+      "stylePresets": "Wstępne ustawienia stylu",
+      "presets": {
+        "modern": "Nowoczesna prostota",
+        "elegant": "Elegancki ciemny",
+        "minimal": "Minimalny",
+        "playful": "Zabawne kolory",
+        "corporate": "Zbiorowy"
+      },
+      "customColors": "Kolory niestandardowe",
+      "colors": {
+        "primary": "Kolor podstawowy",
+        "background": "Kolor tła",
+        "text": "Kolor tekstu"
+      },
+      "typography": "Typografia",
+      "font": "Rodzina czcionek",
+      "bodySize": "Rozmiar tekstu",
+      "headingSize": "Rozmiar nagłówka",
+      "spacing": "Odstępy i narożniki",
+      "padding": "Wypełnienie: {size} pikseli",
+      "radius": "Promień narożnika: {size} pikseli",
+      "layoutsTitle": "Szablony układów",
+      "layouts": {
+        "flex_row": {
+          "name": "Elastyczny rząd",
+          "hint": "Ułóż elementy poziomo"
+        },
+        "flex_col": {
+          "name": "Kolumna elastyczna",
+          "hint": "Ułóż elementy pionowo"
+        },
+        "grid_2": {
+          "name": "Siatka dwukolumnowa",
+          "hint": "Użyj dwóch kolumn o tej samej szerokości"
+        },
+        "grid_3": {
+          "name": "Siatka trójkolumnowa",
+          "hint": "Użyj trzech kolumn o równej szerokości"
+        },
+        "centered": {
+          "name": "Wyśrodkowany układ",
+          "hint": "Wyśrodkuj zawartość w poziomie i w pionie"
+        },
+        "sidebar": {
+          "name": "Układ paska bocznego",
+          "hint": "Umieść pasek boczny po lewej stronie głównej treści"
+        }
+      },
+      "reset": "Zresetuj płótno",
+      "copyState": "Skopiuj stan projektu",
+      "savedCount": "Zapisane projekty: {count}",
+      "empty": "Zapisz projekt, aby zobaczyć go tutaj.",
+      "load": "Załaduj projekt",
+      "saveCurrent": "Zapisz bieżący projekt",
+      "name": "Nazwa projektu",
+      "save": "Zapisz projekt"
+    },
+    "modes": {
+      "prototype": "Prototyp",
+      "video": "Wideo",
+      "audio": "Audio"
+    },
+    "scenarios": {
+      "operation": "Operacje",
+      "engineering": "Inżynieria",
+      "product": "Produkt",
+      "hr": "Zasoby ludzkie",
+      "sale": "Obroty",
+      "personal": "Osobisty"
+    },
+    "featured": "Wyróżniony",
+    "fidelity": {
+      "high-fidelity": "Wysoka wierność",
+      "medium-fidelity": "Średnia wierność",
+      "low-fidelity": "Niska wierność"
+    },
+    "platform": {
+      "mobile": "Przenośny",
+      "desktop": "Pulpit"
+    },
+    "card": {
+      "select": "Użyj tej umiejętności"
+    },
+    "gallery": {
+      "loading": "Ładowanie umiejętności projektowych…",
+      "loadError": "Nie można wczytać umiejętności projektowania. Spróbuj ponownie.",
+      "empty": "Nie ma jeszcze umiejętności projektowania",
+      "enableHint": "Aby włączyć umiejętność projektowania, dodaj ten klucz metadanych do {file}:",
+      "search": "Szukaj według nazwy umiejętności, opisu lub przykładowego monitu",
+      "clearSearch": "Wyczyść wyszukiwanie",
+      "filters": "Filtry",
+      "scenario": "Scenariusz",
+      "clearFilters": "Wyczyść wszystkie filtry",
+      "noMatches": "Brak odpowiednich umiejętności projektowania",
+      "noMatchesHint": "Zmień filtry lub wypróbuj inne wyszukiwane hasło.",
+      "count": "Umiejętności: {count}",
+      "filteredCount": "Dopasowanie umiejętności: {count}",
+      "example": "Przykładowy monit",
+      "useCases": "Przypadki użycia",
+      "outputs": "Formaty wyjściowe",
+      "inputs": "Parametry wejściowe",
+      "required": "Wymagany",
+      "generate": "Stwórz projekt, korzystając z tej umiejętności"
+    },
+    "stats": {
+      "loading": "Ładowanie statystyk…",
+      "title": "Statystyki projektowe",
+      "sample": "Przykładowe dane",
+      "total": "Całkowite umiejętności",
+      "today": "Dzisiejsze użycie",
+      "byMode": "Według trybu",
+      "byScenario": "Według scenariusza",
+      "segments": "Segmenty pamięci",
+      "savedTokens": "Tokeny zapisane",
+      "compression": "Przetworzone tokeny / współczynnik kompresji",
+      "platform": "Platforma",
+      "sampleHint": "Wyświetlanie lokalnych przykładowych danych"
+    }
   }
 }

@@ -2442,5 +2442,152 @@
       "deleteRecord": "この補充記録を削除しますか?",
       "removeRecord": "チャージを削除する"
     }
+  },
+  "designSkills": {
+    "panel": {
+      "title": "デザインパネル",
+      "tabs": {
+        "components": "コンポーネント",
+        "styles": "スタイル",
+        "layout": "レイアウト",
+        "settings": "保存されたデザイン"
+      },
+      "categories": {
+        "basic": "基本コンポーネント",
+        "composite": "複合コンポーネント",
+        "sections": "ページセクション"
+      },
+      "components": {
+        "button": "ボタン",
+        "input": "入力フィールド",
+        "heading": "見出し",
+        "paragraph": "段落",
+        "divider": "ディバイダー",
+        "card": "カード",
+        "badge": "バッジ",
+        "avatar": "アバター",
+        "image": "画像",
+        "grid": "グリッド",
+        "navbar": "ナビゲーションバー",
+        "hero": "ヒーローセクション"
+      },
+      "stylePresets": "スタイルプリセット",
+      "presets": {
+        "modern": "モダンなシンプルさ",
+        "elegant": "エレガントなダーク",
+        "minimal": "最小限",
+        "playful": "遊び心のあるカラー",
+        "corporate": "企業向け"
+      },
+      "customColors": "カスタムカラー",
+      "colors": {
+        "primary": "原色",
+        "background": "背景色",
+        "text": "文字の色"
+      },
+      "typography": "タイポグラフィ",
+      "font": "フォントファミリー",
+      "bodySize": "本文のテキストサイズ",
+      "headingSize": "見出しのサイズ",
+      "spacing": "間隔と角",
+      "padding": "パディング: {size} ピクセル",
+      "radius": "コーナー半径: {size} ピクセル",
+      "layoutsTitle": "レイアウトテンプレート",
+      "layouts": {
+        "flex_row": {
+          "name": "フレックス行",
+          "hint": "要素を水平方向に配置する"
+        },
+        "flex_col": {
+          "name": "フレックスカラム",
+          "hint": "要素を垂直に積み重ねる"
+        },
+        "grid_2": {
+          "name": "2 列グリッド",
+          "hint": "同じ幅の 2 つの列を使用する"
+        },
+        "grid_3": {
+          "name": "3 列グリッド",
+          "hint": "同じ幅の 3 つの列を使用する"
+        },
+        "centered": {
+          "name": "中央揃えのレイアウト",
+          "hint": "コンテンツを水平方向と垂直方向に中央揃えにする"
+        },
+        "sidebar": {
+          "name": "サイドバーのレイアウト",
+          "hint": "サイドバーをメインコンテンツの左側に配置する"
+        }
+      },
+      "reset": "キャンバスをリセット",
+      "copyState": "デザイン状態をコピー",
+      "savedCount": "保存されたデザイン: {count}",
+      "empty": "デザインを保存すると、ここで確認できます。",
+      "load": "負荷設計",
+      "saveCurrent": "現在のデザインを保存する",
+      "name": "デザイン名",
+      "save": "デザインの保存"
+    },
+    "modes": {
+      "prototype": "プロトタイプ",
+      "video": "ビデオ",
+      "audio": "オーディオ"
+    },
+    "scenarios": {
+      "operation": "運営",
+      "engineering": "エンジニアリング",
+      "product": "製品",
+      "hr": "人事",
+      "sale": "販売",
+      "personal": "個人的"
+    },
+    "featured": "注目の",
+    "fidelity": {
+      "high-fidelity": "高い忠実度",
+      "medium-fidelity": "中程度の忠実度",
+      "low-fidelity": "忠実度が低い"
+    },
+    "platform": {
+      "mobile": "携帯",
+      "desktop": "デスクトップ"
+    },
+    "card": {
+      "select": "このスキルを使用してください"
+    },
+    "gallery": {
+      "loading": "デザインスキルを読み込み中…",
+      "loadError": "デザインスキルを読み込めませんでした。もう一度やり直してください。",
+      "empty": "まだデザインスキルがありません",
+      "enableHint": "デザイン スキルを有効にするには、次のメタデータ キーを {file} に追加します。",
+      "search": "スキル名、説明、またはプロンプトの例で検索します",
+      "clearSearch": "検索をクリア",
+      "filters": "フィルター",
+      "scenario": "シナリオ",
+      "clearFilters": "すべてのフィルターをクリア",
+      "noMatches": "一致するデザインスキルがない",
+      "noMatchesHint": "フィルターを変更するか、別の検索語を試してください。",
+      "count": "スキル: {count}",
+      "filteredCount": "マッチングスキル: {count}",
+      "example": "プロンプトの例",
+      "useCases": "ユースケース",
+      "outputs": "出力フォーマット",
+      "inputs": "入力パラメータ",
+      "required": "必須",
+      "generate": "このスキルを使ってデザインを作成する"
+    },
+    "stats": {
+      "loading": "統計を読み込んでいます…",
+      "title": "設計統計",
+      "sample": "サンプルデータ",
+      "total": "総合スキル",
+      "today": "今日の使い方",
+      "byMode": "モード別",
+      "byScenario": "シナリオ別",
+      "segments": "メモリセグメント",
+      "savedTokens": "トークンが保存されました",
+      "compression": "処理されたトークン/圧縮率",
+      "platform": "プラットフォーム",
+      "sampleHint": "ローカルサンプルデータの表示"
+    }
   }
 }

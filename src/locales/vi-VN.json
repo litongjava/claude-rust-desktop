@@ -2442,5 +2442,152 @@
       "deleteRecord": "Xóa bản ghi nạp tiền này?",
       "removeRecord": "Xóa nạp tiền"
     }
+  },
+  "designSkills": {
+    "panel": {
+      "title": "Bảng thiết kế",
+      "tabs": {
+        "components": "Linh kiện",
+        "styles": "Kiểu dáng",
+        "layout": "Cách trình bày",
+        "settings": "Thiết kế đã lưu"
+      },
+      "categories": {
+        "basic": "Thành phần cơ bản",
+        "composite": "Thành phần tổng hợp",
+        "sections": "Phần trang"
+      },
+      "components": {
+        "button": "Cái nút",
+        "input": "Trường nhập liệu",
+        "heading": "tiêu đề",
+        "paragraph": "Đoạn",
+        "divider": "Dải phân cách",
+        "card": "Thẻ",
+        "badge": "Huy hiệu",
+        "avatar": "Hình đại diện",
+        "image": "Hình ảnh",
+        "grid": "Lưới",
+        "navbar": "Thanh điều hướng",
+        "hero": "phần anh hùng"
+      },
+      "stylePresets": "Cài đặt trước kiểu",
+      "presets": {
+        "modern": "Sự đơn giản hiện đại",
+        "elegant": "Màu tối thanh lịch",
+        "minimal": "Tối thiểu",
+        "playful": "Màu sắc vui tươi",
+        "corporate": "Công ty"
+      },
+      "customColors": "Màu sắc tùy chỉnh",
+      "colors": {
+        "primary": "Màu cơ bản",
+        "background": "Màu nền",
+        "text": "Màu văn bản"
+      },
+      "typography": "Kiểu chữ",
+      "font": "Họ phông chữ",
+      "bodySize": "Kích thước văn bản nội dung",
+      "headingSize": "Kích thước tiêu đề",
+      "spacing": "Khoảng cách và các góc",
+      "padding": "Phần đệm: {size} px",
+      "radius": "Bán kính góc: {size} px",
+      "layoutsTitle": "Mẫu bố cục",
+      "layouts": {
+        "flex_row": {
+          "name": "Hàng linh hoạt",
+          "hint": "Sắp xếp các phần tử theo chiều ngang"
+        },
+        "flex_col": {
+          "name": "Cột linh hoạt",
+          "hint": "Xếp chồng các phần tử theo chiều dọc"
+        },
+        "grid_2": {
+          "name": "Lưới hai cột",
+          "hint": "Sử dụng hai cột có chiều rộng bằng nhau"
+        },
+        "grid_3": {
+          "name": "Lưới ba cột",
+          "hint": "Sử dụng ba cột có chiều rộng bằng nhau"
+        },
+        "centered": {
+          "name": "Bố cục căn giữa",
+          "hint": "Căn giữa nội dung theo chiều ngang và chiều dọc"
+        },
+        "sidebar": {
+          "name": "Bố cục thanh bên",
+          "hint": "Đặt một thanh bên ở bên trái nội dung chính"
+        }
+      },
+      "reset": "Đặt lại khung vẽ",
+      "copyState": "Sao chép trạng thái thiết kế",
+      "savedCount": "Thiết kế đã lưu: {count}",
+      "empty": "Lưu một thiết kế để xem nó ở đây.",
+      "load": "Tải trọng thiết kế",
+      "saveCurrent": "Lưu thiết kế hiện tại",
+      "name": "Tên thiết kế",
+      "save": "Lưu thiết kế"
+    },
+    "modes": {
+      "prototype": "Nguyên mẫu",
+      "video": "Băng hình",
+      "audio": "Âm thanh"
+    },
+    "scenarios": {
+      "operation": "Hoạt động",
+      "engineering": "Kỹ thuật",
+      "product": "Sản phẩm",
+      "hr": "Nguồn nhân lực",
+      "sale": "Việc bán hàng",
+      "personal": "Riêng tư"
+    },
+    "featured": "Nổi bật",
+    "fidelity": {
+      "high-fidelity": "Độ trung thực cao",
+      "medium-fidelity": "Độ trung thực trung bình",
+      "low-fidelity": "Độ trung thực thấp"
+    },
+    "platform": {
+      "mobile": "Điện thoại di động",
+      "desktop": "Máy tính để bàn"
+    },
+    "card": {
+      "select": "Sử dụng kỹ năng này"
+    },
+    "gallery": {
+      "loading": "Đang tải kỹ năng thiết kế…",
+      "loadError": "Không thể tải kỹ năng thiết kế. Hãy thử lại.",
+      "empty": "Chưa có kỹ năng thiết kế",
+      "enableHint": "Để kích hoạt kỹ năng thiết kế, hãy thêm khóa siêu dữ liệu này vào {file}:",
+      "search": "Tìm kiếm theo tên kỹ năng, mô tả hoặc lời nhắc ví dụ",
+      "clearSearch": "Xóa tìm kiếm",
+      "filters": "Bộ lọc",
+      "scenario": "Kịch bản",
+      "clearFilters": "Xóa tất cả bộ lọc",
+      "noMatches": "Không có kỹ năng thiết kế phù hợp",
+      "noMatchesHint": "Thay đổi bộ lọc của bạn hoặc thử cụm từ tìm kiếm khác.",
+      "count": "Kỹ năng: {count}",
+      "filteredCount": "Kỹ năng kết hợp: {count}",
+      "example": "Lời nhắc ví dụ",
+      "useCases": "Trường hợp sử dụng",
+      "outputs": "Định dạng đầu ra",
+      "inputs": "Thông số đầu vào",
+      "required": "Yêu cầu",
+      "generate": "Tạo một thiết kế với kỹ năng này"
+    },
+    "stats": {
+      "loading": "Đang tải số liệu thống kê…",
+      "title": "Thống kê thiết kế",
+      "sample": "Dữ liệu mẫu",
+      "total": "Tổng số kỹ năng",
+      "today": "Cách sử dụng ngày nay",
+      "byMode": "Theo chế độ",
+      "byScenario": "Theo kịch bản",
+      "segments": "Phân đoạn bộ nhớ",
+      "savedTokens": "Đã lưu mã thông báo",
+      "compression": "Tỷ lệ xử lý/nén mã thông báo",
+      "platform": "Nền tảng",
+      "sampleHint": "Hiển thị dữ liệu mẫu cục bộ"
+    }
   }
 }

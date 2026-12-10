@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { Search, SlidersHorizontal, X, RefreshCw, Grid3X3, Loader2, Sparkles } from 'lucide-react';
 import { useDesignSkills } from '../../hooks/useDesignSkills';
+import { useI18n } from '../../hooks/useI18n';
+import { modeLabelKeys, scenarioLabelKeys } from './skillLabelKeys';
 import SkillCard from './SkillCard';
 import SkillStatsPanel from './SkillStatsPanel';
 import type { SkillInfo } from '../../services/previewService';
@@ -10,28 +12,8 @@ interface SkillGalleryProps {
   onGenerateWithSkill: (skill: SkillInfo) => void;
 }
 
-const MODE_LABELS: Record<string, string> = {
-  prototype: '原型',
-  deck: '幻灯片',
-  image: '图像',
-  video: '视频',
-  audio: '音频',
-  review: '评审',
-};
-
-const SCENARIO_LABELS: Record<string, string> = {
-  design: '设计',
-  marketing: '营销',
-  operation: '运营',
-  engineering: '工程',
-  product: '产品',
-  finance: '金融',
-  hr: '人力资源',
-  sale: '销售',
-  personal: '个人',
-};
-
 const SkillGallery: React.FC<SkillGalleryProps> = ({ onSkillSelect, onGenerateWithSkill }) => {
+  const { t } = useI18n();
   const {
     skills,
     filteredSkills,
@@ -72,7 +54,7 @@ const SkillGallery: React.FC<SkillGalleryProps> = ({ onSkillSelect, onGenerateWi
     return (
       <div className="flex flex-col items-center justify-center py-20 text-deepseek-textSecondary">
         <Loader2 size={28} className="animate-spin mb-4 opacity-40" />
-        <p className="text-[14px]">加载设计技能中...</p>
+        <p className="text-[14px]">{t('designSkills.gallery.loading')}</p>
       </div>
     );
   }
@@ -83,14 +65,14 @@ const SkillGallery: React.FC<SkillGalleryProps> = ({ onSkillSelect, onGenerateWi
         <div className="w-12 h-12 rounded-full bg-red-500/10 flex items-center justify-center mb-4">
           <Sparkles size={20} className="text-red-400" />
         </div>
-        <p className="text-[14px] font-medium text-deepseek-text mb-1">加载失败</p>
+        <p role="alert" className="text-[14px] font-medium text-deepseek-text mb-1">{t('designSkills.gallery.loadError')}</p>
         <p className="text-[12px] mb-4">{error}</p>
         <button
           onClick={refresh}
-          className="flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-medium text-deepseek-text bg-deepseek-hover rounded-lg hover:bg-deepseek-border transition-colors"
+          className="btn btn-secondary text-[12px]"
         >
           <RefreshCw size={12} />
-          重试
+          {t('common.retry')}
         </button>
       </div>
     );
@@ -102,7 +84,7 @@ const SkillGallery: React.FC<SkillGalleryProps> = ({ onSkillSelect, onGenerateWi
         <div className="px-4 py-3 border-b border-deepseek-border bg-deepseek-surface/50">
           <div className="flex items-center gap-2">
             <Grid3X3 size={15} className="text-deepseek-textSecondary" />
-            <span className="text-[13px] font-medium text-deepseek-text">技能画廊</span>
+            <span className="text-[13px] font-medium text-deepseek-text">{t('designPage.tabGallery')}</span>
           </div>
         </div>
         <div className="flex flex-1 overflow-hidden">
@@ -111,8 +93,8 @@ const SkillGallery: React.FC<SkillGalleryProps> = ({ onSkillSelect, onGenerateWi
             <div className="w-12 h-12 rounded-xl bg-deepseek-hover flex items-center justify-center mb-4">
               <Grid3X3 size={20} className="opacity-40" />
             </div>
-            <p className="text-[14px] font-medium text-deepseek-text mb-1">暂无设计技能</p>
-            <p className="text-[12px]">在 SKILL.md 文件中添加 <code className="px-1 py-0.5 bg-deepseek-hover rounded text-[11px]">od:</code> 元数据以启用设计技能</p>
+            <p className="text-[14px] font-medium text-deepseek-text mb-1">{t('designSkills.gallery.empty')}</p>
+            <p className="text-[12px]">{t('designSkills.gallery.enableHint', { file: 'SKILL.md' })} <code className="px-1 py-0.5 bg-deepseek-hover rounded text-[11px]">od:</code></p>
           </div>
         </div>
       </div>
@@ -129,12 +111,14 @@ const SkillGallery: React.FC<SkillGalleryProps> = ({ onSkillSelect, onGenerateWi
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="搜索技能名称、描述或示例提示..."
-              className="w-full pl-8 pr-3 py-1.5 bg-deepseek-input border border-deepseek-border rounded-lg text-[13px] text-deepseek-text focus:outline-none focus:border-[#8B5CF6]/50 placeholder:text-deepseek-textSecondary/60"
+              placeholder={t('designSkills.gallery.search')}
+              aria-label={t('designSkills.gallery.search')}
+              className="field-control pl-8 pr-7 text-[13px]"
             />
             {searchQuery && (
               <button
                 onClick={() => setSearchQuery('')}
+                aria-label={t('designSkills.gallery.clearSearch')}
                 className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 hover:bg-deepseek-hover rounded"
               >
                 <X size={12} className="text-deepseek-textSecondary" />
@@ -144,16 +128,12 @@ const SkillGallery: React.FC<SkillGalleryProps> = ({ onSkillSelect, onGenerateWi
 
           <button
             onClick={() => setShowFilters(!showFilters)}
-            className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] font-medium transition-colors ${
-              hasActiveFilters
-                ? 'bg-[#8B5CF6]/10 text-[#8B5CF6] border border-[#8B5CF6]/20'
-                : 'text-deepseek-textSecondary hover:text-deepseek-text hover:bg-deepseek-hover'
-            }`}
+            className={`btn btn-secondary text-[12px] ${hasActiveFilters ? 'text-deepseek-accent' : ''}`}
           >
             <SlidersHorizontal size={13} />
-            筛选
+            {t('designSkills.gallery.filters')}
             {hasActiveFilters && (
-              <span className="w-4 h-4 rounded-full bg-[#8B5CF6] text-white text-[9px] flex items-center justify-center">
+              <span className="w-4 h-4 rounded-full bg-accent text-accent-on text-[9px] flex items-center justify-center">
                 {modeFilter.length + scenarioFilter.length + (searchQuery ? 1 : 0)}
               </span>
             )}
@@ -162,7 +142,7 @@ const SkillGallery: React.FC<SkillGalleryProps> = ({ onSkillSelect, onGenerateWi
           <button
             onClick={refresh}
             className="p-1.5 text-deepseek-textSecondary hover:text-deepseek-text hover:bg-deepseek-hover rounded-lg transition-colors"
-            title="刷新"
+            title={t('customize.refresh')}
           >
             <RefreshCw size={13} />
           </button>
@@ -172,19 +152,15 @@ const SkillGallery: React.FC<SkillGalleryProps> = ({ onSkillSelect, onGenerateWi
           <div className="mt-3 pt-3 border-t border-deepseek-border space-y-2">
             {availableModes.length > 0 && (
               <div>
-                <p className="text-[11px] text-deepseek-textSecondary mb-1.5">模式</p>
+                <p className="text-[11px] text-deepseek-textSecondary mb-1.5">{t('agentSettings.mode')}</p>
                 <div className="flex flex-wrap gap-1.5">
                   {availableModes.map(mode => (
                     <button
                       key={mode}
                       onClick={() => toggleMode(mode)}
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors ${
-                        modeFilter.includes(mode)
-                          ? 'bg-[#8B5CF6] text-white'
-                          : 'bg-deepseek-hover text-deepseek-textSecondary hover:text-deepseek-text'
-                      }`}
+                      className={`btn btn-sm text-[11px] ${modeFilter.includes(mode) ? 'btn-primary' : 'btn-secondary'}`}
                     >
-                      {MODE_LABELS[mode] || mode}
+                      {modeLabelKeys[mode] ? t(modeLabelKeys[mode]) : mode}
                     </button>
                   ))}
                 </div>
@@ -192,19 +168,15 @@ const SkillGallery: React.FC<SkillGalleryProps> = ({ onSkillSelect, onGenerateWi
             )}
             {availableScenarios.length > 0 && (
               <div>
-                <p className="text-[11px] text-deepseek-textSecondary mb-1.5">场景</p>
+                <p className="text-[11px] text-deepseek-textSecondary mb-1.5">{t('designSkills.gallery.scenario')}</p>
                 <div className="flex flex-wrap gap-1.5">
                   {availableScenarios.map(scenario => (
                     <button
                       key={scenario}
                       onClick={() => toggleScenario(scenario)}
-                      className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors ${
-                        scenarioFilter.includes(scenario)
-                          ? 'bg-emerald-500 text-white'
-                          : 'bg-deepseek-hover text-deepseek-textSecondary hover:text-deepseek-text'
-                      }`}
+                      className={`btn btn-sm text-[11px] ${scenarioFilter.includes(scenario) ? 'btn-primary' : 'btn-secondary'}`}
                     >
-                      {SCENARIO_LABELS[scenario] || scenario}
+                      {scenarioLabelKeys[scenario] ? t(scenarioLabelKeys[scenario]) : scenario}
                     </button>
                   ))}
                 </div>
@@ -217,9 +189,9 @@ const SkillGallery: React.FC<SkillGalleryProps> = ({ onSkillSelect, onGenerateWi
                   setModeFilter([]);
                   setScenarioFilter([]);
                 }}
-                className="text-[11px] text-[#8B5CF6] hover:underline"
+                className="btn btn-secondary btn-sm text-[11px]"
               >
-                清除所有筛选
+                {t('designSkills.gallery.clearFilters')}
               </button>
             )}
           </div>
@@ -233,15 +205,14 @@ const SkillGallery: React.FC<SkillGalleryProps> = ({ onSkillSelect, onGenerateWi
           {filteredSkills.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-16 text-deepseek-textSecondary">
               <Search size={24} className="opacity-30 mb-3" />
-              <p className="text-[14px]">无匹配的设计技能</p>
-              <p className="text-[12px] mt-1">尝试调整筛选条件或搜索词</p>
+              <p className="text-[14px]">{t('designSkills.gallery.noMatches')}</p>
+              <p className="text-[12px] mt-1">{t('designSkills.gallery.noMatchesHint')}</p>
             </div>
           ) : (
             <>
               <div className="flex items-center justify-between mb-3">
                 <p className="text-[12px] text-deepseek-textSecondary">
-                  共 {filteredSkills.length} 个技能
-                  {hasActiveFilters && <span className="text-[#8B5CF6]">（已筛选）</span>}
+                  {t(hasActiveFilters ? 'designSkills.gallery.filteredCount' : 'designSkills.gallery.count', { count: filteredSkills.length })}
                 </p>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
@@ -268,7 +239,7 @@ const SkillGallery: React.FC<SkillGalleryProps> = ({ onSkillSelect, onGenerateWi
           >
             <div className="flex items-center justify-between p-4 border-b border-deepseek-border">
               <h3 className="text-[15px] font-semibold text-deepseek-text">{detailSkill.name}</h3>
-              <button onClick={() => setDetailSkill(null)} className="p-1 hover:bg-deepseek-hover rounded-lg transition-colors">
+              <button onClick={() => setDetailSkill(null)} aria-label={t('common.close')} className="btn-icon">
                 <X size={16} className="text-deepseek-textSecondary" />
               </button>
             </div>
@@ -280,7 +251,7 @@ const SkillGallery: React.FC<SkillGalleryProps> = ({ onSkillSelect, onGenerateWi
                 <div className="space-y-3">
                   {detailSkill.od_metadata.example_prompt && (
                     <div>
-                      <p className="text-[11px] font-medium text-deepseek-textSecondary mb-1">示例提示</p>
+                      <p className="text-[11px] font-medium text-deepseek-textSecondary mb-1">{t('designSkills.gallery.example')}</p>
                       <p className="text-[12px] text-deepseek-text bg-deepseek-input border border-deepseek-border rounded-lg p-2.5 leading-relaxed">
                         {detailSkill.od_metadata.example_prompt}
                       </p>
@@ -289,7 +260,7 @@ const SkillGallery: React.FC<SkillGalleryProps> = ({ onSkillSelect, onGenerateWi
 
                   {detailSkill.od_metadata.default_for && detailSkill.od_metadata.default_for.length > 0 && (
                     <div>
-                      <p className="text-[11px] font-medium text-deepseek-textSecondary mb-1">适用场景</p>
+                      <p className="text-[11px] font-medium text-deepseek-textSecondary mb-1">{t('designSkills.gallery.useCases')}</p>
                       <div className="flex flex-wrap gap-1.5">
                         {detailSkill.od_metadata.default_for.map((d, i) => (
                           <span key={i} className="px-2 py-0.5 bg-deepseek-hover text-deepseek-textSecondary rounded-md text-[11px]">{d}</span>
@@ -300,7 +271,7 @@ const SkillGallery: React.FC<SkillGalleryProps> = ({ onSkillSelect, onGenerateWi
 
                   {detailSkill.od_metadata.outputs && (
                     <div>
-                      <p className="text-[11px] font-medium text-deepseek-textSecondary mb-1">输出格式</p>
+                      <p className="text-[11px] font-medium text-deepseek-textSecondary mb-1">{t('designSkills.gallery.outputs')}</p>
                       <div className="flex flex-wrap gap-1.5">
                         {detailSkill.od_metadata.outputs.primary && (
                           <span className="px-2 py-0.5 bg-blue-500/10 text-blue-400 rounded-md text-[11px]">{detailSkill.od_metadata.outputs.primary}</span>
@@ -314,13 +285,13 @@ const SkillGallery: React.FC<SkillGalleryProps> = ({ onSkillSelect, onGenerateWi
 
                   {detailSkill.od_metadata.inputs && detailSkill.od_metadata.inputs.length > 0 && (
                     <div>
-                      <p className="text-[11px] font-medium text-deepseek-textSecondary mb-1">输入参数</p>
+                      <p className="text-[11px] font-medium text-deepseek-textSecondary mb-1">{t('designSkills.gallery.inputs')}</p>
                       <div className="space-y-1">
                         {detailSkill.od_metadata.inputs.map((input, i) => (
                           <div key={i} className="flex items-center gap-2 text-[11px]">
                             <span className="text-deepseek-text font-medium">{input.name}</span>
                             <span className="text-deepseek-textSecondary">({input.type})</span>
-                            {input.required && <span className="text-red-400">*必填</span>}
+                            {input.required && <span className="text-red-400">{t('designSkills.gallery.required')}</span>}
                             {input.description && <span className="text-deepseek-textSecondary/60">- {input.description}</span>}
                           </div>
                         ))}
@@ -335,10 +306,10 @@ const SkillGallery: React.FC<SkillGalleryProps> = ({ onSkillSelect, onGenerateWi
                   handleGenerate(detailSkill);
                   setDetailSkill(null);
                 }}
-                className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-accent text-accent-on rounded-lg text-[14px] font-medium hover:bg-accent-hover transition-colors"
+                className="btn btn-primary w-full text-[14px]"
               >
                 <Sparkles size={14} />
-                使用此技能创建设计
+                {t('designSkills.gallery.generate')}
               </button>
             </div>
           </div>
