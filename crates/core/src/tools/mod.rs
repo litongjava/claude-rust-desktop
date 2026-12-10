@@ -1499,6 +1499,22 @@ fn search_results_follow_domain_filters() {
     assert_eq!(urls(serde_json::json!({})).len(), 4);
 }
 
+/// Saved results can be read back without making the cache a writable root.
+fn saved_tool_output_path(path: &Path) -> Option<PathBuf> {
+    if crate::runtime::confined_workspace().is_some() {
+        return None;
+    }
+    let data = crate::runtime::resolve_default_data_dir()
+        .ok()?
+        .canonicalize()
+        .ok()?;
+    let target = path.canonicalize().ok()?;
+    // Anchor at the real data directory so a symlink cannot redirect the grant.
+    target
+        .starts_with(data.join("cache/tool-outputs"))
+        .then_some(target)
+}
+
 /// Plan and Auto can inspect files anywhere without expanding writable roots.
 pub(super) fn resolve_read_path(file_path: &str, cwd: &str) -> Result<String> {
     if path_scope::external_reads() {
@@ -1511,7 +1527,11 @@ pub(super) fn resolve_read_path(file_path: &str, cwd: &str) -> Result<String> {
         .to_string_lossy()
         .into_owned());
     }
-    resolve_path(file_path, cwd)
+    resolve_path(file_path, cwd).or_else(|denied| {
+        saved_tool_output_path(&Path::new(cwd).join(file_path))
+            .map(|path| path.to_string_lossy().into_owned())
+            .ok_or(denied)
+    })
 }
 
 pub fn resolve_path(file_path: &str, cwd: &str) -> Result<String> {

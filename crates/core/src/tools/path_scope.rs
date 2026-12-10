@@ -482,6 +482,75 @@ mod tests {
         assert!(super::super::resolve_read_path(file.to_str().unwrap(), cwd).is_err());
     }
 
+    #[test]
+    fn saved_tool_outputs_are_read_only_from_an_unrelated_workspace() {
+        use crate::runtime::{with_scope_sync, AccountScope};
+        use crate::tools::execute_tool;
+        use serde_json::json;
+
+        let workspace = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let cwd = workspace.path().to_str().unwrap();
+        let outputs = data.path().join("cache/tool-outputs");
+        let config = data.path().join("config/config.json");
+        std::fs::create_dir(config.parent().unwrap()).unwrap();
+        std::fs::write(&config, "{}").unwrap();
+        let scope = AccountScope {
+            data_dir: data.path().to_owned(),
+            confined: false,
+        };
+        let manager = crate::runtime::default_permissions();
+        manager.set_mode(crate::permissions::PermissionMode::AcceptEdits);
+        with_scope_sync(scope, || {
+            PERMISSIONS.sync_scope(Some(manager), || {
+                for dir in [&outputs, &outputs.join("session")] {
+                    let path = crate::performance::save_output_in(dir, b"cached marker\n").unwrap();
+                    let read = execute_tool("Read", json!({"file_path": path}), cwd).unwrap();
+                    assert_eq!(read["content"], "     1\tcached marker");
+                    let grep = execute_tool(
+                        "Grep",
+                        json!({"path": path, "pattern": "marker", "output_mode": "content"}),
+                        cwd,
+                    )
+                    .unwrap();
+                    assert!(grep["content"].as_str().unwrap().contains("cached marker"));
+                    let glob = execute_tool("Glob", json!({"path": dir, "pattern": "*.txt"}), cwd)
+                        .unwrap();
+                    assert_eq!(glob["count"], 1);
+                    let err = execute_tool(
+                        "Write",
+                        json!({"file_path": path, "content": "changed"}),
+                        cwd,
+                    )
+                    .unwrap_err();
+                    assert!(
+                        err.to_string().contains("outside allowed directories"),
+                        "{err}"
+                    );
+                    assert_eq!(std::fs::read(path).unwrap(), b"cached marker\n");
+                }
+                for path in [&config, &outputs.join("../../config/config.json")] {
+                    let err = execute_tool("Read", json!({"file_path": path}), cwd).unwrap_err();
+                    assert!(
+                        err.to_string().contains("outside allowed directories"),
+                        "{err}"
+                    );
+                }
+                #[cfg(unix)]
+                {
+                    let link = outputs.join("redirect.txt");
+                    std::os::unix::fs::symlink(&config, &link).unwrap();
+                    let err = execute_tool("Grep", json!({"path": link, "pattern": "."}), cwd)
+                        .unwrap_err();
+                    assert!(
+                        err.to_string().contains("outside allowed directories"),
+                        "{err}"
+                    );
+                }
+            })
+        });
+    }
+
     #[tokio::test]
     async fn session_edits_have_exact_revocable_paths_and_carry_no_other_session() {
         use crate::permissions::PermissionMode;
