@@ -1150,20 +1150,48 @@ pub async fn execute(
     let cwd = cwd.to_path_buf();
     let env_script = env_script.map(str::to_owned);
     let job = BrushJob::new();
-    tokio::spawn(super::path_scope::carry_future(async move {
-        execute_inner(
-            &command,
-            &cwd,
-            Some(timeout),
-            env_script.as_deref(),
-            None,
-            None,
-            job,
-        )
-        .await
-    }))
-    .await
-    .map_err(|e| anyhow!("brush task failed: {e}"))?
+    let task = tokio::spawn(super::path_scope::carry_future({
+        let job = job.clone();
+        async move {
+            execute_inner(
+                &command,
+                &cwd,
+                Some(timeout),
+                env_script.as_deref(),
+                None,
+                None,
+                job,
+            )
+            .await
+        }
+    }));
+    // A spawned task outlives its JoinHandle, so a cancelled caller (an aborted
+    // turn) would leave the script running. Stop it and its children instead.
+    let mut guard = StopBrushOnDrop {
+        task: Some(task.abort_handle()),
+        job,
+    };
+    let result = task.await;
+    guard.task = None;
+    result.map_err(|e| anyhow!("brush task failed: {e}"))?
+}
+
+/// Aborts an in-process `brush` run and kills the processes it started when
+/// the caller is dropped before the run finishes.
+struct StopBrushOnDrop {
+    task: Option<tokio::task::AbortHandle>,
+    job: Option<Arc<BrushJob>>,
+}
+
+impl Drop for StopBrushOnDrop {
+    fn drop(&mut self) {
+        if let Some(task) = self.task.take() {
+            task.abort();
+            if let Some(job) = &self.job {
+                job.terminate();
+            }
+        }
+    }
 }
 
 /// Handle to an in-process background `brush` OS thread and its dedicated Job Object.

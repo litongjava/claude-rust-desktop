@@ -2688,6 +2688,17 @@ async fn cancelling_an_approval_stops_the_turn_without_running_the_tool() {
 /// model loop does not start another request.
 #[tokio::test]
 async fn cancelling_a_running_loaded_tool_terminates_it_and_stops_the_turn() {
+    cancel_running_loaded_bash(false).await;
+}
+
+/// The same in a saved session, where foreground Bash runs as a managed task
+/// that can be promoted to the background.
+#[tokio::test]
+async fn cancelling_a_managed_loaded_bash_terminates_it_and_stops_the_turn() {
+    cancel_running_loaded_bash(true).await;
+}
+
+async fn cancel_running_loaded_bash(managed: bool) {
     use axum::{http::header, routing::post, Json, Router};
     let _ = crate::config::OrchestrationConfig::init_global();
     let root = tempfile::tempdir().unwrap();
@@ -2696,10 +2707,18 @@ async fn cancelling_a_running_loaded_tool_terminates_it_and_stops_the_turn() {
     let base = format!("http://{}", listener.local_addr().unwrap());
     let captured = Arc::new(Mutex::new(Vec::<Value>::new()));
     let requests = captured.clone();
+    let mut bash = json!({"command":"echo ready > ready.txt; sleep 2; echo leaked > leaked.txt"});
+    if managed {
+        // The test binary has no brush subprocess role, which a managed
+        // foreground brush needs; an external bash still exercises the
+        // managed lifecycle.
+        bash["shell"] = json!("bash");
+    }
     let app = Router::new().route(
         "/v1/chat/completions",
         post(move |Json(body): Json<Value>| {
             let requests = requests.clone();
+            let bash = bash.clone();
             async move {
                 let step = {
                     let mut seen = requests.lock().await;
@@ -2713,12 +2732,7 @@ async fn cancelling_a_running_loaded_tool_terminates_it_and_stops_the_turn() {
                         "ToolLoad",
                         json!({"names":["Bash"]}),
                     ),
-                    1 => tool_call_events(
-                        "openai",
-                        "bash-1",
-                        "Bash",
-                        json!({"command":"echo ready > ready.txt; sleep 2; echo leaked > leaked.txt"}),
-                    ),
+                    1 => tool_call_events("openai", "bash-1", "Bash", bash),
                     _ => text_events("openai", "done"),
                 };
                 (
@@ -2747,6 +2761,14 @@ async fn cancelling_a_running_loaded_tool_terminates_it_and_stops_the_turn() {
         manager.set_mode(crate::permissions::PermissionMode::BypassPermissions);
         manager
     });
+    if managed {
+        let context =
+            crate::services::session_messages::context(&root.path().join("data")).unwrap();
+        let session = crate::runtime::SessionStore::new(context.db.clone())
+            .create(root.path(), "fixture", "fixture")
+            .unwrap();
+        executor = executor.with_conv_id(session);
+    }
     let ready = root.path().join("ready.txt");
     let leaked = root.path().join("leaked.txt");
     let task = tokio::spawn(async move { executor.execute().await });
