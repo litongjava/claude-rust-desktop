@@ -391,11 +391,14 @@ python3 dev-support/deepseek-code/super-agent-20261110/harness-fix/h1_pty_accept
 5. **goal proposal 失主**：另一个 frontend 接管 goal proposal 时，任务 view 不退出、不 detach；日志记录一次，重新 acquire 一次，失败则提示 `Goal proposal status unavailable; task output continues.`，文本和工具行继续。心跳每 2 秒续租一次（租约仍为 5 秒），两次续租之间的空闲轮询只读；数据库短暂竞争只记 debug，不写任务日志；持续 5 秒以上才在任务日志记一次 `still deferred after 5000 ms`（附错误），恢复时再记一次 `recovered after N ms`。
 6. **切换会话清理**：`/resume`、`/branch`、`/clear` 后，Remote Control 断开并提示，旧 `/loop`、草稿、`NEXT_DRAFT` 和排队提示被丢弃；新会话不会收到旧 remote 注册的消息或权限。
 7. **`/resume` 运行标识**：另一个进程执行期间，在第三个终端打开 `/resume`，运行中的会话标题以 `[running] ` 开头，详情第一项是完整 session ID（`{id} · {ago} · {branch} · {size}[ · {path}]`）。在 Picker 搜索框输入 `running` 或 session ID 前缀都能命中该行。非 TTY 的 JSON 列表为每个会话保留原有字段并增加 `"running": bool`。
+8. **工具内恢复另一会话的待办**：用 `dcl sessions send` 给 B 排入一条输入，再从 A 的默认 Bash 工具运行 `dcl -C <B 的目录> --resume <B>`，不提供新提示词。B 空闲时执行原队列项；再运行同一命令应提示无待办，不再发模型请求。B 正忙时应报告占用，让原执行者继续，待办不变。不要用真实用户会话做这个测试。
 
 自动回归：
 
 ```bash
 cargo test --locked -p deepseek-code-cli --bin dcl notifications_and_direct_input_wait
+cargo test --locked -p deepseek-code-cli --test worker_sessions session_worker::queued_resume
+cargo test --locked -p deepseek-code-core --lib embedded_shells_do_not_inherit_worker_env
 cargo test --locked -p deepseek-code-cli --bin dcl reset_for_session_change
 cargo test --locked -p deepseek-code-cli --bin dcl a_second_top_level_turn_is_rejected
 cargo test --locked -p deepseek-code-cli --bin dcl losing_the_goal_proposal_frontend
@@ -946,6 +949,8 @@ cargo test --locked -p deepseek-code-cli --test worker_sessions session_worker::
 - `dcl cua call list_apps` 与 `integrations/codex-node-repl/cua_client.mjs`（连接 `dcl cua mcp`）：验证外部 MCP 与 Codex `node_repl` 调用链路；Linux / macOS 真机 GUI 行为须在对应桌面系统实测，详见 [docs/computer-use.md](computer-use.md)。
 
 ### N4. 内置 `brush` 中的 MCP 工具命令（`<server>__<tool>`）
+
+- `cargo test --locked -p deepseek-code-core --lib brush_shell` 和 `cargo test --locked -p deepseek-code-cli --test worker_sessions session_worker::brush_exec`：嵌入式 shell 不得替换宿主进程。Unix 下前台和后台的 `exec` 分别返回目标的 stderr 与退出码，后台任务进入终态；同一 PID 的 worker 随后能执行下一条 Bash。`exec` 前的操作只发生一次，后续脚本不执行，纯重定向不退出 shell；同时覆盖参数、空环境和超时。
 
 - `cargo test --locked -p deepseek-code-core --lib brush_mcp`：验证 `mcp__` 前缀剥离、按 JSON Schema 类型的 `--key value`/`--flag`/`--no-flag`/重复数组转换、单位置参数绑定、`--json`/`--stdin` 与 flag 覆盖、必填与未知参数报错、图片附件上限（最近 2 张）及文本/错误/图片输出格式化。
 - `cargo test --locked -p deepseek-code-core --lib brush_shell`：验证进程内 `brush`（含 `$(...)` 命令替换与管道子任务 `CarryTaskSpawner`）串行调用多个 `<server>__<tool>` 命令、`--help`、图片自动落盘并作为多模态附件附着到 `Bash` 结果、`isError` 退出码 `1` 短路 `&&`、`PlanMode` 下放行只读 MCP 并拒绝非只读 MCP（退出码 `126`）、沙箱子进程回环 MCP 桥转发，以及 `adb` 不被前台 `BrushJob` 误杀。

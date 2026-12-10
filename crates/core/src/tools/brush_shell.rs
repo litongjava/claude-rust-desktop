@@ -25,6 +25,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod managed_exec;
+#[cfg(test)]
+mod worker_env_tests;
+
 /// Public CLI subcommand used when `dcl` re-enters itself to run one bundled
 /// uutils coreutil with full OS stdio piping and redirection.
 pub const APPLET_SUBCOMMAND: &str = "applet";
@@ -199,7 +203,8 @@ fn run_exec_role(args: &[OsString]) -> i32 {
             _ => None,
         };
         super::brush_mcp::scope(bridge_ctx, async move {
-            let mut shell = match build_brush_shell(cwd, None, pipefail, true).await {
+            let launcher = JobProcessLauncher::Standalone;
+            let mut shell = match build_brush_shell(cwd, launcher, pipefail).await {
                 Ok(s) => s,
                 Err(err) => {
                     eprintln!("brush: {err}");
@@ -328,9 +333,16 @@ impl BrushJob {
     }
 }
 
-#[derive(Clone, Default)]
-struct JobProcessLauncher {
-    job: Option<Arc<BrushJob>>,
+#[derive(Clone)]
+enum JobProcessLauncher {
+    Embedded(Option<Arc<BrushJob>>),
+    Standalone,
+}
+
+impl Default for JobProcessLauncher {
+    fn default() -> Self {
+        Self::Embedded(None)
+    }
 }
 
 /// Short-lived CLI clients that auto-spawn a persistent host daemon (e.g. `adb`
@@ -348,7 +360,7 @@ impl ProcessLauncher for JobProcessLauncher {
         let keep_daemon_alive = is_persistent_daemon_client(&request.program);
         let child = DefaultProcessLauncher.spawn(request)?;
         if !keep_daemon_alive {
-            if let (Some(job), Some(pid)) = (&self.job, child.pid()) {
+            if let (Self::Embedded(Some(job)), Some(pid)) = (self, child.pid()) {
                 job.assign_pid(pid);
             }
         }
@@ -356,7 +368,12 @@ impl ProcessLauncher for JobProcessLauncher {
     }
 
     fn exec(&self, request: LaunchRequest) -> std::io::Error {
-        DefaultProcessLauncher.exec(request)
+        match self {
+            Self::Standalone => DefaultProcessLauncher.exec(request),
+            Self::Embedded(_) => std::io::Error::other(
+                "Cannot replace the session worker. The exec target was not started; earlier commands may have run. Do not replay the whole script.",
+            ),
+        }
     }
 }
 
@@ -1211,11 +1228,10 @@ impl BackgroundBrush {
 
 async fn build_brush_shell(
     cwd: PathBuf,
-    job: Option<Arc<BrushJob>>,
+    launcher: JobProcessLauncher,
     pipefail: bool,
-    force_bundled_coreutils: bool,
 ) -> Result<Shell<BrushExtensions>> {
-    let launcher = JobProcessLauncher { job };
+    let standalone = matches!(launcher, JobProcessLauncher::Standalone);
     let mut builder = Shell::builder_with_extensions::<BrushExtensions>()
         .shell_name("brush".to_string())
         .process_launcher(launcher)
@@ -1229,7 +1245,13 @@ async fn build_brush_shell(
     let existing = brush_builtins::default_builtins::<BrushExtensions>(
         brush_builtins::BuiltinSet::BashMode,
     );
-    let bundled = if force_bundled_coreutils || BUNDLED_COREUTILS_ENABLED.load(Ordering::Acquire) {
+    if !standalone {
+        builder = builder.builtin(
+            "exec",
+            Registration::of::<managed_exec::ManagedExec>().special(),
+        );
+    }
+    let bundled = if standalone || BUNDLED_COREUTILS_ENABLED.load(Ordering::Acquire) {
         let names = bundled_utility_names();
         for name in &names {
             if !existing.contains_key(name) {
@@ -1250,6 +1272,13 @@ async fn build_brush_shell(
         .build()
         .await
         .map_err(|e| anyhow!("Failed to initialize brush shell: {e}"))?;
+    if !standalone {
+        // Brush imports the host environment in-process; external shells are
+        // already scrubbed on their Command before spawn.
+        for key in crate::services::background_sessions::INTERNAL_ENV {
+            shell.env_mut().unset(key)?;
+        }
+    }
     for key in [
         super::brush_mcp::BRUSH_MCP_ADDR_ENV,
         super::brush_mcp::BRUSH_MCP_TOKEN_ENV,
@@ -1358,7 +1387,8 @@ pub(crate) fn spawn_monitor_thread(
                 Ok(rt) => rt.block_on(super::path_scope::with_permissions(
                     permissions,
                     super::brush_mcp::scope(mcp_ctx, async move {
-                    let mut shell = match build_brush_shell(cwd, job_for_thread, true, false).await {
+                    let launcher = JobProcessLauncher::Embedded(job_for_thread);
+                    let mut shell = match build_brush_shell(cwd, launcher, true).await {
                         Ok(s) => s,
                         Err(err) => {
                             let mut w = stderr_writer;
@@ -1437,7 +1467,8 @@ async fn execute_inner(
     let stderr_task =
         tokio::task::spawn_blocking(move || read_bounded(stderr_reader, stderr_log));
 
-    let mut shell = build_brush_shell(cwd.to_path_buf(), job.clone(), true, false).await?;
+    let launcher = JobProcessLauncher::Embedded(job.clone());
+    let mut shell = build_brush_shell(cwd.to_path_buf(), launcher, true).await?;
 
     let files: Vec<(ShellFd, OpenFile)> = vec![
         (OpenFiles::STDIN_FD, stdin_open),

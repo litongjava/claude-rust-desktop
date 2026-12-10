@@ -2315,6 +2315,7 @@ dependencies = [
  "brush-builtins",
  "brush-core",
  "brush-coreutils-builtins",
+ "brush-winnow-args-adapter",
  "bytes",
  "chrono",
  "cron",
@@ -2374,6 +2375,7 @@ dependencies = [
  "uuid",
  "walkdir",
  "windows 0.58.0",
+ "winnow-args",
 ]
 
 [[package]]

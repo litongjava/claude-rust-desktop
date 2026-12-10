@@ -1485,8 +1485,16 @@ async fn run(cli: &mut Cli) -> Result<()> {
     // Set by /restart; the replacement starts after this session is closed.
     let mut restart_launch = None;
     let mut observing_exit = false;
+    let resume_queue = single && !sdk_stream && normal_frontend && cli.resume.is_some()
+        && !cli.fork_session && cli.command.is_none() && prompt.trim().is_empty();
     let result = async {
         session.admit_launch_prompt(&mut prompt, single)?;
+        if resume_queue {
+            if let Some(owner) = worker_frontend::occupancy(&session)? {
+                observing_exit = true;
+                anyhow::bail!("{} The queued input was not submitted.", worker_frontend::occupancy_message(&session, &owner));
+            }
+        }
         // Applied inside the cleanup scope so a startup failure reaches teardown
         // and publishes no incarnation. A missing directory is read-only: no
         // settings, hooks or workspace options may touch it.
@@ -1517,12 +1525,14 @@ async fn run(cli: &mut Cli) -> Result<()> {
         // Startup succeeded and the final workspace is known: publish now, so a
         // failed startup never leaves a registry row or owner lease behind.
         // A one-shot run with nothing to do is rejected before it can publish.
-        if !sdk_stream && single {
-            anyhow::ensure!(
-                session.initial_hook_message.is_some() || !prompt.trim().is_empty(),
-                "A prompt or piped stdin is required"
-            );
-        }
+        let queued = if !sdk_stream && single && session.initial_hook_message.is_none() && prompt.trim().is_empty() {
+            anyhow::ensure!(resume_queue, "A prompt or piped stdin is required");
+            // Peek only: dispatch_input claims this exact revision under the execution lease.
+            Some(session.store.db.next_desktop_input(&session.id)?
+                .context("No queued input is ready for this session. Supply a prompt or piped stdin.")?)
+        } else {
+            None
+        };
         session.activate_coordination(prepared).await;
         if !single {
             terminal::presentation::Presentation::load(&paths)?.apply();
@@ -1576,6 +1586,10 @@ async fn run(cli: &mut Cli) -> Result<()> {
             }
         }
         let mut ran_turn = false;
+        if let Some(item) = queued {
+            Box::pin(session.dispatch_input(cli, item, &mut input)).await?;
+            ran_turn = true;
+        }
         if !sdk_stream {
             let initial = session.initial_hook_message.take();
             if single {
@@ -1618,6 +1632,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
             // is still running: its completion notification starts the next
             // turn. SDK runs have their own frame pump and handle this inside.
             if !sdk_stream && ran_turn {
+                if resume_queue { session.allow_automatic_wake(); }
                 Box::pin(background_commands::wait_for_managed_background(cli, &mut session)).await?;
             }
             return Ok(());
@@ -2935,6 +2950,10 @@ async fn run(cli: &mut Cli) -> Result<()> {
     }
     // A read-only view leaves the session running in the other worker: the
     // conversation did not end and this process must not cancel its hooks.
+    if resume_queue && !observing_exit && result.is_err() {
+        // An owner may have acquired the lease between our queue peek and dispatch.
+        observing_exit = worker_frontend::occupancy(&session).is_ok_and(|owner| owner.is_some());
+    }
     if !observing_exit {
         session
             .end_hooks(if result.is_ok() && !single && !signals::terminating() {
