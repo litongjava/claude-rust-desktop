@@ -2808,5 +2808,107 @@
       "noLimit": "Tidak ada batasan",
       "save": "Hemat anggaran"
     }
+  },
+  "agentPanels": {
+    "agent": {
+      "title": "Pohon kerja agen dan koneksi IDE",
+      "tabs": {
+        "worktrees": "Pohon kerja",
+        "agents": "Agen",
+        "ide": "IDE"
+      },
+      "worktreeCount": "Pohon Kerja: {count}",
+      "syncGit": "Sinkronisasi dari Git",
+      "newWorktree": "Pohon kerja baru",
+      "name": "Nama agen",
+      "task": "Deskripsi tugas",
+      "branch": "Awalan cabang (opsional, default: {prefix})",
+      "createWorktree": "Buat pohon kerja",
+      "noWorktrees": "Belum ada pohon kerja. Buat satu untuk memulai agen paralel.",
+      "merge": "Gabungkan pohon kerja",
+      "remove": "Hapus pohon kerja",
+      "agentCount": "Agen: {count}",
+      "noAgents": "Belum ada agen. Buat pohon kerja dengan agen untuk memulai.",
+      "noTask": "Tidak ada deskripsi tugas",
+      "cancel": "Batalkan agen",
+      "bridge": "Server jembatan IDE",
+      "stopServer": "Hentikan server",
+      "startServer": "Mulai server",
+      "port": "Pelabuhan",
+      "total": "Total",
+      "connections": "Koneksi",
+      "waiting": "Tidak ada IDE yang terhubung. Instal ekstensi VS Code untuk terhubung.",
+      "offline": "Mulai server jembatan IDE untuk menerima koneksi.",
+      "extension": "Siapkan ekstensi VS Code",
+      "extensionHint": "Instal ekstensi {extension} dan sambungkan ke alamat ini:"
+    },
+    "mcp": {
+      "title": "MCP server",
+      "intro": "Kelola server Model Context Protocol",
+      "removeServer": "Hapus server {name}",
+      "addMcpServer": "Tambahkan server MCP",
+      "example": "Contoh: {example}",
+      "arguments": "Argumen",
+      "addArg": "Tambahkan argumen",
+      "removeArg": "Hapus argumen {arg}",
+      "env": "Variabel lingkungan",
+      "varName": "Nama variabel",
+      "value": "Nilai",
+      "addEnv": "Tambahkan variabel",
+      "removeEnv": "Hapus variabel {name}",
+      "addServer": "Tambahkan server",
+      "serverCount": "Server yang dikonfigurasi: {count}"
+    },
+    "swarm": {
+      "title": "Kolaborasi gerombolan",
+      "placeholder": "Jelaskan tugas yang Anda ingin agen kerjakan",
+      "analyzingComplexity": "Menganalisis kompleksitas tugas…",
+      "complexityScore": "Kompleksitas: {score}/{max}",
+      "enterTask": "Enter tugas untuk dianalisis",
+      "analyzing": "Menganalisis…",
+      "analyze": "Analisis dan rencanakan",
+      "resume": "Lanjutkan gerombolan",
+      "pause": "Jeda kawanan",
+      "start": "Mulai berkerumun",
+      "complexity": "Kompleksitas",
+      "score": "{score}/{max}",
+      "agentsDone": "Agen selesai: {done}/{total}",
+      "hideAgents": "Sembunyikan agen ({count})",
+      "showAgents": "Tunjukkan agen ({count})",
+      "breakdown": "Subtugas ({count})",
+      "complete": "Kawanan selesai",
+      "summary": "Durasi: {seconds} s · Agen: {agents} · Token: {tokens}",
+      "emptyHint": "Jelaskan tugas kompleks untuk membaginya menjadi subtugas yang dapat dijalankan agen secara paralel.",
+      "features": {
+        "analysis": "Menilai kompleksitas tugas",
+        "subtasks": "Bagi tugas menjadi beberapa langkah",
+        "parallel": "Jalankan agen secara paralel",
+        "progress": "Lacak kemajuan saat agen bekerja"
+      },
+      "single": "Agen tunggal",
+      "agentName": "{role} #{number}",
+      "roles": {
+        "Planner": "Perencana",
+        "Researcher": "Peneliti",
+        "Developer": "Pengembang",
+        "Reviewer": "pengulas",
+        "Writer": "Penulis",
+        "Architect": "Arsitek",
+        "Analyst": "Analis",
+        "Designer": "Perancang"
+      },
+      "steps": {
+        "plan": "Analisis persyaratan dan buat rencana",
+        "research": "Kumpulkan informasi untuk tugas tersebut",
+        "implement": "Menerapkan solusi yang direncanakan",
+        "test": "Uji implementasinya",
+        "review": "Tinjau dan perbaiki hasilnya",
+        "optimize": "Tingkatkan kinerja dan tangani kasus edge"
+      },
+      "idle": "Menganggur",
+      "planning": "Perencanaan",
+      "executing": "Eksekusi",
+      "synthesizing": "Menggabungkan hasil"
+    }
   }
 }

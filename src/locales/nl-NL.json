@@ -2808,5 +2808,107 @@
       "noLimit": "Geen limiet",
       "save": "Bespaar budget"
     }
+  },
+  "agentPanels": {
+    "agent": {
+      "title": "Agentwerkbomen en IDE-verbindingen",
+      "tabs": {
+        "worktrees": "Werkbomen",
+        "agents": "Agenten",
+        "ide": "IDE"
+      },
+      "worktreeCount": "Werkbomen: {count}",
+      "syncGit": "Synchroniseren vanuit Git",
+      "newWorktree": "Nieuwe werkboom",
+      "name": "Naam agent",
+      "task": "Taakbeschrijving",
+      "branch": "Filiaalvoorvoegsel (optioneel, standaard: {prefix})",
+      "createWorktree": "Maak een werkboom",
+      "noWorktrees": "Nog geen werkbomen. Maak er een om een ​​parallelle agent te starten.",
+      "merge": "Werkboom samenvoegen",
+      "remove": "Werkboom verwijderen",
+      "agentCount": "Agenten: {count}",
+      "noAgents": "Nog geen agenten. Maak een werkboom met een agent om aan de slag te gaan.",
+      "noTask": "Geen taakomschrijving",
+      "cancel": "Agent annuleren",
+      "bridge": "IDE-bridgeserver",
+      "stopServer": "Server stoppen",
+      "startServer": "Server starten",
+      "port": "Haven",
+      "total": "Totaal",
+      "connections": "Verbindingen",
+      "waiting": "Er is geen IDE aangesloten. Installeer de VS Code-extensie om verbinding te maken.",
+      "offline": "Start de IDE-bridgeserver om verbindingen te accepteren.",
+      "extension": "Stel de VS Code-extensie in",
+      "extensionHint": "Installeer de {extension} extensie en verbind deze met dit adres:"
+    },
+    "mcp": {
+      "title": "MCP servers",
+      "intro": "Beheer Model Context Protocol-servers",
+      "removeServer": "Server verwijderen {name}",
+      "addMcpServer": "Voeg MCP-server toe",
+      "example": "Voorbeeld: {example}",
+      "arguments": "Argumenten",
+      "addArg": "Argument toevoegen",
+      "removeArg": "Argument verwijderen {arg}",
+      "env": "Omgevingsvariabelen",
+      "varName": "Variabele naam",
+      "value": "Waarde",
+      "addEnv": "Variabele toevoegen",
+      "removeEnv": "Variabele {name} verwijderen",
+      "addServer": "Server toevoegen",
+      "serverCount": "Geconfigureerde servers: {count}"
+    },
+    "swarm": {
+      "title": "Zwerm samenwerking",
+      "placeholder": "Beschrijf de taak waaraan u de agenten wilt laten werken",
+      "analyzingComplexity": "Taakcomplexiteit analyseren…",
+      "complexityScore": "Complexiteit: {score}/{max}",
+      "enterTask": "Enter een taak om te analyseren",
+      "analyzing": "Analyseren…",
+      "analyze": "Analyseren en plannen",
+      "resume": "Hervat de zwerm",
+      "pause": "Pauze zwerm",
+      "start": "Begin zwerm",
+      "complexity": "Complexiteit",
+      "score": "{score}/{max}",
+      "agentsDone": "Agenten klaar: {done}/{total}",
+      "hideAgents": "Agenten verbergen ({count})",
+      "showAgents": "Agenten tonen ({count})",
+      "breakdown": "Subtaken ({count})",
+      "complete": "Zwerm klaar",
+      "summary": "Duur: {seconds} s · Agenten: {agents} · Tokens: {tokens}",
+      "emptyHint": "Beschrijf een complexe taak en splits deze op in subtaken die agenten parallel kunnen uitvoeren.",
+      "features": {
+        "analysis": "Beoordeel de complexiteit van de taak",
+        "subtasks": "Verdeel de taak in stappen",
+        "parallel": "Voer agenten parallel uit",
+        "progress": "Houd de voortgang bij terwijl agenten aan het werk zijn"
+      },
+      "single": "Eén agent",
+      "agentName": "{role} #{number}",
+      "roles": {
+        "Planner": "Planner",
+        "Researcher": "Onderzoeker",
+        "Developer": "Ontwikkelaar",
+        "Reviewer": "Recensent",
+        "Writer": "Schrijver",
+        "Architect": "Architect",
+        "Analyst": "Analist",
+        "Designer": "Ontwerper"
+      },
+      "steps": {
+        "plan": "Analyseer de vereisten en maak een plan",
+        "research": "Verzamel informatie voor de taak",
+        "implement": "Implementeer de geplande oplossing",
+        "test": "Test de implementatie",
+        "review": "Bekijk en verfijn het resultaat",
+        "optimize": "Verbeter de prestaties en behandel randgevallen"
+      },
+      "idle": "Inactief",
+      "planning": "Planning",
+      "executing": "Uitvoeren",
+      "synthesizing": "Resultaten combineren"
+    }
   }
 }

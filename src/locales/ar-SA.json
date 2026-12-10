@@ -2808,5 +2808,107 @@
       "noLimit": "لا يوجد حد",
       "save": "حفظ الميزانية"
     }
+  },
+  "agentPanels": {
+    "agent": {
+      "title": "أشجار عمل الوكيل واتصالات IDE",
+      "tabs": {
+        "worktrees": "أشجار العمل",
+        "agents": "الوكلاء",
+        "ide": "بيئة تطوير متكاملة"
+      },
+      "worktreeCount": "أشجار العمل: {count}",
+      "syncGit": "المزامنة من Git",
+      "newWorktree": "شجرة عمل جديدة",
+      "name": "اسم الوكيل",
+      "task": "وصف المهمة",
+      "branch": "بادئة الفرع (اختيارية، الافتراضية: {prefix})",
+      "createWorktree": "إنشاء شجرة عمل",
+      "noWorktrees": "لا توجد أشجار عمل حتى الآن. قم بإنشاء واحد لبدء وكيل موازي.",
+      "merge": "دمج شجرة العمل",
+      "remove": "إزالة شجرة العمل",
+      "agentCount": "الوكلاء: {count}",
+      "noAgents": "لا يوجد وكلاء بعد. قم بإنشاء شجرة عمل مع وكيل للبدء.",
+      "noTask": "لا يوجد وصف للمهمة",
+      "cancel": "إلغاء الوكيل",
+      "bridge": "خادم جسر IDE",
+      "stopServer": "إيقاف الخادم",
+      "startServer": "بدء الخادم",
+      "port": "المنفذ",
+      "total": "المجموع",
+      "connections": "اتصالات",
+      "waiting": "لم يتم توصيل IDE. قم بتثبيت ملحق VS Code للاتصال.",
+      "offline": "قم بتشغيل خادم جسر IDE لقبول الاتصالات.",
+      "extension": "قم بإعداد ملحق VS Code",
+      "extensionHint": "قم بتثبيت الامتداد {extension} وربطه بهذا العنوان:"
+    },
+    "mcp": {
+      "title": "MCP خوادم",
+      "intro": "إدارة خوادم بروتوكول السياق النموذجي",
+      "removeServer": "إزالة الخادم {name}",
+      "addMcpServer": "أضف MCP خادم",
+      "example": "مثال: {example}",
+      "arguments": "الحجج",
+      "addArg": "أضف وسيطة",
+      "removeArg": "إزالة الوسيطة {arg}",
+      "env": "متغيرات البيئة",
+      "varName": "اسم متغير",
+      "value": "قيمة",
+      "addEnv": "إضافة متغير",
+      "removeEnv": "إزالة المتغير {name}",
+      "addServer": "أضف الخادم",
+      "serverCount": "الخوادم التي تم تكوينها: {count}"
+    },
+    "swarm": {
+      "title": "تعاون سرب",
+      "placeholder": "قم بوصف المهمة التي تريد أن يعمل عليها الوكلاء",
+      "analyzingComplexity": "تحليل تعقيد المهمة...",
+      "complexityScore": "التعقيد: {score}/{max}",
+      "enterTask": "Enter مهمة للتحليل",
+      "analyzing": "جارٍ التحليل…",
+      "analyze": "التحليل والتخطيط",
+      "resume": "استئناف السرب",
+      "pause": "وقفة سرب",
+      "start": "بدء سرب",
+      "complexity": "تعقيد",
+      "score": "{score}/{max}",
+      "agentsDone": "الانتهاء من الوكلاء: {done}/{total}",
+      "hideAgents": "إخفاء الوكلاء ({count})",
+      "showAgents": "عرض الوكلاء ({count})",
+      "breakdown": "المهام الفرعية ({count})",
+      "complete": "انتهى السرب",
+      "summary": "المدة: {seconds} ث · الوكلاء: {agents} · الرموز المميزة: {tokens}",
+      "emptyHint": "قم بوصف مهمة معقدة لتقسيمها إلى مهام فرعية يمكن للوكلاء تشغيلها بالتوازي.",
+      "features": {
+        "analysis": "تقييم مدى تعقيد المهمة",
+        "subtasks": "قسم المهمة إلى خطوات",
+        "parallel": "تشغيل الوكلاء بالتوازي",
+        "progress": "تتبع التقدم أثناء عمل الوكلاء"
+      },
+      "single": "وكيل واحد",
+      "agentName": "{role} #{number}",
+      "roles": {
+        "Planner": "مخطط",
+        "Researcher": "الباحث",
+        "Developer": "المطور",
+        "Reviewer": "المراجع",
+        "Writer": "الكاتب",
+        "Architect": "مهندس معماري",
+        "Analyst": "المحلل",
+        "Designer": "مصمم"
+      },
+      "steps": {
+        "plan": "تحليل المتطلبات ووضع الخطة",
+        "research": "جمع المعلومات للمهمة",
+        "implement": "تنفيذ الحل المخطط له",
+        "test": "اختبار التنفيذ",
+        "review": "مراجعة النتيجة وتحسينها",
+        "optimize": "تحسين الأداء والتعامل مع حالات الحافة"
+      },
+      "idle": "عاطل",
+      "planning": "تخطيط",
+      "executing": "تنفيذ",
+      "synthesizing": "الجمع بين النتائج"
+    }
   }
 }

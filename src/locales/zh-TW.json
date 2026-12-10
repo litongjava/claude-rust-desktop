@@ -2808,5 +2808,107 @@
       "noLimit": "不限",
       "save": "保存預算"
     }
+  },
+  "agentPanels": {
+    "agent": {
+      "title": "智能體工作樹與 IDE 連接",
+      "tabs": {
+        "worktrees": "工作樹",
+        "agents": "智能體",
+        "ide": "IDE"
+      },
+      "worktreeCount": "工作樹數：{count}",
+      "syncGit": "從 Git 同步",
+      "newWorktree": "新建工作樹",
+      "name": "智能體名稱",
+      "task": "任務說明",
+      "branch": "分支前綴（可選，預設為 {prefix}）",
+      "createWorktree": "建立工作樹",
+      "noWorktrees": "尚無工作樹。建立工作樹即可啟動平行執行的智能體。",
+      "merge": "合併工作樹",
+      "remove": "移除工作樹",
+      "agentCount": "智能體數：{count}",
+      "noAgents": "暫無智能體。建立工作樹並指定智能體即可開始。",
+      "noTask": "無任務描述",
+      "cancel": "取消智能體",
+      "bridge": "IDE 橋接服務",
+      "stopServer": "停止服務",
+      "startServer": "啟動服務",
+      "port": "連接埠",
+      "total": "總數",
+      "connections": "連接",
+      "waiting": "尚未連接 IDE。安裝 VS Code 擴充功能即可連接。",
+      "offline": "啟動 IDE 橋接服務以接受連線。",
+      "extension": "設定 VS Code 擴充功能",
+      "extensionHint": "安裝 {extension} 擴充並將其連接到此位址："
+    },
+    "mcp": {
+      "title": "MCP 伺服器",
+      "intro": "管理模型上下文協定伺服器",
+      "removeServer": "移除伺服器 {name}",
+      "addMcpServer": "新增 MCP 伺服器",
+      "example": "範例：{example}",
+      "arguments": "參數",
+      "addArg": "新增參數",
+      "removeArg": "移除參數 {arg}",
+      "env": "環境變數",
+      "varName": "變數名",
+      "value": "值",
+      "addEnv": "新增變數",
+      "removeEnv": "移除變數 {name}",
+      "addServer": "新增伺服器",
+      "serverCount": "已設定的伺服器數：{count}"
+    },
+    "swarm": {
+      "title": "智能體協作",
+      "placeholder": "描述要交給智能體的任務",
+      "analyzingComplexity": "正在分析任務複雜度…",
+      "complexityScore": "複雜度：{score}/{max}",
+      "enterTask": "輸入要分析的任務",
+      "analyzing": "正在分析…",
+      "analyze": "分析並制定計畫",
+      "resume": "繼續協作",
+      "pause": "暫停協作",
+      "start": "開始協作",
+      "complexity": "複雜度",
+      "score": "{score}/{max}",
+      "agentsDone": "已完成的智能體數：{done}/{total}",
+      "hideAgents": "收起智能體（{count}）",
+      "showAgents": "展開智能體（{count}）",
+      "breakdown": "子任務（{count}）",
+      "complete": "協作已結束",
+      "summary": "耗時：{seconds} 秒 · 智能體數：{agents} · 詞元數：{tokens}",
+      "emptyHint": "描述一個複雜任務，即可拆分為多個子任務，由智能體並行執行。",
+      "features": {
+        "analysis": "評估任務複雜度",
+        "subtasks": "拆分任務步驟",
+        "parallel": "平行運行智能體",
+        "progress": "即時追蹤智能體進度"
+      },
+      "single": "單一智能體",
+      "agentName": "{role} {number} 號",
+      "roles": {
+        "Planner": "規劃員",
+        "Researcher": "研究員",
+        "Developer": "開發者",
+        "Reviewer": "審查員",
+        "Writer": "撰稿人",
+        "Architect": "架構師",
+        "Analyst": "分析師",
+        "Designer": "設計師"
+      },
+      "steps": {
+        "plan": "分析需求並制定計畫",
+        "research": "收集任務所需的資訊",
+        "implement": "按計畫實施方案",
+        "test": "測試實現結果",
+        "review": "審查並完善結果",
+        "optimize": "優化效能並處理邊界情況"
+      },
+      "idle": "空閒",
+      "planning": "正在規劃",
+      "executing": "正在執行",
+      "synthesizing": "正在匯總結果"
+    }
   }
 }

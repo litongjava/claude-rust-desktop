@@ -2808,5 +2808,107 @@
       "noLimit": "제한 없음",
       "save": "예산 절약"
     }
+  },
+  "agentPanels": {
+    "agent": {
+      "title": "에이전트 작업 트리 및 IDE 연결",
+      "tabs": {
+        "worktrees": "작업 트리",
+        "agents": "자치령 대표",
+        "ide": "IDE"
+      },
+      "worktreeCount": "작업 트리: {count}",
+      "syncGit": "Git에서 동기화",
+      "newWorktree": "새 작업 트리",
+      "name": "대리인 이름",
+      "task": "작업 설명",
+      "branch": "분기 접두사(선택 사항, 기본값: {prefix})",
+      "createWorktree": "작업 트리 만들기",
+      "noWorktrees": "아직 작업 트리가 없습니다. 병렬 에이전트를 시작하려면 하나를 만드세요.",
+      "merge": "작업 트리 병합",
+      "remove": "작업 트리 제거",
+      "agentCount": "대리인: {count}",
+      "noAgents": "아직 상담원이 없습니다. 시작하려면 에이전트로 작업 트리를 만드세요.",
+      "noTask": "작업 설명 없음",
+      "cancel": "상담원 취소",
+      "bridge": "IDE 브리지 서버",
+      "stopServer": "서버 중지",
+      "startServer": "서버 시작",
+      "port": "포트",
+      "total": "총",
+      "connections": "사이",
+      "waiting": "IDE가 연결되어 있지 않습니다. 연결하려면 VS Code 확장을 설치하세요.",
+      "offline": "연결을 승인하려면 IDE 브릿지 서버를 시작하십시오.",
+      "extension": "VS Code 확장 설정",
+      "extensionHint": "{extension} 확장을 설치하고 다음 주소에 연결합니다."
+    },
+    "mcp": {
+      "title": "MCP 서버",
+      "intro": "모델 컨텍스트 프로토콜 서버 관리",
+      "removeServer": "서버 {name} 제거",
+      "addMcpServer": "MCP 서버 추가",
+      "example": "예: {example}",
+      "arguments": "인수",
+      "addArg": "인수 추가",
+      "removeArg": "인수 {arg} 제거",
+      "env": "환경변수",
+      "varName": "변수 이름",
+      "value": "값",
+      "addEnv": "변수 추가",
+      "removeEnv": "변수 {name} 제거",
+      "addServer": "서버 추가",
+      "serverCount": "구성된 서버: {count}"
+    },
+    "swarm": {
+      "title": "스웜 협업",
+      "placeholder": "상담원이 수행하기를 원하는 작업을 설명하세요.",
+      "analyzingComplexity": "작업 복잡성 분석 중…",
+      "complexityScore": "복잡성: {score}/{max}",
+      "enterTask": "Enter 분석할 작업",
+      "analyzing": "분석 중…",
+      "analyze": "분석 및 계획",
+      "resume": "떼를 재개",
+      "pause": "떼를 일시 중지",
+      "start": "떼 시작",
+      "complexity": "복잡성",
+      "score": "{score}/{max}",
+      "agentsDone": "에이전트 완료: {done}/{total}",
+      "hideAgents": "에이전트 숨기기({count})",
+      "showAgents": "에이전트 표시({count})",
+      "breakdown": "하위 작업({count})",
+      "complete": "떼 완료",
+      "summary": "기간: {seconds}초 · 에이전트: {agents} · 토큰: {tokens}",
+      "emptyHint": "복잡한 작업을 설명하여 에이전트가 병렬로 실행할 수 있는 하위 작업으로 분할합니다.",
+      "features": {
+        "analysis": "작업 복잡성 평가",
+        "subtasks": "작업을 여러 단계로 나누기",
+        "parallel": "에이전트를 병렬로 실행",
+        "progress": "상담원 작업 진행 상황 추적"
+      },
+      "single": "단일 에이전트",
+      "agentName": "{role} #{number}",
+      "roles": {
+        "Planner": "입안자",
+        "Researcher": "연구원",
+        "Developer": "개발자",
+        "Reviewer": "리뷰어",
+        "Writer": "작가",
+        "Architect": "건축가",
+        "Analyst": "분석자",
+        "Designer": "디자이너"
+      },
+      "steps": {
+        "plan": "요구 사항을 분석하고 계획을 세웁니다.",
+        "research": "작업에 대한 정보 수집",
+        "implement": "계획된 솔루션 구현",
+        "test": "구현 테스트",
+        "review": "결과 검토 및 개선",
+        "optimize": "성능 향상 및 극단적인 경우 처리"
+      },
+      "idle": "게으른",
+      "planning": "계획",
+      "executing": "실행 중",
+      "synthesizing": "결과 결합"
+    }
   }
 }

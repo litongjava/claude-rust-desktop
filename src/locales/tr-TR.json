@@ -2808,5 +2808,107 @@
       "noLimit": "Sınır yok",
       "save": "Bütçeden tasarruf edin"
     }
+  },
+  "agentPanels": {
+    "agent": {
+      "title": "Aracı çalışma ağaçları ve IDE bağlantıları",
+      "tabs": {
+        "worktrees": "Çalışma ağaçları",
+        "agents": "Temsilciler",
+        "ide": "IDE"
+      },
+      "worktreeCount": "Çalışma ağaçları: {count}",
+      "syncGit": "Git'ten senkronizasyon",
+      "newWorktree": "Yeni çalışma ağacı",
+      "name": "Temsilci adı",
+      "task": "Görev açıklaması",
+      "branch": "Şube öneki (isteğe bağlı, varsayılan: {prefix})",
+      "createWorktree": "Çalışma ağacı oluştur",
+      "noWorktrees": "Henüz çalışma ağacı yok. Paralel bir aracı başlatmak için bir tane oluşturun.",
+      "merge": "Çalışma ağacını birleştir",
+      "remove": "Çalışma ağacını kaldır",
+      "agentCount": "Temsilciler: {count}",
+      "noAgents": "Henüz ajan yok. Başlamak için bir aracıyla bir çalışma ağacı oluşturun.",
+      "noTask": "Görev açıklaması yok",
+      "cancel": "Temsilciyi iptal et",
+      "bridge": "IDE köprü sunucusu",
+      "stopServer": "Sunucuyu durdur",
+      "startServer": "Sunucuyu başlat",
+      "port": "Liman",
+      "total": "Toplam",
+      "connections": "Bağlantılar",
+      "waiting": "Hiçbir IDE bağlı değil. Bağlanmak için VS Code uzantısını yükleyin.",
+      "offline": "Bağlantıları kabul etmek için IDE köprü sunucusunu başlatın.",
+      "extension": "VS Code uzantısını ayarlama",
+      "extensionHint": "{extension} uzantısını yükleyin ve bu adrese bağlayın:"
+    },
+    "mcp": {
+      "title": "MCP sunucu",
+      "intro": "Model Bağlam Protokolü sunucularını yönetme",
+      "removeServer": "Sunucuyu kaldır {name}",
+      "addMcpServer": "MCP sunucu ekle",
+      "example": "Örnek: {example}",
+      "arguments": "Argümanlar",
+      "addArg": "Bağımsız değişken ekle",
+      "removeArg": "{arg} bağımsız değişkenini kaldır",
+      "env": "Ortam değişkenleri",
+      "varName": "Değişken adı",
+      "value": "Değer",
+      "addEnv": "Değişken ekle",
+      "removeEnv": "{name} değişkenini kaldır",
+      "addServer": "Sunucu ekle",
+      "serverCount": "Yapılandırılmış sunucular: {count}"
+    },
+    "swarm": {
+      "title": "Sürü işbirliği",
+      "placeholder": "Temsilcilerin üzerinde çalışmasını istediğiniz görevi tanımlayın",
+      "analyzingComplexity": "Görev karmaşıklığı analiz ediliyor…",
+      "complexityScore": "Karmaşıklık: {score}/{max}",
+      "enterTask": "Enter analiz edilecek bir görev",
+      "analyzing": "Analiz ediliyor…",
+      "analyze": "Analiz edin ve planlayın",
+      "resume": "Sürüyü devam ettir",
+      "pause": "Sürüyü duraklat",
+      "start": "Sürüyü başlat",
+      "complexity": "Karmaşıklık",
+      "score": "{score}/{max}",
+      "agentsDone": "Temsilcilerin bitiş tarihi: {done}/{total}",
+      "hideAgents": "Temsilcileri gizle ({count})",
+      "showAgents": "Temsilcileri göster ({count})",
+      "breakdown": "Alt görevler ({count})",
+      "complete": "Sürü bitti",
+      "summary": "Süre: {seconds} s · Temsilciler: {agents} · Tokenlar: {tokens}",
+      "emptyHint": "Aracıların paralel olarak çalıştırabileceği alt görevlere bölmek için karmaşık bir görevi tanımlayın.",
+      "features": {
+        "analysis": "Görev karmaşıklığını değerlendirin",
+        "subtasks": "Görevi adımlara ayırın",
+        "parallel": "Aracıları paralel olarak çalıştırın",
+        "progress": "Temsilciler çalışırken ilerlemeyi izleyin"
+      },
+      "single": "Tek temsilci",
+      "agentName": "{role} #{number}",
+      "roles": {
+        "Planner": "Planlayıcı",
+        "Researcher": "Araştırmacı",
+        "Developer": "Geliştirici",
+        "Reviewer": "İnceleyen",
+        "Writer": "Yazar",
+        "Architect": "Mimar",
+        "Analyst": "Analist",
+        "Designer": "Tasarımcı"
+      },
+      "steps": {
+        "plan": "Gereksinimleri analiz edin ve bir plan yapın",
+        "research": "Görev için bilgi toplayın",
+        "implement": "Planlanan çözümü uygulayın",
+        "test": "Uygulamayı test edin",
+        "review": "Sonucu inceleyin ve hassaslaştırın",
+        "optimize": "Performansı iyileştirin ve uç durumları ele alın"
+      },
+      "idle": "Boşta",
+      "planning": "Planlama",
+      "executing": "Yürütme",
+      "synthesizing": "Sonuçları birleştirme"
+    }
   }
 }

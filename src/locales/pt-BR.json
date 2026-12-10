@@ -2808,5 +2808,107 @@
       "noLimit": "Sem limite",
       "save": "Economize orçamento"
     }
+  },
+  "agentPanels": {
+    "agent": {
+      "title": "Árvores de trabalho de agentes e conexões IDE",
+      "tabs": {
+        "worktrees": "Árvores de trabalho",
+        "agents": "Agentes",
+        "ide": "Ambiente de desenvolvimento integrado"
+      },
+      "worktreeCount": "Árvores de trabalho: {count}",
+      "syncGit": "Sincronizar do Git",
+      "newWorktree": "Nova árvore de trabalho",
+      "name": "Nome do agente",
+      "task": "Descrição da tarefa",
+      "branch": "Prefixo da filial (opcional, padrão: {prefix})",
+      "createWorktree": "Criar árvore de trabalho",
+      "noWorktrees": "Ainda não há árvores de trabalho. Crie um para iniciar um agente paralelo.",
+      "merge": "Mesclar árvore de trabalho",
+      "remove": "Remover árvore de trabalho",
+      "agentCount": "Agentes: {count}",
+      "noAgents": "Nenhum agente ainda. Crie uma árvore de trabalho com um agente para começar.",
+      "noTask": "Nenhuma descrição da tarefa",
+      "cancel": "Cancelar agente",
+      "bridge": "Servidor ponte IDE",
+      "stopServer": "Parar servidor",
+      "startServer": "Iniciar servidor",
+      "port": "Porta",
+      "total": "Total",
+      "connections": "Conexões",
+      "waiting": "Nenhum IDE está conectado. Instale a extensão VS Code para conectar.",
+      "offline": "Inicie o servidor bridge IDE para aceitar conexões.",
+      "extension": "Configure a extensão do VS Code",
+      "extensionHint": "Instale a extensão {extension} e conecte-a a este endereço:"
+    },
+    "mcp": {
+      "title": "MCP servidores",
+      "intro": "Gerenciar servidores Model Context Protocol",
+      "removeServer": "Remover servidor {name}",
+      "addMcpServer": "Adicionar servidor MCP",
+      "example": "Exemplo: {example}",
+      "arguments": "Argumentos",
+      "addArg": "Adicionar argumento",
+      "removeArg": "Remover argumento {arg}",
+      "env": "Variáveis ​​de ambiente",
+      "varName": "Nome da variável",
+      "value": "Valor",
+      "addEnv": "Adicionar variável",
+      "removeEnv": "Remover variável {name}",
+      "addServer": "Adicionar servidor",
+      "serverCount": "Servidores configurados: {count}"
+    },
+    "swarm": {
+      "title": "Colaboração do enxame",
+      "placeholder": "Descreva a tarefa na qual você deseja que os agentes trabalhem",
+      "analyzingComplexity": "Analisando a complexidade da tarefa…",
+      "complexityScore": "Complexidade: {score}/{max}",
+      "enterTask": "Enter uma tarefa para analisar",
+      "analyzing": "Analisando…",
+      "analyze": "Analise e planeje",
+      "resume": "Retomar enxame",
+      "pause": "Pausar enxame",
+      "start": "Iniciar enxame",
+      "complexity": "Complexidade",
+      "score": "{score}/{max}",
+      "agentsDone": "Agentes concluídos: {done}/{total}",
+      "hideAgents": "Ocultar agentes ({count})",
+      "showAgents": "Agentes de exibição ({count})",
+      "breakdown": "Subtarefas ({count})",
+      "complete": "Enxame terminado",
+      "summary": "Duração: {seconds} s · Agentes: {agents} · Tokens: {tokens}",
+      "emptyHint": "Descreva uma tarefa complexa para dividi-la em subtarefas que os agentes podem executar em paralelo.",
+      "features": {
+        "analysis": "Avalie a complexidade da tarefa",
+        "subtasks": "Divida a tarefa em etapas",
+        "parallel": "Execute agentes em paralelo",
+        "progress": "Acompanhe o progresso enquanto os agentes trabalham"
+      },
+      "single": "Agente único",
+      "agentName": "{role} #{number}",
+      "roles": {
+        "Planner": "Planejador",
+        "Researcher": "Pesquisador",
+        "Developer": "Desenvolvedor",
+        "Reviewer": "Revisor",
+        "Writer": "Escritor",
+        "Architect": "Arquiteto",
+        "Analyst": "Analista",
+        "Designer": "Designer"
+      },
+      "steps": {
+        "plan": "Analise os requisitos e faça um plano",
+        "research": "Reúna informações para a tarefa",
+        "implement": "Implementar a solução planejada",
+        "test": "Teste a implementação",
+        "review": "Revise e refine o resultado",
+        "optimize": "Melhore o desempenho e lide com casos extremos"
+      },
+      "idle": "Parado",
+      "planning": "Planejamento",
+      "executing": "Executando",
+      "synthesizing": "Combinando resultados"
+    }
   }
 }

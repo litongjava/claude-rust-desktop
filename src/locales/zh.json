@@ -2808,5 +2808,107 @@
       "noLimit": "不限",
       "save": "保存预算"
     }
+  },
+  "agentPanels": {
+    "agent": {
+      "title": "智能体工作树与 IDE 连接",
+      "tabs": {
+        "worktrees": "工作树",
+        "agents": "智能体",
+        "ide": "IDE"
+      },
+      "worktreeCount": "工作树数：{count}",
+      "syncGit": "从 Git 同步",
+      "newWorktree": "新建工作树",
+      "name": "智能体名称",
+      "task": "任务描述",
+      "branch": "分支前缀（可选，默认为 {prefix}）",
+      "createWorktree": "创建工作树",
+      "noWorktrees": "暂无工作树。创建一个工作树即可启动并行智能体。",
+      "merge": "合并工作树",
+      "remove": "移除工作树",
+      "agentCount": "智能体数：{count}",
+      "noAgents": "暂无智能体。创建工作树并指定智能体即可开始。",
+      "noTask": "无任务描述",
+      "cancel": "取消智能体",
+      "bridge": "IDE 桥接服务",
+      "stopServer": "停止服务",
+      "startServer": "启动服务",
+      "port": "端口",
+      "total": "总数",
+      "connections": "连接",
+      "waiting": "尚未连接 IDE。安装 VS Code 扩展即可连接。",
+      "offline": "启动 IDE 桥接服务以接受连接。",
+      "extension": "设置 VS Code 扩展",
+      "extensionHint": "安装 {extension} 扩展并将其连接到此地址："
+    },
+    "mcp": {
+      "title": "MCP 服务器",
+      "intro": "管理模型上下文协议服务器",
+      "removeServer": "移除服务器 {name}",
+      "addMcpServer": "添加 MCP 服务器",
+      "example": "示例：{example}",
+      "arguments": "参数",
+      "addArg": "添加参数",
+      "removeArg": "移除参数 {arg}",
+      "env": "环境变量",
+      "varName": "变量名",
+      "value": "值",
+      "addEnv": "添加变量",
+      "removeEnv": "移除变量 {name}",
+      "addServer": "添加服务器",
+      "serverCount": "已配置的服务器数：{count}"
+    },
+    "swarm": {
+      "title": "智能体协作",
+      "placeholder": "描述要交给智能体的任务",
+      "analyzingComplexity": "正在分析任务复杂度…",
+      "complexityScore": "复杂度：{score}/{max}",
+      "enterTask": "输入要分析的任务",
+      "analyzing": "正在分析…",
+      "analyze": "分析并制定计划",
+      "resume": "继续协作",
+      "pause": "暂停协作",
+      "start": "开始协作",
+      "complexity": "复杂度",
+      "score": "{score}/{max}",
+      "agentsDone": "已完成的智能体数：{done}/{total}",
+      "hideAgents": "收起智能体（{count}）",
+      "showAgents": "展开智能体（{count}）",
+      "breakdown": "子任务（{count}）",
+      "complete": "协作已结束",
+      "summary": "耗时：{seconds} 秒 · 智能体数：{agents} · 词元数：{tokens}",
+      "emptyHint": "描述一个复杂任务，即可将其拆分为多个子任务，由智能体并行执行。",
+      "features": {
+        "analysis": "评估任务复杂度",
+        "subtasks": "拆分任务步骤",
+        "parallel": "并行运行智能体",
+        "progress": "实时跟踪智能体进度"
+      },
+      "single": "单个智能体",
+      "agentName": "{role} {number} 号",
+      "roles": {
+        "Planner": "规划员",
+        "Researcher": "研究员",
+        "Developer": "开发者",
+        "Reviewer": "审查员",
+        "Writer": "撰稿人",
+        "Architect": "架构师",
+        "Analyst": "分析师",
+        "Designer": "设计师"
+      },
+      "steps": {
+        "plan": "分析需求并制定计划",
+        "research": "收集任务所需的信息",
+        "implement": "按计划实施方案",
+        "test": "测试实现结果",
+        "review": "审查并完善结果",
+        "optimize": "优化性能并处理边界情况"
+      },
+      "idle": "空闲",
+      "planning": "正在规划",
+      "executing": "正在执行",
+      "synthesizing": "正在汇总结果"
+    }
   }
 }

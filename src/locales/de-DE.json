@@ -2808,5 +2808,107 @@
       "noLimit": "Keine Begrenzung",
       "save": "Budget sparen"
     }
+  },
+  "agentPanels": {
+    "agent": {
+      "title": "Agent-Arbeitsbäume und IDE-Verbindungen",
+      "tabs": {
+        "worktrees": "Arbeitsbäume",
+        "agents": "Agenten",
+        "ide": "IDE"
+      },
+      "worktreeCount": "Arbeitsbäume: {count}",
+      "syncGit": "Von Git synchronisieren",
+      "newWorktree": "Neuer Arbeitsbaum",
+      "name": "Name des Agenten",
+      "task": "Aufgabenbeschreibung",
+      "branch": "Zweigpräfix (optional, Standard: {prefix})",
+      "createWorktree": "Arbeitsbaum erstellen",
+      "noWorktrees": "Noch keine Arbeitsbäume. Erstellen Sie einen, um einen Parallelagenten zu starten.",
+      "merge": "Arbeitsbaum zusammenführen",
+      "remove": "Arbeitsbaum entfernen",
+      "agentCount": "Agenten: {count}",
+      "noAgents": "Noch keine Agenten. Erstellen Sie zunächst einen Arbeitsbaum mit einem Agenten.",
+      "noTask": "Keine Aufgabenbeschreibung",
+      "cancel": "Agent kündigen",
+      "bridge": "IDE-Bridge-Server",
+      "stopServer": "Stoppen Sie den Server",
+      "startServer": "Server starten",
+      "port": "Hafen",
+      "total": "Gesamt",
+      "connections": "Verbindungen",
+      "waiting": "Es ist keine IDE angeschlossen. Installieren Sie die VS Code-Erweiterung, um eine Verbindung herzustellen.",
+      "offline": "Starten Sie den IDE-Bridge-Server, um Verbindungen zu akzeptieren.",
+      "extension": "Richten Sie die VS Code-Erweiterung ein",
+      "extensionHint": "Installieren Sie die Erweiterung {extension} und verbinden Sie sie mit dieser Adresse:"
+    },
+    "mcp": {
+      "title": "MCP Server",
+      "intro": "Verwalten Sie Model Context Protocol-Server",
+      "removeServer": "Server {name} entfernen",
+      "addMcpServer": "Fügen Sie den Server MCP hinzu",
+      "example": "Beispiel: {example}",
+      "arguments": "Argumente",
+      "addArg": "Argument hinzufügen",
+      "removeArg": "Argument {arg} entfernen",
+      "env": "Umgebungsvariablen",
+      "varName": "Variablenname",
+      "value": "Wert",
+      "addEnv": "Variable hinzufügen",
+      "removeEnv": "Variable {name} entfernen",
+      "addServer": "Server hinzufügen",
+      "serverCount": "Konfigurierte Server: {count}"
+    },
+    "swarm": {
+      "title": "Schwarmkollaboration",
+      "placeholder": "Beschreiben Sie die Aufgabe, an der die Agenten arbeiten sollen",
+      "analyzingComplexity": "Aufgabenkomplexität analysieren…",
+      "complexityScore": "Komplexität: {score}/{max}",
+      "enterTask": "Enter eine Aufgabe zur Analyse",
+      "analyzing": "Analysieren…",
+      "analyze": "Analysieren und planen",
+      "resume": "Schwarm fortsetzen",
+      "pause": "Schwarm pausieren",
+      "start": "Schwarm starten",
+      "complexity": "Komplexität",
+      "score": "{score}/{max}",
+      "agentsDone": "Agenten fertig: {done}/{total}",
+      "hideAgents": "Agenten ausblenden ({count})",
+      "showAgents": "Agenten anzeigen ({count})",
+      "breakdown": "Unteraufgaben ({count})",
+      "complete": "Schwarm fertig",
+      "summary": "Dauer: {seconds} s · Agenten: {agents} · Token: {tokens}",
+      "emptyHint": "Beschreiben Sie eine komplexe Aufgabe, um sie in Teilaufgaben aufzuteilen, die Agenten parallel ausführen können.",
+      "features": {
+        "analysis": "Bewerten Sie die Aufgabenkomplexität",
+        "subtasks": "Teilen Sie die Aufgabe in Schritte auf",
+        "parallel": "Führen Sie Agenten parallel aus",
+        "progress": "Verfolgen Sie den Fortschritt, während Agenten arbeiten"
+      },
+      "single": "Einzelagent",
+      "agentName": "{role} #{number}",
+      "roles": {
+        "Planner": "Planer",
+        "Researcher": "Forscher",
+        "Developer": "Entwickler",
+        "Reviewer": "Rezensent",
+        "Writer": "Schriftsteller",
+        "Architect": "Architekt",
+        "Analyst": "Analytiker",
+        "Designer": "Designer"
+      },
+      "steps": {
+        "plan": "Analysieren Sie die Anforderungen und erstellen Sie einen Plan",
+        "research": "Sammeln Sie Informationen für die Aufgabe",
+        "implement": "Implementieren Sie die geplante Lösung",
+        "test": "Testen Sie die Implementierung",
+        "review": "Überprüfen und verfeinern Sie das Ergebnis",
+        "optimize": "Verbessern Sie die Leistung und bewältigen Sie Grenzfälle"
+      },
+      "idle": "Leerlauf",
+      "planning": "Planung",
+      "executing": "Ausführen",
+      "synthesizing": "Ergebnisse kombinieren"
+    }
   }
 }

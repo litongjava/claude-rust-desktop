@@ -2808,5 +2808,107 @@
       "noLimit": "Không giới hạn",
       "save": "Tiết kiệm ngân sách"
     }
+  },
+  "agentPanels": {
+    "agent": {
+      "title": "Cây làm việc của tác nhân và kết nối IDE",
+      "tabs": {
+        "worktrees": "Cây làm việc",
+        "agents": "Đại lý",
+        "ide": "IDE"
+      },
+      "worktreeCount": "Cây làm việc: {count}",
+      "syncGit": "Đồng bộ hóa từ Git",
+      "newWorktree": "Cây làm việc mới",
+      "name": "Tên đại lý",
+      "task": "Mô tả nhiệm vụ",
+      "branch": "Tiền tố nhánh (tùy chọn, mặc định: {prefix})",
+      "createWorktree": "Tạo cây làm việc",
+      "noWorktrees": "Chưa có cây làm việc. Tạo một cái để bắt đầu một tác nhân song song.",
+      "merge": "Hợp nhất cây công việc",
+      "remove": "Xóa cây làm việc",
+      "agentCount": "Đại lý: {count}",
+      "noAgents": "Chưa có đại lý nào. Tạo một cây công việc với một tác nhân để bắt đầu.",
+      "noTask": "Không có mô tả nhiệm vụ",
+      "cancel": "Hủy đại lý",
+      "bridge": "Máy chủ cầu nối IDE",
+      "stopServer": "Dừng máy chủ",
+      "startServer": "Khởi động máy chủ",
+      "port": "Cảng",
+      "total": "Tổng cộng",
+      "connections": "Kết nối",
+      "waiting": "Không có IDE nào được kết nối. Cài đặt tiện ích mở rộng VS Code để kết nối.",
+      "offline": "Khởi động máy chủ cầu nối IDE để chấp nhận kết nối.",
+      "extension": "Thiết lập tiện ích mở rộng VS Code",
+      "extensionHint": "Cài đặt tiện ích mở rộng {extension} và kết nối nó với địa chỉ này:"
+    },
+    "mcp": {
+      "title": "MCP máy chủ",
+      "intro": "Quản lý máy chủ Giao thức bối cảnh mô hình",
+      "removeServer": "Xóa máy chủ {name}",
+      "addMcpServer": "Thêm MCP máy chủ",
+      "example": "Ví dụ: {example}",
+      "arguments": "Đối số",
+      "addArg": "Thêm đối số",
+      "removeArg": "Xóa đối số {arg}",
+      "env": "Biến môi trường",
+      "varName": "Tên biến",
+      "value": "Giá trị",
+      "addEnv": "Thêm biến",
+      "removeEnv": "Xóa biến {name}",
+      "addServer": "Thêm máy chủ",
+      "serverCount": "Máy chủ được định cấu hình: {count}"
+    },
+    "swarm": {
+      "title": "Cộng tác nhóm",
+      "placeholder": "Mô tả nhiệm vụ bạn muốn các đại lý thực hiện",
+      "analyzingComplexity": "Phân tích độ phức tạp của nhiệm vụ…",
+      "complexityScore": "Độ phức tạp: {score}/{max}",
+      "enterTask": "Enter một nhiệm vụ cần phân tích",
+      "analyzing": "Đang phân tích…",
+      "analyze": "Phân tích và lập kế hoạch",
+      "resume": "Tiếp tục bầy đàn",
+      "pause": "Tạm dừng bầy đàn",
+      "start": "Bắt đầu bầy đàn",
+      "complexity": "Độ phức tạp",
+      "score": "{score}/{max}",
+      "agentsDone": "Đại lý đã hoàn thành: {done}/{total}",
+      "hideAgents": "Ẩn đặc vụ ({count})",
+      "showAgents": "Hiển thị đại lý ({count})",
+      "breakdown": "Nhiệm vụ phụ ({count})",
+      "complete": "Bầy đàn đã hoàn thành",
+      "summary": "Thời lượng: {seconds} s · Đại lý: {agents} · Token: {tokens}",
+      "emptyHint": "Mô tả một nhiệm vụ phức tạp để chia nó thành các nhiệm vụ phụ mà các tổng đài viên có thể chạy song song.",
+      "features": {
+        "analysis": "Đánh giá độ phức tạp của nhiệm vụ",
+        "subtasks": "Chia nhiệm vụ thành các bước",
+        "parallel": "Chạy các đại lý song song",
+        "progress": "Theo dõi tiến độ khi đại lý làm việc"
+      },
+      "single": "Đại lý duy nhất",
+      "agentName": "{role} #{number}",
+      "roles": {
+        "Planner": "Người lập kế hoạch",
+        "Researcher": "nhà nghiên cứu",
+        "Developer": "Nhà phát triển",
+        "Reviewer": "Người đánh giá",
+        "Writer": "Nhà văn",
+        "Architect": "Kiến trúc sư",
+        "Analyst": "Nhà phân tích",
+        "Designer": "Nhà thiết kế"
+      },
+      "steps": {
+        "plan": "Phân tích yêu cầu và lập kế hoạch",
+        "research": "Thu thập thông tin cho nhiệm vụ",
+        "implement": "Triển khai giải pháp theo kế hoạch",
+        "test": "Kiểm tra việc thực hiện",
+        "review": "Xem xét và tinh chỉnh kết quả",
+        "optimize": "Cải thiện hiệu suất và xử lý các trường hợp khó khăn"
+      },
+      "idle": "Nhàn rỗi",
+      "planning": "quy hoạch",
+      "executing": "Đang thực hiện",
+      "synthesizing": "Kết hợp kết quả"
+    }
   }
 }

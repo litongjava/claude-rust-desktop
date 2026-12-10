@@ -2808,5 +2808,107 @@
       "noLimit": "制限なし",
       "save": "予算を節約する"
     }
+  },
+  "agentPanels": {
+    "agent": {
+      "title": "エージェントのワークツリーとIDE接続",
+      "tabs": {
+        "worktrees": "ワークツリー",
+        "agents": "エージェント",
+        "ide": "IDE"
+      },
+      "worktreeCount": "ワークツリー: {count}",
+      "syncGit": "Gitから同期する",
+      "newWorktree": "新しいワークツリー",
+      "name": "エージェント名",
+      "task": "タスクの説明",
+      "branch": "ブランチプレフィックス (オプション、デフォルト: {prefix})",
+      "createWorktree": "ワークツリーの作成",
+      "noWorktrees": "ワークツリーはまだありません。並列エージェントを起動するために作成します。",
+      "merge": "ワークツリーをマージする",
+      "remove": "ワークツリーを削除する",
+      "agentCount": "エージェント: {count}",
+      "noAgents": "まだエージェントはいません。まず、エージェントを使用してワークツリーを作成します。",
+      "noTask": "タスクの説明がありません",
+      "cancel": "エージェントをキャンセルする",
+      "bridge": "IDEブリッジサーバー",
+      "stopServer": "サーバーを停止する",
+      "startServer": "サーバーを起動する",
+      "port": "ポート",
+      "total": "合計",
+      "connections": "接続",
+      "waiting": "IDE が接続されていません。接続するには、VS Code 拡張機能をインストールします。",
+      "offline": "IDE ブリッジ サーバーを起動して接続を受け入れます。",
+      "extension": "VS Code 拡張機能をセットアップする",
+      "extensionHint": "{extension} 拡張機能をインストールし、次のアドレスに接続します。"
+    },
+    "mcp": {
+      "title": "MCP サーバー",
+      "intro": "モデル コンテキスト プロトコル サーバーの管理",
+      "removeServer": "サーバー {name} を削除します",
+      "addMcpServer": "MCP サーバーを追加",
+      "example": "例: {example}",
+      "arguments": "引数",
+      "addArg": "引数の追加",
+      "removeArg": "引数 {arg} を削除します",
+      "env": "環境変数",
+      "varName": "変数名",
+      "value": "価値",
+      "addEnv": "変数の追加",
+      "removeEnv": "変数{name}を削除します",
+      "addServer": "サーバーの追加",
+      "serverCount": "構成されたサーバー: {count}"
+    },
+    "swarm": {
+      "title": "スウォームコラボレーション",
+      "placeholder": "エージェントに取り組んでもらいたいタスクについて説明します",
+      "analyzingComplexity": "タスクの複雑さを分析中…",
+      "complexityScore": "複雑さ: {score}/{max}",
+      "enterTask": "Enter 分析するタスク",
+      "analyzing": "分析中…",
+      "analyze": "分析と計画",
+      "resume": "スウォームを再開する",
+      "pause": "群れを一時停止する",
+      "start": "スウォームを開始する",
+      "complexity": "複雑",
+      "score": "{score}/{max}",
+      "agentsDone": "終了したエージェント: {done}/{total}",
+      "hideAgents": "エージェントを非表示にする ({count})",
+      "showAgents": "エージェントを表示 ({count})",
+      "breakdown": "サブタスク ({count})",
+      "complete": "群れが終了しました",
+      "summary": "期間: {seconds} 秒 · エージェント: {agents} · トークン: {tokens}",
+      "emptyHint": "複雑なタスクを記述して、エージェントが並行して実行できるサブタスクに分割します。",
+      "features": {
+        "analysis": "タスクの複雑さを評価する",
+        "subtasks": "タスクをステップに分割する",
+        "parallel": "エージェントを並行して実行する",
+        "progress": "エージェントの作業中の進捗状況を追跡する"
+      },
+      "single": "単一エージェント",
+      "agentName": "{role} #{number}",
+      "roles": {
+        "Planner": "プランナー",
+        "Researcher": "研究者",
+        "Developer": "開発者",
+        "Reviewer": "査読者",
+        "Writer": "ライター",
+        "Architect": "建築家",
+        "Analyst": "アナリスト",
+        "Designer": "デザイナー"
+      },
+      "steps": {
+        "plan": "要件を分析して計画を立てる",
+        "research": "タスクに必要な情報を収集する",
+        "implement": "計画されたソリューションを実装する",
+        "test": "実装をテストする",
+        "review": "結果を確認して改良する",
+        "optimize": "パフォーマンスを向上させ、エッジケースに対処する"
+      },
+      "idle": "アイドル状態",
+      "planning": "企画",
+      "executing": "実行中",
+      "synthesizing": "結果の結合"
+    }
   }
 }

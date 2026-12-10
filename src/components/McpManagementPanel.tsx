@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Server, Plus, Trash2, Power, PowerOff, Settings, Check, X, Loader2, Terminal } from 'lucide-react';
 import { detectBridgePort } from '../api';
+import { useI18n } from '../hooks/useI18n';
 import { bridgeOrigin, hasNativeDesktop } from '../services/bridgeConnection';
 
 interface McpServer {
@@ -25,6 +26,7 @@ interface McpServerStatus {
 }
 
 export default function McpManagementPanel({ onClose }: { onClose: () => void }) {
+  const { t } = useI18n();
   const [servers, setServers] = useState<McpServer[]>([]);
   const [statuses, setStatuses] = useState<Record<string, McpServerStatus>>({});
   const [loading, setLoading] = useState(false);
@@ -168,7 +170,7 @@ export default function McpManagementPanel({ onClose }: { onClose: () => void })
   return (
     <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/40" onClick={onClose}>
       <div
-        className="w-[600px] max-h-[80vh] bg-white dark:bg-[#2A2928] border border-deepseek-border rounded-xl shadow-2xl flex flex-col overflow-hidden"
+        className="w-[600px] max-h-[80vh] bg-deepseek-bg border border-deepseek-border rounded-xl shadow-2xl flex flex-col overflow-hidden"
         onClick={e => e.stopPropagation()}
       >
         <div className="flex items-center justify-between px-5 py-4 border-b border-deepseek-border">
@@ -177,11 +179,11 @@ export default function McpManagementPanel({ onClose }: { onClose: () => void })
               <Server size={20} className="text-blue-500" />
             </div>
             <div>
-              <h2 className="text-[16px] font-semibold text-deepseek-text">MCP Servers</h2>
-              <p className="text-[12px] text-deepseek-textSecondary">Manage Model Context Protocol servers</p>
+              <h2 className="text-[16px] font-semibold text-deepseek-text">{t('agentPanels.mcp.title')}</h2>
+              <p className="text-[12px] text-deepseek-textSecondary">{t('agentPanels.mcp.intro')}</p>
             </div>
           </div>
-          <button onClick={onClose} className="p-1.5 hover:bg-black/5 dark:hover:bg-white/5 rounded-lg transition-colors">
+          <button onClick={onClose} aria-label={t('common.close')} className="p-1.5 hover:bg-deepseek-hover rounded-lg transition-colors">
             <X size={18} className="text-deepseek-textSecondary" />
           </button>
         </div>
@@ -194,8 +196,8 @@ export default function McpManagementPanel({ onClose }: { onClose: () => void })
           ) : servers.length === 0 ? (
             <div className="text-center py-12">
               <Server size={40} className="mx-auto text-deepseek-textSecondary/30 mb-3" />
-              <p className="text-deepseek-textSecondary text-[14px]">No MCP servers configured</p>
-              <p className="text-deepseek-textSecondary/60 text-[12px] mt-1">Add a server to extend DeepSeek Code's capabilities</p>
+              <p className="text-deepseek-textSecondary text-[14px]">{t('mcpPage.empty')}</p>
+              <p className="text-deepseek-textSecondary/60 text-[12px] mt-1">{t('mcpPage.emptyHint')}</p>
             </div>
           ) : (
             <div className="space-y-3">
@@ -208,23 +210,23 @@ export default function McpManagementPanel({ onClose }: { onClose: () => void })
                       <span className={`px-1.5 py-0.5 text-[10px] rounded-full ${
                         server.enabled
                           ? 'bg-green-500/10 text-green-600 dark:text-green-400'
-                          : 'bg-gray-500/10 text-gray-500'
+                          : 'bg-deepseek-hover text-deepseek-textSecondary'
                       }`}>
-                        {server.enabled ? 'Active' : 'Disabled'}
+                        {t(server.enabled ? 'settings.activeLabel' : 'tasks.disabled')}
                       </span>
                     </div>
                     <div className="flex items-center gap-1">
                       <button
                         onClick={() => handleToggleServer(server.name, server.enabled)}
-                        className="p-1.5 hover:bg-black/5 dark:hover:bg-white/5 rounded-md transition-colors"
-                        title={server.enabled ? 'Disable' : 'Enable'}
+                        className="p-1.5 hover:bg-deepseek-hover rounded-md transition-colors"
+                        title={t(server.enabled ? 'tasks.disable' : 'tasks.enable')}
                       >
                         {server.enabled ? <PowerOff size={14} className="text-deepseek-textSecondary" /> : <Power size={14} className="text-green-500" />}
                       </button>
                       <button
                         onClick={() => handleRemoveServer(server.name)}
                         className="p-1.5 hover:bg-red-500/10 rounded-md transition-colors"
-                        title="Remove"
+                        title={t('agentPanels.mcp.removeServer', { name: server.name })}
                       >
                         <Trash2 size={14} className="text-red-500" />
                       </button>
@@ -249,43 +251,46 @@ export default function McpManagementPanel({ onClose }: { onClose: () => void })
 
           {showAddForm && (
             <div className="mt-4 border border-deepseek-border rounded-lg p-4 bg-deepseek-hover/30">
-              <h3 className="text-[14px] font-medium text-deepseek-text mb-3">Add MCP Server</h3>
+              <h3 className="text-[14px] font-medium text-deepseek-text mb-3">{t('agentPanels.mcp.addMcpServer')}</h3>
 
               <div className="space-y-3">
                 <div>
-                  <label className="text-[12px] text-deepseek-textSecondary block mb-1">Name</label>
+                  <label htmlFor="mcp-server-name" className="text-[12px] text-deepseek-textSecondary block mb-1">{t('mcpPage.name')}</label>
                   <input
                     type="text"
                     value={newServer.name}
                     onChange={e => setNewServer(prev => ({ ...prev, name: e.target.value }))}
-                    className="w-full px-3 py-2 bg-transparent border border-deepseek-border rounded-lg text-deepseek-text text-[13px] focus:outline-none focus:border-blue-500"
-                    placeholder="my-server"
+                    id="mcp-server-name"
+                    className="field-control w-full text-[13px]"
+                    placeholder={t('agentPanels.mcp.example', { example: 'my-server' })}
                   />
                 </div>
 
                 <div>
-                  <label className="text-[12px] text-deepseek-textSecondary block mb-1">Command</label>
+                  <label htmlFor="mcp-server-command" className="text-[12px] text-deepseek-textSecondary block mb-1">{t('mcpPage.command')}</label>
                   <input
                     type="text"
                     value={newServer.command}
                     onChange={e => setNewServer(prev => ({ ...prev, command: e.target.value }))}
-                    className="w-full px-3 py-2 bg-transparent border border-deepseek-border rounded-lg text-deepseek-text text-[13px] focus:outline-none focus:border-blue-500"
-                    placeholder="npx -y @modelcontextprotocol/server-filesystem"
+                    id="mcp-server-command"
+                    className="field-control w-full text-[13px]"
+                    placeholder={t('agentPanels.mcp.example', { example: 'npx -y @modelcontextprotocol/server-filesystem' })}
                   />
                 </div>
 
                 <div>
-                  <label className="text-[12px] text-deepseek-textSecondary block mb-1">Arguments</label>
+                  <label htmlFor="mcp-server-arg" className="text-[12px] text-deepseek-textSecondary block mb-1">{t('agentPanels.mcp.arguments')}</label>
                   <div className="flex gap-2">
                     <input
                       type="text"
                       value={argInput}
                       onChange={e => setArgInput(e.target.value)}
                       onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addArg(); } }}
-                      className="flex-1 px-3 py-2 bg-transparent border border-deepseek-border rounded-lg text-deepseek-text text-[13px] focus:outline-none focus:border-blue-500"
-                      placeholder="--path /some/dir"
+                      id="mcp-server-arg"
+                      className="field-control flex-1 text-[13px]"
+                      placeholder={t('agentPanels.mcp.example', { example: '--path /some/dir' })}
                     />
-                    <button onClick={addArg} className="px-3 py-2 bg-blue-500 text-white rounded-lg text-[12px] hover:bg-blue-600">
+                    <button onClick={addArg} aria-label={t('agentPanels.mcp.addArg')} className="btn btn-primary text-[12px]">
                       <Plus size={14} />
                     </button>
                   </div>
@@ -294,7 +299,7 @@ export default function McpManagementPanel({ onClose }: { onClose: () => void })
                       {newServer.args.map((arg, i) => (
                         <span key={i} className="flex items-center gap-1 text-[11px] px-2 py-0.5 bg-deepseek-hover rounded">
                           {arg}
-                          <button onClick={() => removeArg(i)} className="hover:text-red-500"><X size={10} /></button>
+                          <button onClick={() => removeArg(i)} aria-label={t('agentPanels.mcp.removeArg', { arg })} className="hover:text-red-500"><X size={10} /></button>
                         </span>
                       ))}
                     </div>
@@ -302,24 +307,25 @@ export default function McpManagementPanel({ onClose }: { onClose: () => void })
                 </div>
 
                 <div>
-                  <label className="text-[12px] text-deepseek-textSecondary block mb-1">Environment Variables</label>
+                  <label htmlFor="mcp-env-name" className="text-[12px] text-deepseek-textSecondary block mb-1">{t('agentPanels.mcp.env')}</label>
                   <div className="flex gap-2">
                     <input
                       type="text"
                       value={envKeyInput}
                       onChange={e => setEnvKeyInput(e.target.value)}
-                      className="w-1/3 px-3 py-2 bg-transparent border border-deepseek-border rounded-lg text-deepseek-text text-[13px] focus:outline-none focus:border-blue-500"
-                      placeholder="KEY"
+                      id="mcp-env-name"
+                      className="field-control w-1/3 text-[13px]"
+                      placeholder={t('agentPanels.mcp.varName')}
                     />
                     <input
                       type="text"
                       value={envValueInput}
                       onChange={e => setEnvValueInput(e.target.value)}
                       onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); addEnv(); } }}
-                      className="flex-1 px-3 py-2 bg-transparent border border-deepseek-border rounded-lg text-deepseek-text text-[13px] focus:outline-none focus:border-blue-500"
-                      placeholder="value"
+                      className="field-control flex-1 text-[13px]"
+                      placeholder={t('agentPanels.mcp.value')}
                     />
-                    <button onClick={addEnv} className="px-3 py-2 bg-blue-500 text-white rounded-lg text-[12px] hover:bg-blue-600">
+                    <button onClick={addEnv} aria-label={t('agentPanels.mcp.addEnv')} className="btn btn-primary text-[12px]">
                       <Plus size={14} />
                     </button>
                   </div>
@@ -328,7 +334,7 @@ export default function McpManagementPanel({ onClose }: { onClose: () => void })
                       {Object.entries(newServer.env).map(([key, value]) => (
                         <span key={key} className="flex items-center gap-1 text-[11px] px-2 py-0.5 bg-blue-500/10 text-blue-600 dark:text-blue-400 rounded">
                           {key}={value}
-                          <button onClick={() => removeEnv(key)} className="hover:text-red-500"><X size={10} /></button>
+                          <button onClick={() => removeEnv(key)} aria-label={t('agentPanels.mcp.removeEnv', { name: key })} className="hover:text-red-500"><X size={10} /></button>
                         </span>
                       ))}
                     </div>
@@ -338,16 +344,16 @@ export default function McpManagementPanel({ onClose }: { onClose: () => void })
                 <div className="flex justify-end gap-2 pt-2">
                   <button
                     onClick={() => setShowAddForm(false)}
-                    className="px-4 py-2 text-[13px] text-deepseek-textSecondary hover:text-deepseek-text transition-colors"
+                    className="btn btn-secondary text-[13px]"
                   >
-                    Cancel
+                    {t('common.cancel')}
                   </button>
                   <button
                     onClick={handleAddServer}
                     disabled={!newServer.name || !newServer.command}
-                    className="px-4 py-2 text-[13px] text-white bg-blue-500 hover:bg-blue-600 rounded-lg disabled:opacity-50 disabled:cursor-not-allowed"
+                    className="btn btn-primary text-[13px]"
                   >
-                    Add Server
+                    {t('agentPanels.mcp.addServer')}
                   </button>
                 </div>
               </div>
@@ -356,13 +362,13 @@ export default function McpManagementPanel({ onClose }: { onClose: () => void })
         </div>
 
         <div className="px-5 py-3 border-t border-deepseek-border flex items-center justify-between">
-          <span className="text-[12px] text-deepseek-textSecondary">{servers.length} server{servers.length !== 1 ? 's' : ''} configured</span>
+          <span className="text-[12px] text-deepseek-textSecondary">{t('agentPanels.mcp.serverCount', { count: servers.length })}</span>
           <button
             onClick={() => setShowAddForm(!showAddForm)}
-            className="flex items-center gap-2 px-3 py-1.5 text-[13px] text-white bg-blue-500 hover:bg-blue-600 rounded-lg transition-colors"
+            className="btn btn-primary gap-2 text-[13px]"
           >
             <Plus size={14} />
-            Add Server
+            {t('agentPanels.mcp.addServer')}
           </button>
         </div>
       </div>

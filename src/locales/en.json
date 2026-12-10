@@ -2808,5 +2808,107 @@
       "noLimit": "No limit",
       "save": "Save budget"
     }
+  },
+  "agentPanels": {
+    "agent": {
+      "title": "Agent worktrees and IDE connections",
+      "tabs": {
+        "worktrees": "Worktrees",
+        "agents": "Agents",
+        "ide": "IDE"
+      },
+      "worktreeCount": "Worktrees: {count}",
+      "syncGit": "Sync from Git",
+      "newWorktree": "New worktree",
+      "name": "Agent name",
+      "task": "Task description",
+      "branch": "Branch prefix (optional, default: {prefix})",
+      "createWorktree": "Create worktree",
+      "noWorktrees": "No worktrees yet. Create one to start a parallel agent.",
+      "merge": "Merge worktree",
+      "remove": "Remove worktree",
+      "agentCount": "Agents: {count}",
+      "noAgents": "No agents yet. Create a worktree with an agent to get started.",
+      "noTask": "No task description",
+      "cancel": "Cancel agent",
+      "bridge": "IDE bridge server",
+      "stopServer": "Stop server",
+      "startServer": "Start server",
+      "port": "Port",
+      "total": "Total",
+      "connections": "Connections",
+      "waiting": "No IDE is connected. Install the VS Code extension to connect.",
+      "offline": "Start the IDE bridge server to accept connections.",
+      "extension": "Set up the VS Code extension",
+      "extensionHint": "Install the {extension} extension and connect it to this address:"
+    },
+    "mcp": {
+      "title": "MCP servers",
+      "intro": "Manage Model Context Protocol servers",
+      "removeServer": "Remove server {name}",
+      "addMcpServer": "Add MCP server",
+      "example": "Example: {example}",
+      "arguments": "Arguments",
+      "addArg": "Add argument",
+      "removeArg": "Remove argument {arg}",
+      "env": "Environment variables",
+      "varName": "Variable name",
+      "value": "Value",
+      "addEnv": "Add variable",
+      "removeEnv": "Remove variable {name}",
+      "addServer": "Add server",
+      "serverCount": "Configured servers: {count}"
+    },
+    "swarm": {
+      "title": "Swarm collaboration",
+      "placeholder": "Describe the task you want the agents to work on",
+      "analyzingComplexity": "Analyzing task complexity…",
+      "complexityScore": "Complexity: {score}/{max}",
+      "enterTask": "Enter a task to analyze",
+      "analyzing": "Analyzing…",
+      "analyze": "Analyze and plan",
+      "resume": "Resume swarm",
+      "pause": "Pause swarm",
+      "start": "Start swarm",
+      "complexity": "Complexity",
+      "score": "{score}/{max}",
+      "agentsDone": "Agents finished: {done}/{total}",
+      "hideAgents": "Hide agents ({count})",
+      "showAgents": "Show agents ({count})",
+      "breakdown": "Subtasks ({count})",
+      "complete": "Swarm finished",
+      "summary": "Duration: {seconds} s · Agents: {agents} · Tokens: {tokens}",
+      "emptyHint": "Describe a complex task to split it into subtasks that agents can run in parallel.",
+      "features": {
+        "analysis": "Assess task complexity",
+        "subtasks": "Break the task into steps",
+        "parallel": "Run agents in parallel",
+        "progress": "Track progress as agents work"
+      },
+      "single": "Single agent",
+      "agentName": "{role} #{number}",
+      "roles": {
+        "Planner": "Planner",
+        "Researcher": "Researcher",
+        "Developer": "Developer",
+        "Reviewer": "Reviewer",
+        "Writer": "Writer",
+        "Architect": "Architect",
+        "Analyst": "Analyst",
+        "Designer": "Designer"
+      },
+      "steps": {
+        "plan": "Analyze the requirements and make a plan",
+        "research": "Gather information for the task",
+        "implement": "Implement the planned solution",
+        "test": "Test the implementation",
+        "review": "Review and refine the result",
+        "optimize": "Improve performance and handle edge cases"
+      },
+      "idle": "Idle",
+      "planning": "Planning",
+      "executing": "Executing",
+      "synthesizing": "Combining results"
+    }
   }
 }

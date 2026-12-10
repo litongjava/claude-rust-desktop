@@ -2808,5 +2808,107 @@
       "noLimit": "Bez limitu",
       "save": "Oszczędzaj budżet"
     }
+  },
+  "agentPanels": {
+    "agent": {
+      "title": "Drzewa robocze agentów i połączenia IDE",
+      "tabs": {
+        "worktrees": "Drzewa robocze",
+        "agents": "Agenci",
+        "ide": "IDE"
+      },
+      "worktreeCount": "Drzewa robocze: {count}",
+      "syncGit": "Synchronizuj z Git",
+      "newWorktree": "Nowe drzewo pracy",
+      "name": "Nazwa agenta",
+      "task": "Opis zadania",
+      "branch": "Prefiks oddziału (opcjonalny, domyślny: {prefix})",
+      "createWorktree": "Utwórz drzewo pracy",
+      "noWorktrees": "Nie ma jeszcze drzew roboczych. Utwórz go, aby uruchomić agenta równoległego.",
+      "merge": "Scal drzewo robocze",
+      "remove": "Usuń drzewo robocze",
+      "agentCount": "Agenci: {count}",
+      "noAgents": "Nie ma jeszcze agentów. Aby rozpocząć, utwórz drzewo robocze z agentem.",
+      "noTask": "Brak opisu zadania",
+      "cancel": "Anuluj agenta",
+      "bridge": "Serwer mostkowy IDE",
+      "stopServer": "Zatrzymaj serwer",
+      "startServer": "Uruchom serwer",
+      "port": "Port",
+      "total": "Całkowity",
+      "connections": "Znajomości",
+      "waiting": "Żadne IDE nie jest podłączone. Zainstaluj rozszerzenie VS Code, aby się połączyć.",
+      "offline": "Uruchom serwer mostkowy IDE, aby akceptować połączenia.",
+      "extension": "Skonfiguruj rozszerzenie VS Code",
+      "extensionHint": "Zainstaluj rozszerzenie {extension} i podłącz je pod ten adres:"
+    },
+    "mcp": {
+      "title": "MCP serwerów",
+      "intro": "Zarządzaj serwerami protokołu kontekstowego modelu",
+      "removeServer": "Usuń serwer {name}",
+      "addMcpServer": "Dodaj serwer MCP",
+      "example": "Przykład: {example}",
+      "arguments": "Argumenty",
+      "addArg": "Dodaj argument",
+      "removeArg": "Usuń argument {arg}",
+      "env": "Zmienne środowiskowe",
+      "varName": "Nazwa zmiennej",
+      "value": "Wartość",
+      "addEnv": "Dodaj zmienną",
+      "removeEnv": "Usuń zmienną {name}",
+      "addServer": "Dodaj serwer",
+      "serverCount": "Skonfigurowane serwery: {count}"
+    },
+    "swarm": {
+      "title": "Współpraca roju",
+      "placeholder": "Opisz zadanie, nad którym mają pracować agenci",
+      "analyzingComplexity": "Analizowanie złożoności zadań…",
+      "complexityScore": "Złożoność: {score}/{max}",
+      "enterTask": "Enter zadanie do analizy",
+      "analyzing": "Analizuję…",
+      "analyze": "Analizuj i planuj",
+      "resume": "Wznów rój",
+      "pause": "Zatrzymaj rój",
+      "start": "Rozpocznij rój",
+      "complexity": "Złożoność",
+      "score": "{score}/{max}",
+      "agentsDone": "Agenci ukończyli: {done}/{total}",
+      "hideAgents": "Ukryj agentów ({count})",
+      "showAgents": "Pokaż agentów ({count})",
+      "breakdown": "Podzadania ({count})",
+      "complete": "Rój skończył",
+      "summary": "Czas trwania: {seconds} s · Agenci: {agents} · Tokeny: {tokens}",
+      "emptyHint": "Opisz złożone zadanie, aby podzielić je na podzadania, które agenci mogą wykonywać równolegle.",
+      "features": {
+        "analysis": "Oceń złożoność zadania",
+        "subtasks": "Podziel zadanie na etapy",
+        "parallel": "Uruchamiaj agentów równolegle",
+        "progress": "Śledź postępy podczas pracy agentów"
+      },
+      "single": "Pojedynczy agent",
+      "agentName": "{role} #{number}",
+      "roles": {
+        "Planner": "Planista",
+        "Researcher": "Badacz",
+        "Developer": "Wywoływacz",
+        "Reviewer": "Recenzent",
+        "Writer": "Pisarz",
+        "Architect": "Architekt",
+        "Analyst": "Analityk",
+        "Designer": "Projektant"
+      },
+      "steps": {
+        "plan": "Przeanalizuj wymagania i przygotuj plan",
+        "research": "Zbierz informacje do zadania",
+        "implement": "Wdrożyć zaplanowane rozwiązanie",
+        "test": "Przetestuj implementację",
+        "review": "Przejrzyj i udoskonal wynik",
+        "optimize": "Popraw wydajność i obsługuj przypadki brzegowe"
+      },
+      "idle": "Bezczynny",
+      "planning": "Planowanie",
+      "executing": "Wykonywanie",
+      "synthesizing": "Łączenie wyników"
+    }
   }
 }

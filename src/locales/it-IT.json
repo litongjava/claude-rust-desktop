@@ -2808,5 +2808,107 @@
       "noLimit": "Nessun limite",
       "save": "Risparmia sul budget"
     }
+  },
+  "agentPanels": {
+    "agent": {
+      "title": "Alberi di lavoro dell'agente e connessioni IDE",
+      "tabs": {
+        "worktrees": "Alberi di lavoro",
+        "agents": "Agenti",
+        "ide": "IDE"
+      },
+      "worktreeCount": "Alberi di lavoro: {count}",
+      "syncGit": "Sincronizzazione da Git",
+      "newWorktree": "Nuovo albero di lavoro",
+      "name": "Nome dell'agente",
+      "task": "Descrizione del compito",
+      "branch": "Prefisso filiale (facoltativo, predefinito: {prefix})",
+      "createWorktree": "Crea albero di lavoro",
+      "noWorktrees": "Nessun albero di lavoro ancora. Creane uno per avviare un agente parallelo.",
+      "merge": "Unisci albero di lavoro",
+      "remove": "Rimuovi l'albero di lavoro",
+      "agentCount": "Agenti: {count}",
+      "noAgents": "Nessun agente ancora. Crea un albero di lavoro con un agente per iniziare.",
+      "noTask": "Nessuna descrizione dell'attività",
+      "cancel": "Annulla agente",
+      "bridge": "Server ponte IDE",
+      "stopServer": "Arresta il server",
+      "startServer": "Avvia il server",
+      "port": "Porta",
+      "total": "Totale",
+      "connections": "Connessioni",
+      "waiting": "Nessun IDE è connesso. Installa l'estensione VS Code per connetterti.",
+      "offline": "Avviare il server bridge IDE per accettare le connessioni.",
+      "extension": "Configura l'estensione VS Code",
+      "extensionHint": "Installa l'estensione {extension} e collegala a questo indirizzo:"
+    },
+    "mcp": {
+      "title": "MCP server",
+      "intro": "Gestire i server Model Context Protocol",
+      "removeServer": "Rimuovi server {name}",
+      "addMcpServer": "Aggiungi il server MCP",
+      "example": "Esempio: {example}",
+      "arguments": "Argomenti",
+      "addArg": "Aggiungi argomento",
+      "removeArg": "Rimuovi argomento {arg}",
+      "env": "Variabili d'ambiente",
+      "varName": "Nome della variabile",
+      "value": "Valore",
+      "addEnv": "Aggiungi variabile",
+      "removeEnv": "Rimuovi variabile {name}",
+      "addServer": "Aggiungi server",
+      "serverCount": "Server configurati: {count}"
+    },
+    "swarm": {
+      "title": "Collaborazione con lo sciame",
+      "placeholder": "Descrivi l'attività su cui vuoi che lavorino gli agenti",
+      "analyzingComplexity": "Analizzare la complessità delle attività...",
+      "complexityScore": "Complessità: {score}/{max}",
+      "enterTask": "Enter un compito da analizzare",
+      "analyzing": "Analizzando...",
+      "analyze": "Analizzare e pianificare",
+      "resume": "Riprendi lo sciame",
+      "pause": "Pausa sciame",
+      "start": "Inizia lo sciame",
+      "complexity": "Complessità",
+      "score": "{score}/{max}",
+      "agentsDone": "Agenti finiti: {done}/{total}",
+      "hideAgents": "Nascondi agenti ({count})",
+      "showAgents": "Mostra agenti ({count})",
+      "breakdown": "Attività secondarie ({count})",
+      "complete": "Sciame finito",
+      "summary": "Durata: {seconds} s · Agenti: {agents} · Gettoni: {tokens}",
+      "emptyHint": "Descrivere un'attività complessa per suddividerla in attività secondarie che gli agenti possono eseguire in parallelo.",
+      "features": {
+        "analysis": "Valutare la complessità del compito",
+        "subtasks": "Suddividi l'attività in passaggi",
+        "parallel": "Esegui gli agenti in parallelo",
+        "progress": "Tieni traccia dei progressi mentre gli agenti lavorano"
+      },
+      "single": "Agente unico",
+      "agentName": "{role} #{number}",
+      "roles": {
+        "Planner": "Pianificatore",
+        "Researcher": "Ricercatore",
+        "Developer": "Sviluppatore",
+        "Reviewer": "Recensore",
+        "Writer": "Scrittore",
+        "Architect": "Architetto",
+        "Analyst": "Analista",
+        "Designer": "Designer"
+      },
+      "steps": {
+        "plan": "Analizzare i requisiti e fare un piano",
+        "research": "Raccogli informazioni per l'attività",
+        "implement": "Implementare la soluzione pianificata",
+        "test": "Testare l'implementazione",
+        "review": "Rivedi e perfeziona il risultato",
+        "optimize": "Migliora le prestazioni e gestisci i casi limite"
+      },
+      "idle": "Oziare",
+      "planning": "Pianificazione",
+      "executing": "In esecuzione",
+      "synthesizing": "Combinazione dei risultati"
+    }
   }
 }

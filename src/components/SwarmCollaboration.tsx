@@ -20,10 +20,12 @@ import {
   StopCircle
 } from 'lucide-react';
 import { multiagentWorkflowStream } from '../api';
+import { useI18n } from '../hooks/useI18n';
 
 export interface SwarmAgent {
   id: string;
   name: string;
+  number?: number;
   role: string;
   state: 'idle' | 'planning' | 'executing' | 'synthesizing' | 'completed' | 'failed';
   progress: number;
@@ -36,7 +38,8 @@ export interface SwarmAgent {
 
 export interface SubTask {
   id: string;
-  description: string;
+  description?: string;
+  step?: 'plan' | 'research' | 'implement' | 'test' | 'review' | 'optimize';
   agentId?: string;
   status: 'pending' | 'in_progress' | 'completed' | 'failed';
   progress: number;
@@ -101,7 +104,7 @@ function splitTask(task: string, complexity: number): SubTask[] {
 
   subTasks.push({
     id: `${baseId}_plan`,
-    description: 'Analyze requirements and create execution plan',
+    step: 'plan',
     status: 'pending' as const,
     progress: 0,
     dependencies: [],
@@ -110,7 +113,7 @@ function splitTask(task: string, complexity: number): SubTask[] {
   if (complexity >= 5) {
     subTasks.push({
       id: `${baseId}_research`,
-      description: 'Research and gather information for task',
+      step: 'research',
       status: 'pending' as const,
       progress: 0,
       dependencies: [`${baseId}_plan`],
@@ -119,7 +122,7 @@ function splitTask(task: string, complexity: number): SubTask[] {
 
   subTasks.push({
     id: `${baseId}_implement`,
-    description: 'Implement core solution based on plan',
+    step: 'implement',
     status: 'pending' as const,
     progress: 0,
     dependencies: complexity >= 5 ? [`${baseId}_plan`, `${baseId}_research`] : [`${baseId}_plan`],
@@ -128,7 +131,7 @@ function splitTask(task: string, complexity: number): SubTask[] {
   if (complexity >= 6) {
     subTasks.push({
       id: `${baseId}_test`,
-      description: 'Test and validate implementation',
+      step: 'test',
       status: 'pending' as const,
       progress: 0,
       dependencies: [`${baseId}_implement`],
@@ -137,7 +140,7 @@ function splitTask(task: string, complexity: number): SubTask[] {
 
   subTasks.push({
     id: `${baseId}_review`,
-    description: 'Review and polish final output',
+    step: 'review',
     status: 'pending' as const,
     progress: 0,
     dependencies: complexity >= 6 ? [`${baseId}_test`] : [`${baseId}_implement`],
@@ -146,7 +149,7 @@ function splitTask(task: string, complexity: number): SubTask[] {
   if (complexity >= 8) {
     subTasks.push({
       id: `${baseId}_optimize`,
-      description: 'Optimize performance and edge cases',
+      step: 'optimize',
       status: 'pending' as const,
       progress: 0,
       dependencies: [`${baseId}_review`],
@@ -165,6 +168,7 @@ function assignAgents(subTasks: SubTask[], complexity: number): SwarmAgent[] {
     agents.push({
       id: generateAgentId(roleConfig.role, i),
       name: `${roleConfig.role} #${i + 1}`,
+      number: i + 1,
       role: roleConfig.role,
       state: 'idle' as const,
       progress: 0,
@@ -183,7 +187,14 @@ function assignAgents(subTasks: SubTask[], complexity: number): SwarmAgent[] {
   return agents;
 }
 
+function agentLabel(agent: SwarmAgent, t: ReturnType<typeof useI18n>['t']) {
+  return agent.number === undefined ? t('agentPanels.swarm.single') : t('agentPanels.swarm.agentName', {
+    role: t(`agentPanels.swarm.roles.${agent.role}`), number: agent.number,
+  });
+}
+
 const AgentNode: React.FC<{ agent: SwarmAgent; isExpanded: boolean }> = ({ agent, isExpanded }) => {
+  const { t, locale } = useI18n();
   const stateColors: Record<string, string> = {
     idle: 'bg-gray-500',
     planning: 'bg-blue-500',
@@ -193,13 +204,13 @@ const AgentNode: React.FC<{ agent: SwarmAgent; isExpanded: boolean }> = ({ agent
     failed: 'bg-red-500',
   };
 
-  const stateLabels: Record<string, string> = {
-    idle: 'Idle',
-    planning: 'Planning',
-    executing: 'Executing',
-    synthesizing: 'Synthesizing',
-    completed: 'Completed',
-    failed: 'Failed',
+  const stateKeys: Record<SwarmAgent['state'], string> = {
+    idle: 'agentPanels.swarm.idle',
+    planning: 'agentPanels.swarm.planning',
+    executing: 'agentPanels.swarm.executing',
+    synthesizing: 'agentPanels.swarm.synthesizing',
+    completed: 'trace.statusCompleted',
+    failed: 'trace.statusFailed',
   };
 
   return (
@@ -216,12 +227,12 @@ const AgentNode: React.FC<{ agent: SwarmAgent; isExpanded: boolean }> = ({ agent
           <div className="flex-1 min-w-0">
             <div className="flex items-center gap-2">
               <span className="text-[13px] font-medium text-deepseek-text truncate">
-                {agent.name}
+                {agentLabel(agent, t)}
               </span>
               <span className={`w-2 h-2 rounded-full ${stateColors[agent.state]} ${agent.state === 'executing' ? 'animate-pulse' : ''}`} />
             </div>
             <div className="text-[11px] text-deepseek-textSecondary mt-0.5">
-              {stateLabels[agent.state]}
+              {t(stateKeys[agent.state])}
             </div>
           </div>
         </div>
@@ -243,7 +254,7 @@ const AgentNode: React.FC<{ agent: SwarmAgent; isExpanded: boolean }> = ({ agent
               />
             </div>
             <div className="text-[10px] text-deepseek-textSecondary mt-1 text-right">
-              {Math.round(agent.progress)}%
+              {t('adminPages.dashboard.percent', { value: Math.round(agent.progress) })}
             </div>
           </div>
         )}
@@ -252,12 +263,12 @@ const AgentNode: React.FC<{ agent: SwarmAgent; isExpanded: boolean }> = ({ agent
           <div className="mt-2 pt-2 border-t border-deepseek-border/50">
             <div className="grid grid-cols-2 gap-2 text-[11px]">
               <div className="text-deepseek-textSecondary">
-                <span className="text-deepseek-text">Duration</span>
-                <div>{agent.durationMs > 0 ? `${(agent.durationMs / 1000).toFixed(1)}s` : '-'}</div>
+                <span className="text-deepseek-text">{t('trace.duration')}</span>
+                <div>{agent.durationMs > 0 ? t('motion.seconds', { seconds: (agent.durationMs / 1000).toLocaleString(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 }) }) : '-'}</div>
               </div>
               <div className="text-deepseek-textSecondary">
-                <span className="text-deepseek-text">Tokens</span>
-                <div>{agent.tokensUsed > 0 ? agent.tokensUsed.toLocaleString() : '-'}</div>
+                <span className="text-deepseek-text">{t('trace.tokens')}</span>
+                <div>{agent.tokensUsed > 0 ? agent.tokensUsed.toLocaleString(locale) : '-'}</div>
               </div>
             </div>
           </div>
@@ -268,6 +279,7 @@ const AgentNode: React.FC<{ agent: SwarmAgent; isExpanded: boolean }> = ({ agent
 };
 
 const TaskNode: React.FC<{ task: SubTask; agents: SwarmAgent[] }> = ({ task, agents }) => {
+  const { t } = useI18n();
   const statusIcons: Record<string, React.ReactNode> = {
     pending: <Clock size={12} className="text-gray-400" />,
     in_progress: <Loader2 size={12} className="text-blue-400 animate-spin" />,
@@ -281,11 +293,11 @@ const TaskNode: React.FC<{ task: SubTask; agents: SwarmAgent[] }> = ({ task, age
     <div className="flex items-center gap-2 px-3 py-2 rounded-lg bg-deepseek-hover/50">
       {statusIcons[task.status]}
       <div className="flex-1 min-w-0">
-        <div className="text-[12px] text-deepseek-text truncate">{task.description}</div>
+        <div className="text-[12px] text-deepseek-text truncate">{task.step ? t(`agentPanels.swarm.steps.${task.step}`) : task.description}</div>
         {assignedAgent && (
           <div className="text-[10px] text-deepseek-textSecondary mt-0.5 flex items-center gap-1">
             <span>{assignedAgent.icon}</span>
-            <span>{assignedAgent.name}</span>
+            <span>{agentLabel(assignedAgent, t)}</span>
           </div>
         )}
       </div>
@@ -397,6 +409,7 @@ const SwarmVisualization: React.FC<{ agents: SwarmAgent[] }> = ({ agents }) => {
 };
 
 const SwarmCollaboration: React.FC = () => {
+  const { t, locale } = useI18n();
   const [inputTask, setInputTask] = useState('');
   const [session, setSession] = useState<SwarmSession | null>(null);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
@@ -429,7 +442,7 @@ const SwarmCollaboration: React.FC = () => {
 
     console.log('[Swarm] Sub-tasks generated:', subTasks.length);
     subTasks.forEach((st, i) => {
-      console.log(`[Swarm]   Sub-task [${i}]: ${st.description} (deps: ${st.dependencies.join(', ') || 'none'})`);
+      console.log(`[Swarm]   Sub-task [${i}]: ${st.description ?? st.step} (deps: ${st.dependencies.join(', ') || 'none'})`);
     });
 
     const agents: SwarmAgent[] = isComplex ? assignAgents(subTasks, complexity) : [{
@@ -646,17 +659,17 @@ const SwarmCollaboration: React.FC = () => {
     <div className="flex flex-col h-full bg-deepseek-bg">
       <div className="flex-shrink-0 p-4 border-b border-deepseek-border">
         <div className="flex items-center gap-2 mb-3">
-          <Users size={18} className="text-[#3B82F6]" />
-          <h2 className="text-[15px] font-semibold text-deepseek-text">Swarm Collaboration</h2>
-          <Sparkles size={14} className="text-[#A855F7] ml-auto" />
+          <Users size={18} className="text-accent" />
+          <h2 className="text-[15px] font-semibold text-deepseek-text">{t('agentPanels.swarm.title')}</h2>
+          <Sparkles size={14} className="text-deepseek-textSecondary ml-auto" />
         </div>
 
         <div className="relative">
           <textarea
             value={inputTask}
             onChange={(e) => setInputTask(e.target.value)}
-            placeholder="Describe a complex task for swarm collaboration..."
-            className="w-full px-3 py-2 text-[13px] bg-deepseek-input border border-deepseek-border rounded-lg text-deepseek-text placeholder:text-deepseek-textSecondary/50 focus:outline-none focus:border-[#3B82F6] resize-none"
+            placeholder={t('agentPanels.swarm.placeholder')}
+            className="field-control w-full text-[13px] resize-none"
             rows={3}
             disabled={!!session && session.status === 'running'}
           />
@@ -664,17 +677,19 @@ const SwarmCollaboration: React.FC = () => {
             <div className="flex items-center gap-2">
               <Brain size={14} className="text-deepseek-textSecondary" />
               <span className="text-[11px] text-deepseek-textSecondary">
-                {isAnalyzing ? 'Analyzing complexity...' : inputTask ? `Complexity: ${analyzeComplexity(inputTask)}/10` : 'Enter a task to analyze'}
+                {isAnalyzing ? t('agentPanels.swarm.analyzingComplexity') : inputTask
+                  ? t('agentPanels.swarm.complexityScore', { score: analyzeComplexity(inputTask), max: 10 })
+                  : t('agentPanels.swarm.enterTask')}
               </span>
             </div>
             {!session || session.status === 'completed' || session.status === 'failed' ? (
               <button
                 onClick={handleAnalyzeTask}
                 disabled={!inputTask.trim() || isAnalyzing}
-                className="px-3 py-1.5 text-[12px] font-medium text-white bg-[#3B82F6] hover:bg-[#2563EB] rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1.5"
+                className="btn btn-primary gap-1.5 text-[12px]"
               >
                 {isAnalyzing ? <Loader2 size={14} className="animate-spin" /> : <Zap size={14} />}
-                {isAnalyzing ? 'Analyzing' : 'Analyze & Plan'}
+                {t(isAnalyzing ? 'agentPanels.swarm.analyzing' : 'agentPanels.swarm.analyze')}
               </button>
             ) : (
               <div className="flex items-center gap-1.5">
@@ -683,14 +698,14 @@ const SwarmCollaboration: React.FC = () => {
                     <button
                       onClick={handlePauseSwarm}
                       className="p-1.5 text-deepseek-textSecondary hover:text-deepseek-text hover:bg-deepseek-hover rounded-md transition-colors"
-                      title={isPaused ? 'Resume' : 'Pause'}
+                      title={t(isPaused ? 'agentPanels.swarm.resume' : 'agentPanels.swarm.pause')}
                     >
                       {isPaused ? <Play size={14} /> : <Pause size={14} />}
                     </button>
                     <button
                       onClick={handleStopSwarm}
                       className="p-1.5 text-red-400 hover:text-red-300 hover:bg-red-500/10 rounded-md transition-colors"
-                      title="Stop"
+                      title={t('chat.stop')}
                     >
                       <StopCircle size={14} />
                     </button>
@@ -699,10 +714,10 @@ const SwarmCollaboration: React.FC = () => {
                 {session.status === 'planning' && (
                   <button
                     onClick={handleStartSwarm}
-                    className="px-3 py-1.5 text-[12px] font-medium text-white bg-[#10B981] hover:bg-[#059669] rounded-lg transition-colors flex items-center gap-1.5"
+                    className="btn btn-primary gap-1.5 text-[12px]"
                   >
                     <Play size={14} />
-                    Start Swarm
+                    {t('agentPanels.swarm.start')}
                   </button>
                 )}
               </div>
@@ -717,8 +732,8 @@ const SwarmCollaboration: React.FC = () => {
             <div className="flex items-center justify-between px-1">
               <div className="flex items-center gap-3">
                 <div className="flex items-center gap-1.5">
-                  <Target size={14} className="text-[#3B82F6]" />
-                  <span className="text-[12px] text-deepseek-text">Complexity</span>
+                  <Target size={14} className="text-accent" />
+                  <span className="text-[12px] text-deepseek-text">{t('agentPanels.swarm.complexity')}</span>
                 </div>
                 <div className="flex items-center gap-1">
                   {Array.from({ length: 10 }).map((_, i) => (
@@ -731,12 +746,12 @@ const SwarmCollaboration: React.FC = () => {
                     />
                   ))}
                 </div>
-                <span className="text-[12px] font-medium text-[#3B82F6]">{session.complexity}/10</span>
+                <span className="text-[12px] font-medium text-accent">{t('agentPanels.swarm.score', { score: session.complexity, max: 10 })}</span>
               </div>
               <div className="flex items-center gap-1.5">
                 <Activity size={14} className="text-deepseek-textSecondary" />
                 <span className="text-[12px] text-deepseek-textSecondary">
-                  {completedAgents}/{totalAgents} agents done
+                  {t('agentPanels.swarm.agentsDone', { done: completedAgents, total: totalAgents })}
                 </span>
               </div>
             </div>
@@ -760,7 +775,7 @@ const SwarmCollaboration: React.FC = () => {
                 className="flex items-center gap-1.5 text-[12px] text-deepseek-textSecondary hover:text-deepseek-text transition-colors mb-2"
               >
                 {showVisualization ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-                {showVisualization ? 'Hide' : 'Show'} Agents ({totalAgents})
+                {t(showVisualization ? 'agentPanels.swarm.hideAgents' : 'agentPanels.swarm.showAgents', { count: totalAgents })}
               </button>
               {showVisualization && (
                 <div className="grid grid-cols-2 gap-2">
@@ -780,8 +795,8 @@ const SwarmCollaboration: React.FC = () => {
             {session.subTasks.length > 1 && (
               <div>
                 <div className="flex items-center gap-1.5 mb-2">
-                  <Split size={14} className="text-[#A855F7]" />
-                  <span className="text-[12px] font-medium text-deepseek-text">Task Breakdown ({session.subTasks.length})</span>
+                  <Split size={14} className="text-deepseek-textSecondary" />
+                  <span className="text-[12px] font-medium text-deepseek-text">{t('agentPanels.swarm.breakdown', { count: session.subTasks.length })}</span>
                 </div>
                 <div className="space-y-1">
                   {session.subTasks.map((task, index) => (
@@ -800,12 +815,14 @@ const SwarmCollaboration: React.FC = () => {
               <div className="p-3 rounded-lg bg-emerald-500/10 border border-emerald-500/20">
                 <div className="flex items-center gap-2">
                   <CheckCircle2 size={16} className="text-emerald-400" />
-                  <span className="text-[13px] font-medium text-emerald-400">Swarm Complete</span>
+                  <span className="text-[13px] font-medium text-emerald-400">{t('agentPanels.swarm.complete')}</span>
                 </div>
                 <div className="mt-2 text-[12px] text-deepseek-textSecondary">
-                  Duration: {((session.endTime || Date.now()) - session.startTime) / 1000}s ·
-                  Agents: {totalAgents} ·
-                  Tokens: {session.agents.reduce((sum, a) => sum + a.tokensUsed, 0).toLocaleString()}
+                  {t('agentPanels.swarm.summary', {
+                    seconds: (((session.endTime || Date.now()) - session.startTime) / 1000).toLocaleString(locale),
+                    agents: totalAgents,
+                    tokens: session.agents.reduce((sum, a) => sum + a.tokensUsed, 0).toLocaleString(locale),
+                  })}
                 </div>
               </div>
             )}
@@ -817,22 +834,17 @@ const SwarmCollaboration: React.FC = () => {
         <div className="flex-1 flex items-center justify-center p-6">
           <div className="text-center max-w-xs">
             <div className="w-16 h-16 mx-auto mb-4 rounded-full bg-deepseek-hover flex items-center justify-center">
-              <Users size={28} className="text-[#3B82F6]" />
+              <Users size={28} className="text-accent" />
             </div>
-            <h3 className="text-[14px] font-medium text-deepseek-text mb-2">Swarm Collaboration</h3>
+            <h3 className="text-[14px] font-medium text-deepseek-text mb-2">{t('agentPanels.swarm.title')}</h3>
             <p className="text-[12px] text-deepseek-textSecondary leading-relaxed">
-              Enter a complex task and let multiple AI agents work together in parallel to accomplish it efficiently.
+              {t('agentPanels.swarm.emptyHint')}
             </p>
             <div className="mt-4 space-y-2 text-left">
-              {[
-                'Automatic complexity analysis',
-                'Smart task decomposition',
-                'Parallel agent execution',
-                'Real-time progress tracking',
-              ].map((feature, i) => (
-                <div key={i} className="flex items-center gap-2 text-[11px] text-deepseek-textSecondary">
-                  <ArrowRight size={12} className="text-[#3B82F6]" />
-                  <span>{feature}</span>
+              {['analysis', 'subtasks', 'parallel', 'progress'].map(feature => (
+                <div key={feature} className="flex items-center gap-2 text-[11px] text-deepseek-textSecondary">
+                  <ArrowRight size={12} className="text-accent" />
+                  <span>{t(`agentPanels.swarm.features.${feature}`)}</span>
                 </div>
               ))}
             </div>
