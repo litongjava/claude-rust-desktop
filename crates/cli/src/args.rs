@@ -815,9 +815,6 @@ pub enum ServerCommands {
         /// Continue a conversation instead of starting one.
         #[arg(long)]
         conversation: Option<String>,
-        /// Tool permission mode on the server, such as default or acceptEdits.
-        #[arg(long, value_name = "MODE")]
-        mode: Option<String>,
         /// Model for this conversation, as provider::model on the server.
         #[arg(long, value_name = "MODEL")]
         chat_model: Option<String>,

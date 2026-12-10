@@ -159,7 +159,6 @@ pub async fn run(paths: &RuntimePaths, command: &ServerCommands) -> Result<()> {
         ServerCommands::Chat {
             prompt,
             conversation,
-            mode,
             chat_model,
         } => {
             let login = saved(data_dir)
@@ -176,7 +175,6 @@ pub async fn run(paths: &RuntimePaths, command: &ServerCommands) -> Result<()> {
                 login,
                 model,
                 conversation,
-                permission_mode: mode.clone(),
             };
             command_eprintln!(
                 "Conversation {} on {}",
@@ -312,7 +310,6 @@ pub struct Chat {
     pub login: Login,
     pub model: Option<String>,
     pub conversation: String,
-    pub permission_mode: Option<String>,
 }
 
 impl Chat {
@@ -348,7 +345,6 @@ impl Chat {
                 "messages": [{"role": "user", "content": message}],
                 // Empty uses the conversation's model, then the server default.
                 "model": self.model.as_deref().unwrap_or(""),
-                "permission_mode": self.permission_mode,
             }))
             .send()
             .await
@@ -445,7 +441,7 @@ impl Chat {
             }
         } else {
             command_eprintln!(
-                "Denied {tool}: no terminal to ask. Use --mode acceptEdits to allow edits."
+                "Denied {tool}: no terminal to ask. Change the permission mode on the server's web page to allow it."
             );
             "deny"
         };
@@ -650,7 +646,6 @@ mod tests {
             login,
             model,
             conversation,
-            permission_mode: None,
         };
         let mut out = Vec::new();
         chat.turn("hi", &mut out).await.unwrap();

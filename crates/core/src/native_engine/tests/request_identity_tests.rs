@@ -377,6 +377,7 @@ fn request_identity_covers_every_model_provider_post() {
         ("core/src/native_engine/request_recording/tests.rs", "transport fixture"),
         ("core/src/tools/image_generation.rs", "provider image API, reviewed separately"),
         ("core/src/research/mod.rs", "provider research adapter, reviewed separately"),
+        ("cli/src/server_account.rs", "dc-server account API; the server adds identity"),
     ];
     fn sources(root: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
         for entry in std::fs::read_dir(root).unwrap() {
