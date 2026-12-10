@@ -2589,5 +2589,86 @@
       "platform": "platformu",
       "sampleHint": "Yerel örnek veriler gösteriliyor"
     }
+  },
+  "motion": {
+    "title": "Remotion video düzenleyici",
+    "generateTab": "Yapay zeka ile oluşturun",
+    "createTab": "Bir şablon kullanın",
+    "generateTitle": "AI ile video oluşturun",
+    "generateHint": "Animasyonunuzu açıklayın. Model, önizleyebileceğiniz ve oluşturabileceğiniz bir Remotion projesi oluşturur.",
+    "outputFolder": "Çıkış klasörü",
+    "prompt": "Animasyonunuzu açıklayın",
+    "promptExample": "Beş saniye içinde bir teknoloji şirketinin logosunu gösterin. Koyu mavi bir arka plan üzerinde, parlayan altıgeni büyütün, altına Nexus AI adını soluklaştırın ve sürüklenen mor ve camgöbeği parçacıkları ekleyin.",
+    "exampleValue": "Örnek: {value}",
+    "examples": {
+      "logo": "Koyu mavi arka plan üzerinde altın parçacıklar içeren logoyu beş saniye içinde ortaya çıkarın",
+      "product": "On saniyelik bir reklamda dönen bir 3D ürünü gösterin",
+      "transition": "Üç saniyelik buzlu cam geçişi yaratın",
+      "chart": "Bir grafiği 30 saniye boyunca çalışan bir sayaçla canlandırın",
+      "typing": "Yazılan metni, yanıp sönen imleci ve ses dalgalarını sekiz saniye boyunca canlandırın"
+    },
+    "generate": "Video oluştur",
+    "generatingCode": "Kod oluşturuluyor…",
+    "generated": "Kod oluşturuldu",
+    "generatedLines": "Oluşturulan kod satırları: {count}",
+    "projectCount": "Projeler: {count}",
+    "scanning": "Remotion projeleri taranıyor…",
+    "emptyProjects": "Remotion projesi bulunamadı",
+    "emptyProjectsHint": "Bir animasyonu tanımlayın veya ilk projenizi oluşturmak için bir şablon seçin.",
+    "needsDependencies": "Bağımlılıklar yüklü değil",
+    "installDependencies": "Bağımlılıkları yükle",
+    "viewCompositions": "Kompozisyonları görüntüle",
+    "openEditor": "VS Code'da aç",
+    "createTitle": "Remotion projesi oluşturma",
+    "targetFolder": "Hedef klasör",
+    "templates": {
+      "blank": {
+        "name": "Boş proje",
+        "description": "Minimal bir Remotion projesiyle sıfırdan başlayın."
+      },
+      "hello-world": {
+        "name": "Selam Dünya",
+        "description": "Basit bir metin animasyonuyla başlayın."
+      },
+      "logo-reveal": {
+        "name": "Logo gösterimi",
+        "description": "Animasyonlu bir logoya sahip bir marka tanıtın."
+      },
+      "react-three-fiber": {
+        "name": "3 boyutlu sahne",
+        "description": "React Three Fiber ile 3 boyutlu bir sahneyi canlandırın."
+      }
+    },
+    "emptyCompositions": "Kompozisyon bulunamadı",
+    "emptyCompositionsHint": "{file} içine {component} kaydedin, ardından yenileyin. Önizlemek için Remotion Studio'yu açın.",
+    "frameCount": "Çerçeveler: {count}",
+    "frameRate": "{fps} fps",
+    "seconds": "{seconds} sn",
+    "dimensions": "{width} × {height}",
+    "renderSettings": "İşleme ayarları",
+    "outputPreset": "Çıkış ön ayarı",
+    "customPreset": "Gelenek",
+    "customFps": "Özel kare hızı",
+    "outputFormat": "Çıkış formatı",
+    "outputPath": "Çıkış yolu",
+    "defaultPath": "Varsayılan: {path}",
+    "rendering": "Oluşturuluyor…",
+    "render": "Videoyu oluştur",
+    "saveFrame": "İlk kareyi kaydet",
+    "renderComplete": "İşleme tamamlandı",
+    "outputFile": "Çıktı: {path}",
+    "renderTime": "Oluşturma süresi: {seconds} sn",
+    "studioPort": "Stüdyo {port} numaralı bağlantı noktasında çalışıyor",
+    "errors": {
+      "generate": "Video kodu oluşturulamadı. İstemi kontrol edin ve tekrar deneyin.",
+      "write": "Oluşturulan kod kaydedilemedi. Proje klasörünün yazılabilir olup olmadığını kontrol edin ve tekrar deneyin.",
+      "generatedProject": "Proje oluşturuldu ancak kompozisyonları yüklenemedi. Oluşturulan kodu kontrol edin ve yenileyin.",
+      "create": "Proje oluşturulamadı. Hedef klasörü kontrol edip tekrar deneyin.",
+      "compositions": "Kompozisyonlar yüklenemedi. Proje bağımlılıklarını yükleyin ve tekrar deneyin.",
+      "studio": "Remotion Studio açılamadı. {port} numaralı bağlantı noktasının kullanılabilir olup olmadığını kontrol edin ve tekrar deneyin.",
+      "render": "Video oluşturulamadı. Kompozisyonu ve çıktı yolunu kontrol edip tekrar deneyin.",
+      "dependencies": "Bağımlılıklar yüklenemedi. Ağ bağlantınızı kontrol edip tekrar deneyin.",
+      "frame": "İlk kare kaydedilemedi. Çıkış klasörünün yazılabilir olup olmadığını kontrol edin ve tekrar deneyin."
+    }
   }
 }

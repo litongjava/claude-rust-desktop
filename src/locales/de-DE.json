@@ -2589,5 +2589,86 @@
       "platform": "Plattform",
       "sampleHint": "Lokale Beispieldaten werden angezeigt"
     }
+  },
+  "motion": {
+    "title": "Remotion-Videoeditor",
+    "generateTab": "Generieren Sie mit KI",
+    "createTab": "Verwenden Sie eine Vorlage",
+    "generateTitle": "Erstellen Sie ein Video mit KI",
+    "generateHint": "Beschreiben Sie Ihre Animation. Das Modell erstellt ein Remotion-Projekt, das Sie in der Vorschau anzeigen und rendern können.",
+    "outputFolder": "Ausgabeordner",
+    "prompt": "Beschreiben Sie Ihre Animation",
+    "promptExample": "Enthüllen Sie innerhalb von fünf Sekunden das Logo eines Technologieunternehmens. Vergrößern Sie auf einem dunkelblauen Hintergrund ein leuchtendes Sechseck, blenden Sie den Namen „Nexus AI“ darunter ein und fügen Sie schwebende violette und cyanfarbene Partikel hinzu.",
+    "exampleValue": "Beispiel: {value}",
+    "examples": {
+      "logo": "Enthüllen Sie innerhalb von fünf Sekunden ein Logo mit Goldpartikeln auf dunkelblauem Hintergrund",
+      "product": "Zeigen Sie ein rotierendes 3D-Produkt in einer zehn Sekunden langen Anzeige",
+      "transition": "Erstellen Sie einen drei Sekunden langen Milchglasübergang",
+      "chart": "Animieren Sie ein Diagramm mit einem laufenden Zähler für 30 Sekunden",
+      "typing": "Animieren Sie eingegebenen Text, einen blinkenden Cursor und Schallwellen acht Sekunden lang"
+    },
+    "generate": "Video generieren",
+    "generatingCode": "Code wird generiert…",
+    "generated": "Code generiert",
+    "generatedLines": "Generierte Codezeilen: {count}",
+    "projectCount": "Projekte: {count}",
+    "scanning": "Suche nach Remotion-Projekten…",
+    "emptyProjects": "Keine Remotion-Projekte gefunden",
+    "emptyProjectsHint": "Beschreiben Sie eine Animation oder wählen Sie eine Vorlage aus, um Ihr erstes Projekt zu erstellen.",
+    "needsDependencies": "Abhängigkeiten nicht installiert",
+    "installDependencies": "Abhängigkeiten installieren",
+    "viewCompositions": "Kompositionen ansehen",
+    "openEditor": "Im VS-Code öffnen",
+    "createTitle": "Erstellen Sie ein Remotion-Projekt",
+    "targetFolder": "Zielordner",
+    "templates": {
+      "blank": {
+        "name": "Leeres Projekt",
+        "description": "Beginnen Sie bei Null mit einem minimalen Remotion-Projekt."
+      },
+      "hello-world": {
+        "name": "Hallo Welt",
+        "description": "Beginnen Sie mit einer einfachen Textanimation."
+      },
+      "logo-reveal": {
+        "name": "Logo-Enthüllung",
+        "description": "Stellen Sie eine Marke mit einem animierten Logo vor."
+      },
+      "react-three-fiber": {
+        "name": "3D-Szene",
+        "description": "Animieren Sie eine 3D-Szene mit React Three Fiber."
+      }
+    },
+    "emptyCompositions": "Keine Kompositionen gefunden",
+    "emptyCompositionsHint": "Registrieren Sie einen {component} in {file} und aktualisieren Sie ihn dann. Öffnen Sie Remotion Studio, um eine Vorschau anzuzeigen.",
+    "frameCount": "Rahmen: {count}",
+    "frameRate": "{fps} fps",
+    "seconds": "{seconds} s",
+    "dimensions": "{width} × {height}",
+    "renderSettings": "Rendereinstellungen",
+    "outputPreset": "Ausgabevoreinstellung",
+    "customPreset": "Brauch",
+    "customFps": "Benutzerdefinierte Bildrate",
+    "outputFormat": "Ausgabeformat",
+    "outputPath": "Ausgabepfad",
+    "defaultPath": "Standard: {path}",
+    "rendering": "Rendern…",
+    "render": "Video rendern",
+    "saveFrame": "Speichern Sie das erste Bild",
+    "renderComplete": "Rendern abgeschlossen",
+    "outputFile": "Ausgabe: {path}",
+    "renderTime": "Renderzeit: {seconds} s",
+    "studioPort": "Studio läuft auf Port {port}",
+    "errors": {
+      "generate": "Der Videocode konnte nicht generiert werden. Überprüfen Sie die Eingabeaufforderung und versuchen Sie es erneut.",
+      "write": "Der generierte Code konnte nicht gespeichert werden. Überprüfen Sie, ob der Projektordner beschreibbar ist, und versuchen Sie es erneut.",
+      "generatedProject": "Projekt erstellt, aber seine Kompositionen konnten nicht geladen werden. Überprüfen Sie den generierten Code und aktualisieren Sie ihn.",
+      "create": "Das Projekt konnte nicht erstellt werden. Überprüfen Sie den Zielordner und versuchen Sie es erneut.",
+      "compositions": "Kompositionen konnten nicht geladen werden. Installieren Sie die Projektabhängigkeiten und versuchen Sie es erneut.",
+      "studio": "Remotion Studio konnte nicht geöffnet werden. Überprüfen Sie, ob Port {port} verfügbar ist, und versuchen Sie es erneut.",
+      "render": "Das Video konnte nicht gerendert werden. Überprüfen Sie die Zusammensetzung und den Ausgabepfad und versuchen Sie es dann erneut.",
+      "dependencies": "Abhängigkeiten konnten nicht installiert werden. Überprüfen Sie Ihre Netzwerkverbindung und versuchen Sie es erneut.",
+      "frame": "Der erste Frame konnte nicht gespeichert werden. Überprüfen Sie, ob der Ausgabeordner beschreibbar ist, und versuchen Sie es erneut."
+    }
   }
 }

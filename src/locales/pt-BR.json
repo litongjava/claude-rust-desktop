@@ -2589,5 +2589,86 @@
       "platform": "Plataforma",
       "sampleHint": "Mostrando dados de amostra locais"
     }
+  },
+  "motion": {
+    "title": "Editor de vídeo remoto",
+    "generateTab": "Gere com IA",
+    "createTab": "Use um modelo",
+    "generateTitle": "Gere um vídeo com IA",
+    "generateHint": "Descreva sua animação. O modelo cria um projeto do Remotion que você pode visualizar e renderizar.",
+    "outputFolder": "Pasta de saída",
+    "prompt": "Descreva sua animação",
+    "promptExample": "Revele o logotipo de uma empresa de tecnologia em cinco segundos. Em um fundo azul escuro, aumente um hexágono brilhante, esmaeça o nome Nexus AI abaixo dele e adicione partículas roxas e ciano flutuantes.",
+    "exampleValue": "Exemplo: {value}",
+    "examples": {
+      "logo": "Revele um logotipo durante cinco segundos com partículas douradas em um fundo azul escuro",
+      "product": "Mostre um produto 3D giratório em um anúncio de dez segundos",
+      "transition": "Crie uma transição de vidro fosco de três segundos",
+      "chart": "Animar um gráfico com um contador em execução por 30 segundos",
+      "typing": "Animar texto digitado, um cursor piscando e ondas sonoras por oito segundos"
+    },
+    "generate": "Gerar vídeo",
+    "generatingCode": "Gerando código…",
+    "generated": "Código gerado",
+    "generatedLines": "Linhas de código geradas: {count}",
+    "projectCount": "Projetos: {count}",
+    "scanning": "Procurando projetos de remoção…",
+    "emptyProjects": "Nenhum projeto de remoção encontrado",
+    "emptyProjectsHint": "Descreva uma animação ou escolha um modelo para criar seu primeiro projeto.",
+    "needsDependencies": "Dependências não instaladas",
+    "installDependencies": "Instalar dependências",
+    "viewCompositions": "Ver composições",
+    "openEditor": "Abrir no código VS",
+    "createTitle": "Crie um projeto de remoção",
+    "targetFolder": "Pasta de destino",
+    "templates": {
+      "blank": {
+        "name": "Projeto em branco",
+        "description": "Comece do zero com um projeto de Remotion mínimo."
+      },
+      "hello-world": {
+        "name": "Olá mundo",
+        "description": "Comece com uma animação de texto simples."
+      },
+      "logo-reveal": {
+        "name": "Revelação do logotipo",
+        "description": "Apresente uma marca com um logotipo animado."
+      },
+      "react-three-fiber": {
+        "name": "Cena 3D",
+        "description": "Anime uma cena 3D com React Three Fiber."
+      }
+    },
+    "emptyCompositions": "Nenhuma composição encontrada",
+    "emptyCompositionsHint": "Registre um {component} em {file} e atualize. Abra o Remotetion Studio para visualizá-lo.",
+    "frameCount": "Quadros: {count}",
+    "frameRate": "{fps}fps",
+    "seconds": "{seconds}s",
+    "dimensions": "{width} × {height}",
+    "renderSettings": "Configurações de renderização",
+    "outputPreset": "Predefinição de saída",
+    "customPreset": "Personalizado",
+    "customFps": "Taxa de quadros personalizada",
+    "outputFormat": "Formato de saída",
+    "outputPath": "Caminho de saída",
+    "defaultPath": "Padrão: {path}",
+    "rendering": "Renderizando…",
+    "render": "Renderizar vídeo",
+    "saveFrame": "Salvar o primeiro quadro",
+    "renderComplete": "Renderização concluída",
+    "outputFile": "Saída: {path}",
+    "renderTime": "Tempo de renderização: {seconds} s",
+    "studioPort": "O Studio está sendo executado na porta {port}",
+    "errors": {
+      "generate": "Não foi possível gerar o código do vídeo. Verifique o prompt e tente novamente.",
+      "write": "Não foi possível salvar o código gerado. Verifique se a pasta do projeto é gravável e tente novamente.",
+      "generatedProject": "Projeto criado, mas não foi possível carregar suas composições. Verifique o código gerado e atualize.",
+      "create": "Não foi possível criar o projeto. Verifique a pasta de destino e tente novamente.",
+      "compositions": "Não foi possível carregar as composições. Instale as dependências do projeto e tente novamente.",
+      "studio": "Não foi possível abrir o Remotetion Studio. Verifique se a porta {port} está disponível e tente novamente.",
+      "render": "Não foi possível renderizar o vídeo. Verifique a composição e o caminho de saída e tente novamente.",
+      "dependencies": "Não foi possível instalar dependências. Verifique sua conexão de rede e tente novamente.",
+      "frame": "Não foi possível salvar o primeiro quadro. Verifique se a pasta de saída é gravável e tente novamente."
+    }
   }
 }

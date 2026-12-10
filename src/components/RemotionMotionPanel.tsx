@@ -1,4 +1,5 @@
 import { getErrorMessage } from '../utils/errorHelpers';
+import { useI18n } from '../hooks/useI18n';
 import React, { useState, useEffect, useRef } from 'react';
 import {
   Video, Plus, Play, Square, FolderOpen, Download, Eye, Loader2,
@@ -28,10 +29,13 @@ interface RemotionMotionPanelProps {
 }
 
 type PanelView = 'ai-generate' | 'projects' | 'create' | 'compositions' | 'render';
+type PanelError = string | { key: string; params?: Record<string, string | number> };
+const exampleIds = ['logo', 'product', 'transition', 'chart', 'typing'];
 
 // ━━━━━━━━━━━━━━━━━ COMPONENT ━━━━━━━━━━━━━━━━━
 
 const RemotionMotionPanel: React.FC<RemotionMotionPanelProps> = ({ onRenderComplete, onOpenInStudio, initialPrompt }) => {
+  const { t } = useI18n();
   // Project state
   const [projects, setProjects] = useState<RemotionProject[]>([]);
   const [activeProject, setActiveProject] = useState<RemotionProject | null>(null);
@@ -40,7 +44,7 @@ const RemotionMotionPanel: React.FC<RemotionMotionPanelProps> = ({ onRenderCompl
   // View state
   const [view, setView] = useState<PanelView>('ai-generate');
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<PanelError | null>(null);
 
   // AI generation state
   const [aiPrompt, setAiPrompt] = useState('');
@@ -124,7 +128,7 @@ const RemotionMotionPanel: React.FC<RemotionMotionPanelProps> = ({ onRenderCompl
     setAiGenerating(false);
 
     if (!result.success) {
-      setError(result.error || 'AI 生成失败');
+      setError(result.error || { key: 'motion.errors.generate' });
       return;
     }
 
@@ -152,7 +156,7 @@ const RemotionMotionPanel: React.FC<RemotionMotionPanelProps> = ({ onRenderCompl
       // 3. Write AI-generated code
       const written = await writeGeneratedCode(project.path, code);
       if (!written) {
-        setError('代码写入失败');
+        setError({ key: 'motion.errors.write' });
         setLoading(false);
         return;
       }
@@ -171,14 +175,14 @@ const RemotionMotionPanel: React.FC<RemotionMotionPanelProps> = ({ onRenderCompl
         }
       } catch {
         // Code may need manual tweaking — proceed anyway
-        setError('项目已创建，但 composition 列表可能为空。请检查生成的代码。');
+        setError({ key: 'motion.errors.generatedProject' });
       }
 
       setView('compositions');
       setLoading(false);
       setAiPrompt('');
     } catch (e: unknown) {
-      setError(typeof e === 'string' ? e : getErrorMessage(e) || '项目创建失败');
+      setError(getErrorMessage(e, '') || { key: 'motion.errors.create' });
       setLoading(false);
     }
   };
@@ -199,7 +203,7 @@ const RemotionMotionPanel: React.FC<RemotionMotionPanelProps> = ({ onRenderCompl
       setNewProjectName('');
       setNewProjectDir('');
     } catch (e: unknown) {
-      setError(typeof e === 'string' ? e : getErrorMessage(e) || '创建项目失败');
+      setError(getErrorMessage(e, '') || { key: 'motion.errors.create' });
     } finally { setCreating(false); }
   };
 
@@ -218,7 +222,7 @@ const RemotionMotionPanel: React.FC<RemotionMotionPanelProps> = ({ onRenderCompl
       }
       setView('compositions');
     } catch (e: unknown) {
-      setError(typeof e === 'string' ? e : getErrorMessage(e) || '获取 Compositions 失败。请先安装依赖。');
+      setError(getErrorMessage(e, '') || { key: 'motion.errors.compositions' });
     } finally { setLoading(false); }
   };
 
@@ -232,11 +236,15 @@ const RemotionMotionPanel: React.FC<RemotionMotionPanelProps> = ({ onRenderCompl
       setStudioRunning(true);
       onOpenInStudio?.(project.path);
     } catch (e: unknown) {
-      setError(typeof e === 'string' ? e : getErrorMessage(e) || '启动 Studio 失败');
+      setError(getErrorMessage(e, '') || { key: 'motion.errors.studio', params: { port: studioPort } });
     } finally { setLoading(false); }
   };
 
   // ━━━━━━━━━━━━━━ RENDER ━━━━━━━━━━━━━━
+
+  const defaultOutputPath = activeProject
+    ? `${activeProject.path}\\out\\${selectedComposition}${OUTPUT_FORMATS.find(f => f.id === outputFormat)?.ext || '.mp4'}`
+    : '';
 
   const handleRender = async () => {
     if (!activeProject || !selectedComposition) return;
@@ -244,8 +252,7 @@ const RemotionMotionPanel: React.FC<RemotionMotionPanelProps> = ({ onRenderCompl
     setRenderResult(null);
     setError(null);
 
-    const outputFile = outputPath ||
-      `${activeProject.path}\\out\\${selectedComposition}${OUTPUT_FORMATS.find(f => f.id === outputFormat)?.ext || '.mp4'}`;
+    const outputFile = outputPath || defaultOutputPath;
 
     const preset = RENDER_PRESETS[selectedPreset];
     const request: RenderRequest = {
@@ -262,17 +269,15 @@ const RemotionMotionPanel: React.FC<RemotionMotionPanelProps> = ({ onRenderCompl
         onRenderComplete?.(result.output_file);
       }
     } catch (e: unknown) {
-      setError(typeof e === 'string' ? e : getErrorMessage(e) || '渲染失败');
+      setError(getErrorMessage(e, '') || { key: 'motion.errors.render' });
     } finally { setRendering(false); }
   };
 
   // ━━━━━━━━━━━━━━ STYLES ━━━━━━━━━━━━━━
 
-  const btnBase = "px-3 py-1.5 rounded-lg text-[12px] font-medium transition-colors flex items-center gap-1.5";
-  const btnPrimary = `${btnBase} bg-[#8B5CF6] text-white hover:bg-[#7C3AED] disabled:opacity-50`;
-  const btnSecondary = `${btnBase} bg-deepseek-hover text-deepseek-textSecondary hover:text-deepseek-text`;
-  const btnPink = `${btnBase} bg-[#EC4899] text-white hover:bg-[#DB2777] disabled:opacity-50`;
-  const inputClass = "w-full px-3 py-2 bg-deepseek-input border border-deepseek-border rounded-lg text-[13px] text-deepseek-text focus:outline-none focus:border-[#8B5CF6] transition-colors";
+  const btnPrimary = 'btn btn-primary h-auto px-3 py-1.5 text-[12px]';
+  const btnSecondary = 'btn btn-secondary h-auto px-3 py-1.5 text-[12px]';
+  const inputClass = 'field-control text-[13px]';
   const labelClass = "block text-[12px] text-deepseek-textSecondary mb-1.5";
 
   // ━━━━━━━━━━━━━━ RENDER ━━━━━━━━━━━━━━
@@ -282,32 +287,32 @@ const RemotionMotionPanel: React.FC<RemotionMotionPanelProps> = ({ onRenderCompl
       {/* ── Header ── */}
       <div className="flex items-center justify-between px-4 py-3 border-b border-deepseek-border flex-shrink-0">
         <div className="flex items-center gap-2">
-          <div className="w-7 h-7 rounded-lg flex items-center justify-center bg-[#EC4899]/10">
-            <Video size={15} className="text-[#EC4899]" />
+          <div className="w-7 h-7 rounded-lg flex items-center justify-center bg-deepseek-hover">
+            <Video size={15} className="text-deepseek-text" />
           </div>
-          <h2 className="text-[14px] font-semibold text-deepseek-text">Remotion 视频引擎</h2>
+          <h2 className="text-[14px] font-semibold text-deepseek-text">{t('motion.title')}</h2>
         </div>
         <div className="flex items-center gap-1">
           <button
             onClick={() => { setView('ai-generate'); setError(null); setAiGeneratedCode(''); }}
-            className={`${btnBase} ${view === 'ai-generate' ? 'bg-[#EC4899]/20 text-[#EC4899]' : 'text-deepseek-textSecondary hover:text-deepseek-text'}`}
+            className={view === 'ai-generate' ? btnPrimary : btnSecondary}
           >
             <Sparkles size={13} />
-            AI 生成
+            {t('motion.generateTab')}
           </button>
           <button
             onClick={() => { setView('projects'); setError(null); }}
-            className={`${btnBase} ${view === 'projects' ? 'bg-[#8B5CF6]/20 text-[#8B5CF6]' : 'text-deepseek-textSecondary hover:text-deepseek-text'}`}
+            className={view === 'projects' ? btnPrimary : btnSecondary}
           >
             <FolderOpen size={13} />
-            项目
+            {t('sidebar.projects')}
           </button>
           <button
             onClick={() => { setView('create'); setError(null); }}
             className={btnSecondary}
           >
             <Plus size={13} />
-            手动创建
+            {t('motion.createTab')}
           </button>
         </div>
       </div>
@@ -315,8 +320,8 @@ const RemotionMotionPanel: React.FC<RemotionMotionPanelProps> = ({ onRenderCompl
       {/* ── Error banner ── */}
       {error && (
         <div className="mx-4 mt-3 px-3 py-2 bg-red-500/10 border border-red-500/20 rounded-lg text-[12px] text-red-400 flex items-start justify-between">
-          <span className="flex-1">{error}</span>
-          <button onClick={() => setError(null)} className="p-0.5 hover:bg-red-500/20 rounded flex-shrink-0">
+          <span className="flex-1" role="alert">{typeof error === 'string' ? error : t(error.key, error.params)}</span>
+          <button onClick={() => setError(null)} className="btn btn-secondary h-auto p-0.5" aria-label={t('sidebar.dismissError')}>
             <X size={14} />
           </button>
         </div>
@@ -329,46 +334,46 @@ const RemotionMotionPanel: React.FC<RemotionMotionPanelProps> = ({ onRenderCompl
         {view === 'ai-generate' && (
           <div className="space-y-4">
             <div className="text-center py-4">
-              <div className="w-16 h-16 rounded-2xl bg-[#EC4899]/10 flex items-center justify-center mx-auto mb-3">
-                <Wand2 size={28} className="text-[#EC4899]" />
+              <div className="w-16 h-16 rounded-2xl bg-deepseek-hover flex items-center justify-center mx-auto mb-3">
+                <Wand2 size={28} className="text-deepseek-text" />
               </div>
-              <h3 className="text-[15px] font-semibold text-deepseek-text">AI 视频生成</h3>
+              <h3 className="text-[15px] font-semibold text-deepseek-text">{t('motion.generateTitle')}</h3>
               <p className="text-[12px] text-deepseek-textSecondary mt-1">
-                用自然语言描述你想要的动画，模型会生成完整的 Remotion 代码并渲染成视频
+                {t('motion.generateHint')}
               </p>
             </div>
 
             {/* Model selector */}
             <div className="flex items-center gap-2">
-              <span className="text-[11px] text-deepseek-textSecondary">模型:</span>
-              <select
+              <label htmlFor="motion-model" className="text-[11px] text-deepseek-textSecondary">{t('chatChrome.model')}</label>
+              <select id="motion-model"
                 value={aiSelectedModel}
                 onChange={e => setAiSelectedModel(e.target.value)}
-                className="px-2 py-0.5 bg-deepseek-input border border-deepseek-border rounded text-[12px] text-deepseek-text"
+                className="field-control h-auto w-auto px-2 py-0.5 text-[12px]"
               >
                 <option value="claude-sonnet-4-6">Claude Sonnet 4.6</option>
                 <option value="claude-opus-4-7">Claude Opus 4.7</option>
                 <option value="claude-3-5-sonnet-latest">Claude 3.5 Sonnet</option>
               </select>
               <div className="flex-1" />
-              <span className="text-[11px] text-deepseek-textSecondary">输出目录:</span>
-              <input
+              <label htmlFor="motion-output-folder" className="text-[11px] text-deepseek-textSecondary">{t('motion.outputFolder')}</label>
+              <input id="motion-output-folder"
                 value={aiOutputDir}
                 onChange={e => setAiOutputDir(e.target.value)}
-                className="w-48 px-2 py-0.5 bg-deepseek-input border border-deepseek-border rounded text-[12px] text-deepseek-text"
-                placeholder="C:\Users\user\remotion-projects"
+                className="field-control h-auto w-48 px-2 py-0.5 text-[12px]"
+                placeholder={t('motion.exampleValue', { value: 'C:\\Users\\user\\remotion-projects' })}
               />
             </div>
 
             {/* Prompt input */}
             <div>
-              <label className={labelClass}>描述你想要的动画</label>
+              <label htmlFor="motion-prompt" className={labelClass}>{t('motion.prompt')}</label>
               <div className="relative">
-                <textarea
+                <textarea id="motion-prompt"
                   value={aiPrompt}
                   onChange={e => setAiPrompt(e.target.value)}
-                  placeholder={'例如：做一个 5 秒的科技公司 Logo 揭示动画，背景深蓝色，中间一个发光的六边形从 0 缩放到 1 弹出入场，下方文字 "Nexus AI" 从下方淡入上移，使用紫色和青色渐变配色，加上粒子飘散效果'}
-                  className={`${inputClass} resize-none`}
+                  placeholder={t('motion.promptExample')}
+                  className={`${inputClass} h-auto resize-none`}
                   rows={4}
                   disabled={aiGenerating}
                   onKeyDown={e => {
@@ -378,27 +383,21 @@ const RemotionMotionPanel: React.FC<RemotionMotionPanelProps> = ({ onRenderCompl
                   }}
                 />
                 <div className="absolute bottom-2 right-2 text-[11px] text-deepseek-textSecondary">
-                  {aiGenerating ? '' : 'Ctrl+Enter 发送'}
+                  {!aiGenerating && t('designPage.sendHint')}
                 </div>
               </div>
             </div>
 
             {/* Quick examples */}
             <div className="flex flex-wrap gap-1.5">
-              {[
-                '5秒 Logo 揭示动画，深蓝背景，金色粒子',
-                '10秒 产品宣传片，3D 旋转产品模型',
-                '3秒 转场动画，毛玻璃模糊切换效果',
-                '30秒 数据可视化，动态图表+数字跳动',
-                '8秒 文字打字机效果，打字机光标+音波',
-              ].map((ex, i) => (
+              {exampleIds.map(id => (
                 <button
-                  key={i}
-                  onClick={() => setAiPrompt(ex)}
-                  className="px-2 py-1 text-[11px] bg-deepseek-hover text-deepseek-textSecondary hover:text-deepseek-text rounded-md transition-colors"
+                  key={id}
+                  onClick={() => setAiPrompt(t(`motion.examples.${id}`))}
+                  className="btn btn-secondary h-auto whitespace-normal px-2 py-1 text-[11px]"
                   disabled={aiGenerating}
                 >
-                  {ex}
+                  {t(`motion.examples.${id}`)}
                 </button>
               ))}
             </div>
@@ -408,17 +407,17 @@ const RemotionMotionPanel: React.FC<RemotionMotionPanelProps> = ({ onRenderCompl
               <button
                 onClick={handleAIGenerate}
                 disabled={aiGenerating || !aiPrompt.trim()}
-                className={`${btnPink} px-4 py-2 text-[13px]`}
+                className={`${btnPrimary} px-4 py-2 text-[13px]`}
               >
                 {aiGenerating ? (
-                  <><Loader2 size={14} className="animate-spin" /> 模型正在生成代码...</>
+                  <><Loader2 size={14} className="animate-spin" /> {t('motion.generatingCode')}</>
                 ) : (
-                  <><Sparkles size={14} /> 生成视频</>
+                  <><Sparkles size={14} /> {t('motion.generate')}</>
                 )}
               </button>
               {aiGenerating && (
                 <button onClick={() => { setAiGenerating(false); }} className={btnSecondary}>
-                  <Square size={12} /> 停止
+                  <Square size={12} /> {t('chat.stop')}
                 </button>
               )}
             </div>
@@ -429,7 +428,7 @@ const RemotionMotionPanel: React.FC<RemotionMotionPanelProps> = ({ onRenderCompl
                 <div className="flex items-center gap-2 mb-2">
                   <span className="w-2 h-2 rounded-full bg-green-400 animate-pulse" />
                   <span className="text-[11px] text-deepseek-textSecondary">
-                    {aiGenerating ? '模型正在生成...' : '生成完成'}
+                    {aiGenerating ? t('designPage.generating') : t('motion.generated')}
                   </span>
                 </div>
                 <pre className="text-[11px] text-deepseek-text font-mono whitespace-pre-wrap">
@@ -444,15 +443,15 @@ const RemotionMotionPanel: React.FC<RemotionMotionPanelProps> = ({ onRenderCompl
                 <div className="flex items-center justify-between mb-2">
                   <span className="text-[13px] font-medium text-green-400 flex items-center gap-1.5">
                     <Check size={14} />
-                    代码已生成 ({aiGeneratedCode.split('\n').length} 行)
+                    {t('motion.generatedLines', { count: aiGeneratedCode.split('\n').length })}
                   </span>
                   <button
                     onClick={() => handleCreateFromAI(aiGeneratedCode)}
-                    className={btnPink}
+                    className={btnPrimary}
                     disabled={loading}
                   >
                     {loading ? <Loader2 size={12} className="animate-spin" /> : <Play size={12} />}
-                    创建项目并渲染
+                    {t('sidebar.createProject')}
                   </button>
                 </div>
                 <pre className="text-[11px] text-deepseek-textSecondary font-mono max-h-32 overflow-y-auto whitespace-pre-wrap">
@@ -468,18 +467,18 @@ const RemotionMotionPanel: React.FC<RemotionMotionPanelProps> = ({ onRenderCompl
           <div className="space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="text-[15px] font-semibold text-deepseek-text">
-                项目列表 ({projects.length})
+                {t('motion.projectCount', { count: projects.length })}
               </h3>
               <button onClick={loadProjects} disabled={loading} className={btnSecondary}>
                 <RefreshCw size={13} className={loading ? 'animate-spin' : ''} />
-                刷新
+                {t('customize.refresh')}
               </button>
             </div>
 
             {loading && projects.length === 0 && (
               <div className="flex items-center justify-center py-12 text-deepseek-textSecondary">
                 <Loader2 size={20} className="animate-spin mr-2" />
-                <span className="text-[13px]">扫描 Remotion 项目...</span>
+                <span className="text-[13px]">{t('motion.scanning')}</span>
               </div>
             )}
 
@@ -488,18 +487,18 @@ const RemotionMotionPanel: React.FC<RemotionMotionPanelProps> = ({ onRenderCompl
                 <div className="w-14 h-14 rounded-2xl bg-deepseek-hover flex items-center justify-center mb-3">
                   <Video size={24} className="opacity-40" />
                 </div>
-                <p className="text-[14px] font-medium text-deepseek-text mb-1">没有找到 Remotion 项目</p>
+                <p className="text-[14px] font-medium text-deepseek-text mb-1">{t('motion.emptyProjects')}</p>
                 <p className="text-[12px] mb-4">
-                  使用 <span className="text-[#EC4899]">AI 生成</span> 自动创建，或手动创建
+                  {t('motion.emptyProjectsHint')}
                 </p>
                 <div className="flex gap-2">
-                  <button onClick={() => setView('ai-generate')} className={btnPink}>
+                  <button onClick={() => setView('ai-generate')} className={btnPrimary}>
                     <Sparkles size={13} />
-                    AI 生成
+                    {t('motion.generateTab')}
                   </button>
                   <button onClick={() => setView('create')} className={btnPrimary}>
                     <Plus size={13} />
-                    手动创建
+                    {t('motion.createTab')}
                   </button>
                 </div>
               </div>
@@ -516,7 +515,7 @@ const RemotionMotionPanel: React.FC<RemotionMotionPanelProps> = ({ onRenderCompl
                         <span className={`px-1.5 py-0.5 rounded text-[10px] font-medium ${
                           project.has_node_modules ? 'bg-green-500/10 text-green-400' : 'bg-yellow-500/10 text-yellow-400'
                         }`}>
-                          {project.has_node_modules ? '就绪' : '需安装依赖'}
+                          {project.has_node_modules ? t('livePreview.ready') : t('motion.needsDependencies')}
                         </span>
                       </div>
                     </div>
@@ -524,18 +523,18 @@ const RemotionMotionPanel: React.FC<RemotionMotionPanelProps> = ({ onRenderCompl
                       {!project.has_node_modules && (
                         <button onClick={async () => {
                           try { await remotionService.installDeps(project.path); project.has_node_modules = true; setProjects([...projects]); }
-                          catch (e: unknown) { setError(getErrorMessage(e) || '安装失败'); }
-                        }} className={btnSecondary} title="安装依赖">
+                          catch (e: unknown) { setError(getErrorMessage(e, '') || { key: 'motion.errors.dependencies' }); }
+                        }} className={btnSecondary} title={t('motion.installDependencies')}>
                           <Download size={12} />
                         </button>
                       )}
-                      <button onClick={() => handleLoadCompositions(project)} className={btnSecondary} title="Compositions">
+                      <button onClick={() => handleLoadCompositions(project)} className={btnSecondary} title={t('motion.viewCompositions')}>
                         <Film size={12} />
                       </button>
-                      <button onClick={() => handleStartStudio(project)} className={btnSecondary} title="Studio">
+                      <button onClick={() => handleStartStudio(project)} className={btnSecondary} title={t('designPage.openRemotion')}>
                         <Monitor size={12} />
                       </button>
-                      <button onClick={() => remotionService.openInEditor(project.path)} className={btnSecondary} title="VS Code">
+                      <button onClick={() => remotionService.openInEditor(project.path)} className={btnSecondary} title={t('motion.openEditor')}>
                         <ExternalLink size={12} />
                       </button>
                     </div>
@@ -549,32 +548,32 @@ const RemotionMotionPanel: React.FC<RemotionMotionPanelProps> = ({ onRenderCompl
         {/* ════════════════ CREATE VIEW ════════════════ */}
         {view === 'create' && (
           <div className="space-y-4">
-            <h3 className="text-[15px] font-semibold text-deepseek-text">手动创建 Remotion 项目</h3>
+            <h3 className="text-[15px] font-semibold text-deepseek-text">{t('motion.createTitle')}</h3>
 
             <div>
-              <label className={labelClass}>项目名称</label>
-              <input value={newProjectName} onChange={e => setNewProjectName(e.target.value)}
-                placeholder="my-remotion-video" className={inputClass} />
+              <label htmlFor="motion-project-name" className={labelClass}>{t('projectDialogs.name')}</label>
+              <input id="motion-project-name" value={newProjectName} onChange={e => setNewProjectName(e.target.value)}
+                placeholder={t('motion.exampleValue', { value: 'my-remotion-video' })} className={inputClass} />
             </div>
 
             <div>
-              <label className={labelClass}>目标目录</label>
-              <input value={newProjectDir} onChange={e => setNewProjectDir(e.target.value)}
-                placeholder="C:\Users\user\projects" className={inputClass} />
+              <label htmlFor="motion-target-folder" className={labelClass}>{t('motion.targetFolder')}</label>
+              <input id="motion-target-folder" value={newProjectDir} onChange={e => setNewProjectDir(e.target.value)}
+                placeholder={t('motion.exampleValue', { value: 'C:\\Users\\user\\projects' })} className={inputClass} />
             </div>
 
             <div>
-              <label className={labelClass}>模板</label>
+              <label className={labelClass}>{t('services.project.template')}</label>
               <div className="grid grid-cols-2 gap-2">
                 {REMOTION_TEMPLATES.map(tpl => (
                   <button key={tpl.id} onClick={() => setSelectedTemplate(tpl.id)}
-                    className={`p-3 rounded-lg border text-left transition-all ${
+                    className={`btn btn-secondary block h-auto whitespace-normal p-3 text-left ${
                       selectedTemplate === tpl.id
-                        ? 'border-[#8B5CF6] bg-[#8B5CF6]/10'
+                        ? 'border-accent bg-deepseek-hover'
                         : 'border-deepseek-border hover:border-deepseek-textSecondary/30'
                     }`}>
-                    <p className="text-[13px] font-medium text-deepseek-text">{tpl.name}</p>
-                    <p className="text-[11px] text-deepseek-textSecondary mt-0.5">{tpl.description}</p>
+                    <p className="text-[13px] font-medium text-deepseek-text">{t(`motion.templates.${tpl.id}.name`)}</p>
+                    <p className="text-[11px] text-deepseek-textSecondary mt-0.5">{t(`motion.templates.${tpl.id}.description`)}</p>
                   </button>
                 ))}
               </div>
@@ -585,9 +584,9 @@ const RemotionMotionPanel: React.FC<RemotionMotionPanelProps> = ({ onRenderCompl
                 disabled={creating || !newProjectName.trim() || !newProjectDir.trim()}
                 className={btnPrimary}>
                 {creating ? <Loader2 size={13} className="animate-spin" /> : <Plus size={13} />}
-                {creating ? '创建中...' : '创建项目'}
+                {creating ? t('projectDialogs.creating') : t('sidebar.createProject')}
               </button>
-              <button onClick={() => setView('projects')} className={btnSecondary}>取消</button>
+              <button onClick={() => setView('projects')} className={btnSecondary}>{t('common.cancel')}</button>
             </div>
           </div>
         )}
@@ -602,9 +601,9 @@ const RemotionMotionPanel: React.FC<RemotionMotionPanelProps> = ({ onRenderCompl
               </div>
               <div className="flex items-center gap-1">
                 <button onClick={() => handleStartStudio(activeProject)} className={btnSecondary}>
-                  <Play size={12} /> Studio
+                  <Play size={12} /> {t('designPage.openRemotion')}
                 </button>
-                <button onClick={() => handleLoadCompositions(activeProject)} className={btnSecondary}>
+                <button onClick={() => handleLoadCompositions(activeProject)} className={btnSecondary} aria-label={t('customize.refresh')}>
                   <RefreshCw size={12} className={loading ? 'animate-spin' : ''} />
                 </button>
               </div>
@@ -612,9 +611,9 @@ const RemotionMotionPanel: React.FC<RemotionMotionPanelProps> = ({ onRenderCompl
 
             {compositions.length === 0 ? (
               <div className="p-4 bg-yellow-500/5 border border-yellow-500/20 rounded-lg text-center">
-                <p className="text-[13px] text-yellow-400">没有找到 Compositions</p>
+                <p className="text-[13px] text-yellow-400">{t('motion.emptyCompositions')}</p>
                 <p className="text-[11px] text-deepseek-textSecondary mt-1">
-                  确认 src/Root.tsx 中包含 &lt;Composition&gt; 注册，然后重新生成。你可以点击 Studio 查看。
+                  {t('motion.emptyCompositionsHint', { component: '<Composition>', file: 'src/Root.tsx' })}
                 </p>
               </div>
             ) : (
@@ -622,21 +621,21 @@ const RemotionMotionPanel: React.FC<RemotionMotionPanelProps> = ({ onRenderCompl
                 <div className="space-y-2">
                   {compositions.map(comp => (
                     <button key={comp.id} onClick={() => { setSelectedComposition(comp.id); setFps(comp.fps); }}
-                      className={`w-full p-3 rounded-lg border text-left transition-all ${
+                      className={`btn btn-secondary block h-auto w-full whitespace-normal p-3 text-left ${
                         selectedComposition === comp.id
-                          ? 'border-[#8B5CF6] bg-[#8B5CF6]/10'
+                          ? 'border-accent bg-deepseek-hover'
                           : 'border-deepseek-border hover:border-deepseek-textSecondary/30'
                       }`}>
                       <div className="flex items-center justify-between">
                         <p className="text-[13px] font-medium text-deepseek-text">{comp.id}</p>
                         <span className="text-[10px] text-deepseek-textSecondary bg-deepseek-hover px-1.5 py-0.5 rounded">
-                          {comp.width}×{comp.height}
+                          {t('motion.dimensions', { width: comp.width, height: comp.height })}
                         </span>
                       </div>
                       <div className="flex items-center gap-3 mt-1 text-[11px] text-deepseek-textSecondary">
-                        <span>{comp.duration_in_frames} 帧</span>
-                        <span>{comp.fps} fps</span>
-                        <span>{(comp.duration_in_frames / comp.fps).toFixed(1)} 秒</span>
+                        <span>{t('motion.frameCount', { count: comp.duration_in_frames })}</span>
+                        <span>{t('motion.frameRate', { fps: comp.fps })}</span>
+                        <span>{t('motion.seconds', { seconds: (comp.duration_in_frames / comp.fps).toFixed(1) })}</span>
                       </div>
                     </button>
                   ))}
@@ -645,19 +644,17 @@ const RemotionMotionPanel: React.FC<RemotionMotionPanelProps> = ({ onRenderCompl
                 {/* ── Render controls ── */}
                 <div className="p-4 bg-deepseek-input border border-deepseek-border rounded-lg space-y-3">
                   <h4 className="text-[13px] font-semibold text-deepseek-text flex items-center gap-2">
-                    <Settings size={13} /> 渲染设置
+                    <Settings size={13} /> {t('motion.renderSettings')}
                   </h4>
 
                   <div>
-                    <label className={labelClass}>输出预设</label>
+                    <label className={labelClass}>{t('motion.outputPreset')}</label>
                     <div className="flex flex-wrap gap-1.5">
                       {RENDER_PRESETS.map((preset, i) => (
                         <button key={preset.label} onClick={() => setSelectedPreset(i)}
-                          className={`px-2.5 py-1 rounded text-[11px] font-medium transition-colors ${
-                            selectedPreset === i
-                              ? 'bg-[#8B5CF6] text-white'
-                              : 'bg-deepseek-hover text-deepseek-textSecondary hover:text-deepseek-text'
-                          }`}>{preset.label}</button>
+                          className={`${selectedPreset === i ? btnPrimary : btnSecondary} px-2.5 py-1 text-[11px]`}>
+                          {preset.label === 'Custom' ? t('motion.customPreset') : preset.label}
+                        </button>
                       ))}
                     </div>
                   </div>
@@ -666,49 +663,45 @@ const RemotionMotionPanel: React.FC<RemotionMotionPanelProps> = ({ onRenderCompl
                     <label className="flex items-center gap-1.5 text-[12px] text-deepseek-textSecondary">
                       <input type="checkbox" checked={useCustomFps}
                         onChange={e => setUseCustomFps(e.target.checked)} className="rounded" />
-                      自定义 FPS
+                      {t('motion.customFps')}
                     </label>
                     {useCustomFps && (
                       <input type="number" value={fps} onChange={e => setFps(Number(e.target.value))}
-                        className="w-20 px-2 py-1 bg-deepseek-input border border-deepseek-border rounded text-[12px] text-deepseek-text"
+                        aria-label={t('motion.customFps')} className="field-control h-auto w-20 px-2 py-1 text-[12px]"
                         min={1} max={120} />
                     )}
                   </div>
 
                   <div>
-                    <label className={labelClass}>输出格式</label>
+                    <label className={labelClass}>{t('motion.outputFormat')}</label>
                     <div className="flex gap-1.5">
                       {OUTPUT_FORMATS.map(fmt => (
                         <button key={fmt.id} onClick={() => setOutputFormat(fmt.id)}
-                          className={`px-3 py-1 rounded text-[11px] font-medium transition-colors ${
-                            outputFormat === fmt.id
-                              ? 'bg-[#8B5CF6] text-white'
-                              : 'bg-deepseek-hover text-deepseek-textSecondary hover:text-deepseek-text'
-                          }`}>{fmt.label}</button>
+                          className={`${outputFormat === fmt.id ? btnPrimary : btnSecondary} py-1 text-[11px]`}>{fmt.label}</button>
                       ))}
                     </div>
                   </div>
 
                   <div>
-                    <label className={labelClass}>输出路径</label>
-                    <input value={outputPath} onChange={e => setOutputPath(e.target.value)}
-                      placeholder={`${activeProject.path}\\out\\${selectedComposition}.mp4`}
+                    <label htmlFor="motion-output-path" className={labelClass}>{t('motion.outputPath')}</label>
+                    <input id="motion-output-path" value={outputPath} onChange={e => setOutputPath(e.target.value)}
+                      placeholder={t('motion.defaultPath', { path: defaultOutputPath })}
                       className={inputClass} />
                   </div>
 
                   <div className="flex gap-2 pt-1">
-                    <button onClick={handleRender} disabled={rendering || !selectedComposition} className={btnPink}>
+                    <button onClick={handleRender} disabled={rendering || !selectedComposition} className={btnPrimary}>
                       {rendering ? <Loader2 size={13} className="animate-spin" /> : <Zap size={13} />}
-                      {rendering ? '渲染中...' : '开始渲染'}
+                      {rendering ? t('motion.rendering') : t('motion.render')}
                     </button>
                     <button onClick={async () => {
                       if (!activeProject || !selectedComposition) return;
                       try {
                         const stillPath = `${activeProject.path}\\out\\${selectedComposition}_frame.png`;
                         await remotionService.still(activeProject.path, selectedComposition, stillPath, 0);
-                      } catch (e: unknown) { setError(getErrorMessage(e) || '截图失败'); }
+                      } catch (e: unknown) { setError(getErrorMessage(e, '') || { key: 'motion.errors.frame' }); }
                     }} className={btnSecondary}>
-                      <Image size={13} /> 帧截图
+                      <Image size={13} /> {t('motion.saveFrame')}
                     </button>
                   </div>
 
@@ -721,13 +714,13 @@ const RemotionMotionPanel: React.FC<RemotionMotionPanelProps> = ({ onRenderCompl
                       <div className="flex items-center gap-2">
                         {renderResult.success ? <Check size={14} className="text-green-400" /> : <X size={14} className="text-red-400" />}
                         <span className={`text-[13px] font-medium ${renderResult.success ? 'text-green-400' : 'text-red-400'}`}>
-                          {renderResult.success ? '渲染完成' : '渲染失败'}
+                          {renderResult.success ? t('motion.renderComplete') : t('motion.errors.render')}
                         </span>
                       </div>
                       {renderResult.success && (
                         <div className="mt-2 text-[12px] text-deepseek-textSecondary space-y-0.5">
-                          <p>输出: {renderResult.output_file}</p>
-                          <p>耗时: {renderResult.duration_secs.toFixed(1)} 秒</p>
+                          <p>{t('motion.outputFile', { path: renderResult.output_file })}</p>
+                          <p>{t('motion.renderTime', { seconds: renderResult.duration_secs.toFixed(1) })}</p>
                         </div>
                       )}
                       {renderResult.error && (
@@ -748,10 +741,10 @@ const RemotionMotionPanel: React.FC<RemotionMotionPanelProps> = ({ onRenderCompl
       {/* ── Footer ── */}
       <div className="px-4 py-2 border-t border-deepseek-border bg-deepseek-surface flex items-center justify-between flex-shrink-0">
         <span className="text-[11px] text-deepseek-textSecondary">
-          {studioRunning ? `Studio: :${studioPort}` : 'Ready'}
+          {studioRunning ? t('motion.studioPort', { port: studioPort }) : t('livePreview.ready')}
         </span>
         <span className="text-[11px] text-deepseek-textSecondary">
-          {projects.length} project{projects.length !== 1 ? 's' : ''}
+          {t('motion.projectCount', { count: projects.length })}
         </span>
       </div>
     </div>

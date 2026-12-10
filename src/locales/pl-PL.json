@@ -2589,5 +2589,86 @@
       "platform": "Platforma",
       "sampleHint": "Wyświetlanie lokalnych przykładowych danych"
     }
+  },
+  "motion": {
+    "title": "Edytor wideo Remotion",
+    "generateTab": "Generuj za pomocą sztucznej inteligencji",
+    "createTab": "Użyj szablonu",
+    "generateTitle": "Wygeneruj wideo za pomocą sztucznej inteligencji",
+    "generateHint": "Opisz swoją animację. Model tworzy projekt Remotion, który można wyświetlić i wyrenderować.",
+    "outputFolder": "Folder wyjściowy",
+    "prompt": "Opisz swoją animację",
+    "promptExample": "Ujawniaj logo firmy technologicznej w ciągu pięciu sekund. Na ciemnoniebieskim tle powiększ świecący sześciokąt, przyciemnij nazwę Nexus AI pod nim i dodaj dryfujące fioletowe i cyjanowe cząsteczki.",
+    "exampleValue": "Przykład: {value}",
+    "examples": {
+      "logo": "Odsłoń logo w ciągu pięciu sekund za pomocą złotych cząstek na ciemnoniebieskim tle",
+      "product": "Pokaż obracający się produkt 3D w dziesięciosekundowej reklamie",
+      "transition": "Utwórz trzysekundowe przejście z matowego szkła",
+      "chart": "Animuj wykres za pomocą działającego licznika przez 30 sekund",
+      "typing": "Animuj wpisany tekst, migający kursor i fale dźwiękowe przez osiem sekund"
+    },
+    "generate": "Wygeneruj wideo",
+    "generatingCode": "Generuję kod…",
+    "generated": "Wygenerowano kod",
+    "generatedLines": "Wygenerowane linie kodu: {count}",
+    "projectCount": "Projekty: {count}",
+    "scanning": "Skanowanie w poszukiwaniu projektów Remotion…",
+    "emptyProjects": "Nie znaleziono projektów Remotion",
+    "emptyProjectsHint": "Opisz animację lub wybierz szablon, aby stworzyć swój pierwszy projekt.",
+    "needsDependencies": "Zależności nie zostały zainstalowane",
+    "installDependencies": "Zainstaluj zależności",
+    "viewCompositions": "Zobacz kompozycje",
+    "openEditor": "Otwórz w kodzie VS",
+    "createTitle": "Utwórz projekt Remotion",
+    "targetFolder": "Folder docelowy",
+    "templates": {
+      "blank": {
+        "name": "Pusty projekt",
+        "description": "Zacznij od zera z minimalnym projektem Remotion."
+      },
+      "hello-world": {
+        "name": "Witaj świecie",
+        "description": "Zacznij od prostej animacji tekstu."
+      },
+      "logo-reveal": {
+        "name": "Ujawnienie logo",
+        "description": "Przedstaw markę za pomocą animowanego logo."
+      },
+      "react-three-fiber": {
+        "name": "Scena 3D",
+        "description": "Animuj scenę 3D za pomocą React Three Fibre."
+      }
+    },
+    "emptyCompositions": "Nie znaleziono kompozycji",
+    "emptyCompositionsHint": "Zarejestruj {component} w {file}, a następnie odśwież. Otwórz Remotion Studio, aby wyświetlić jego podgląd.",
+    "frameCount": "Ramki: {count}",
+    "frameRate": "{fps} kl./s",
+    "seconds": "{seconds} s",
+    "dimensions": "{width} × {height}",
+    "renderSettings": "Ustawienia renderowania",
+    "outputPreset": "Wstępnie ustawione wyjście",
+    "customPreset": "Zwyczaj",
+    "customFps": "Niestandardowa liczba klatek na sekundę",
+    "outputFormat": "Format wyjściowy",
+    "outputPath": "Ścieżka wyjściowa",
+    "defaultPath": "Wartość domyślna: {path}",
+    "rendering": "Wykonanie…",
+    "render": "Renderuj wideo",
+    "saveFrame": "Zapisz pierwszą klatkę",
+    "renderComplete": "Renderowanie ukończone",
+    "outputFile": "Dane wyjściowe: {path}",
+    "renderTime": "Czas renderowania: {seconds} s",
+    "studioPort": "Studio działa na porcie {port}",
+    "errors": {
+      "generate": "Nie można wygenerować kodu wideo. Sprawdź monit i spróbuj ponownie.",
+      "write": "Nie można zapisać wygenerowanego kodu. Sprawdź, czy folder projektu umożliwia zapis i spróbuj ponownie.",
+      "generatedProject": "Projekt został utworzony, ale nie udało się wczytać jego kompozycji. Sprawdź wygenerowany kod i odśwież.",
+      "create": "Nie można utworzyć projektu. Sprawdź folder docelowy i spróbuj ponownie.",
+      "compositions": "Nie udało się wczytać kompozycji. Zainstaluj zależności projektu i spróbuj ponownie.",
+      "studio": "Nie można otworzyć Remotion Studio. Sprawdź, czy port {port} jest dostępny i spróbuj ponownie.",
+      "render": "Nie udało się wyrenderować wideo. Sprawdź kompozycję i ścieżkę wyjściową, a następnie spróbuj ponownie.",
+      "dependencies": "Nie można zainstalować zależności. Sprawdź połączenie sieciowe i spróbuj ponownie.",
+      "frame": "Nie można zapisać pierwszej klatki. Sprawdź, czy folder wyjściowy umożliwia zapis i spróbuj ponownie."
+    }
   }
 }

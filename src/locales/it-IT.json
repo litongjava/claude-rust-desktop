@@ -2589,5 +2589,86 @@
       "platform": "Piattaforma",
       "sampleHint": "Visualizzazione dei dati del campione locale"
     }
+  },
+  "motion": {
+    "title": "Editor video di rimozione",
+    "generateTab": "Genera con l'intelligenza artificiale",
+    "createTab": "Utilizza un modello",
+    "generateTitle": "Genera un video con l'intelligenza artificiale",
+    "generateHint": "Descrivi la tua animazione. Il modello crea un progetto di rimozione di cui è possibile visualizzare l'anteprima e il rendering.",
+    "outputFolder": "Cartella di output",
+    "prompt": "Descrivi la tua animazione",
+    "promptExample": "Rivela il logo di un'azienda tecnologica in cinque secondi. Su uno sfondo blu scuro, ingrandisci un esagono luminoso, aggiungi il nome Nexus AI sotto di esso e aggiungi particelle viola e ciano vaganti.",
+    "exampleValue": "Esempio: {value}",
+    "examples": {
+      "logo": "Rivela un logo in cinque secondi con particelle dorate su uno sfondo blu scuro",
+      "product": "Mostra un prodotto 3D rotante in un annuncio di dieci secondi",
+      "transition": "Crea una transizione di vetro smerigliato di tre secondi",
+      "chart": "Animare un grafico con un contatore corrente per 30 secondi",
+      "typing": "Anima il testo digitato, un cursore lampeggiante e le onde sonore per otto secondi"
+    },
+    "generate": "Genera video",
+    "generatingCode": "Generazione del codice…",
+    "generated": "Codice generato",
+    "generatedLines": "Righe di codice generate: {count}",
+    "projectCount": "Progetti: {count}",
+    "scanning": "Scansione per progetti di rimozione…",
+    "emptyProjects": "Nessun progetto di rimozione trovato",
+    "emptyProjectsHint": "Descrivi un'animazione o scegli un modello per creare il tuo primo progetto.",
+    "needsDependencies": "Dipendenze non installate",
+    "installDependencies": "Installa le dipendenze",
+    "viewCompositions": "Visualizza composizioni",
+    "openEditor": "Apri in VS Code",
+    "createTitle": "Crea un progetto di rimozione",
+    "targetFolder": "Cartella di destinazione",
+    "templates": {
+      "blank": {
+        "name": "Progetto vuoto",
+        "description": "Inizia da zero con un progetto di rimozione minimo."
+      },
+      "hello-world": {
+        "name": "Ciao mondo",
+        "description": "Inizia con una semplice animazione di testo."
+      },
+      "logo-reveal": {
+        "name": "Rivelazione del logo",
+        "description": "Presenta un marchio con un logo animato."
+      },
+      "react-three-fiber": {
+        "name": "Scena 3D",
+        "description": "Anima una scena 3D con React Three Fiber."
+      }
+    },
+    "emptyCompositions": "Nessuna composizione trovata",
+    "emptyCompositionsHint": "Registra un {component} in {file}, quindi aggiorna. Apri Remotion Studio per visualizzarne l'anteprima.",
+    "frameCount": "Cornici: {count}",
+    "frameRate": "{fps} fps",
+    "seconds": "{seconds}s",
+    "dimensions": "{width} × {height}",
+    "renderSettings": "Impostazioni di rendering",
+    "outputPreset": "Preimpostazione dell'uscita",
+    "customPreset": "Costume",
+    "customFps": "Frequenza fotogrammi personalizzata",
+    "outputFormat": "Formato di uscita",
+    "outputPath": "Percorso di uscita",
+    "defaultPath": "Predefinito: {path}",
+    "rendering": "Rendering...",
+    "render": "Renderizza il video",
+    "saveFrame": "Salva il primo fotogramma",
+    "renderComplete": "Rendering completo",
+    "outputFile": "Uscita: {path}",
+    "renderTime": "Tempo di rendering: {seconds} s",
+    "studioPort": "Studio è in esecuzione sulla porta {port}",
+    "errors": {
+      "generate": "Impossibile generare il codice video. Controlla la richiesta e riprova.",
+      "write": "Impossibile salvare il codice generato. Verifica che la cartella del progetto sia scrivibile e riprova.",
+      "generatedProject": "Progetto creato, ma non è stato possibile caricare le sue composizioni. Controlla il codice generato e aggiorna.",
+      "create": "Impossibile creare il progetto. Controlla la cartella di destinazione e riprova.",
+      "compositions": "Impossibile caricare le composizioni. Installa le dipendenze del progetto e riprova.",
+      "studio": "Impossibile aprire Remotion Studio. Verifica che la porta {port} sia disponibile e riprova.",
+      "render": "Impossibile eseguire il rendering del video. Controlla la composizione e il percorso di output, quindi riprova.",
+      "dependencies": "Impossibile installare le dipendenze. Controlla la connessione di rete e riprova.",
+      "frame": "Impossibile salvare il primo fotogramma. Verifica che la cartella di output sia scrivibile e riprova."
+    }
   }
 }

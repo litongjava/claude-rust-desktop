@@ -2589,5 +2589,86 @@
       "platform": "Platform",
       "sampleHint": "Menampilkan data sampel lokal"
     }
+  },
+  "motion": {
+    "title": "Editor video remot",
+    "generateTab": "Hasilkan dengan AI",
+    "createTab": "Gunakan templat",
+    "generateTitle": "Hasilkan video dengan AI",
+    "generateHint": "Jelaskan animasi Anda. Model ini membuat proyek Remotion yang dapat Anda pratinjau dan render.",
+    "outputFolder": "Folder keluaran",
+    "prompt": "Jelaskan animasi Anda",
+    "promptExample": "Tampilkan logo perusahaan teknologi dalam waktu lima detik. Pada latar belakang biru tua, perbesar segi enam bercahaya, pudarkan nama Nexus AI di bawahnya, dan tambahkan partikel ungu dan sian yang melayang.",
+    "exampleValue": "Contoh: {value}",
+    "examples": {
+      "logo": "Tampilkan logo selama lima detik dengan partikel emas dengan latar belakang biru tua",
+      "product": "Tampilkan produk 3D berputar dalam iklan sepuluh detik",
+      "transition": "Buat transisi kaca buram tiga detik",
+      "chart": "Menganimasikan bagan dengan penghitung berjalan selama 30 detik",
+      "typing": "Menganimasikan teks yang diketik, kursor berkedip, dan gelombang suara selama delapan detik"
+    },
+    "generate": "Hasilkan video",
+    "generatingCode": "Menghasilkan kode…",
+    "generated": "Kode dihasilkan",
+    "generatedLines": "Baris kode yang dihasilkan: {count}",
+    "projectCount": "Proyek: {count}",
+    "scanning": "Memindai proyek Remotion…",
+    "emptyProjects": "Tidak ada proyek Remotion yang ditemukan",
+    "emptyProjectsHint": "Jelaskan animasi atau pilih template untuk membuat proyek pertama Anda.",
+    "needsDependencies": "Dependensi tidak diinstal",
+    "installDependencies": "Instal dependensi",
+    "viewCompositions": "Lihat komposisi",
+    "openEditor": "Buka di VS Code",
+    "createTitle": "Buat proyek Remotion",
+    "targetFolder": "Folder tujuan",
+    "templates": {
+      "blank": {
+        "name": "Proyek kosong",
+        "description": "Mulailah dari awal dengan proyek Remotion minimal."
+      },
+      "hello-world": {
+        "name": "Halo dunia",
+        "description": "Mulailah dengan animasi teks sederhana."
+      },
+      "logo-reveal": {
+        "name": "Pengungkapan logo",
+        "description": "Perkenalkan merek dengan logo animasi."
+      },
+      "react-three-fiber": {
+        "name": "Adegan 3D",
+        "description": "Menganimasikan adegan 3D dengan React Three Fiber."
+      }
+    },
+    "emptyCompositions": "Tidak ada komposisi yang ditemukan",
+    "emptyCompositionsHint": "Daftarkan {component} di {file}, lalu segarkan. Buka Remotion Studio untuk mempratinjaunya.",
+    "frameCount": "Bingkai: {count}",
+    "frameRate": "{fps} fps",
+    "seconds": "{seconds} dtk",
+    "dimensions": "{width} × {height}",
+    "renderSettings": "Pengaturan render",
+    "outputPreset": "Preset keluaran",
+    "customPreset": "Kebiasaan",
+    "customFps": "Kecepatan bingkai khusus",
+    "outputFormat": "Format keluaran",
+    "outputPath": "Jalur keluaran",
+    "defaultPath": "Bawaan: {path}",
+    "rendering": "Merender…",
+    "render": "Merender video",
+    "saveFrame": "Simpan bingkai pertama",
+    "renderComplete": "Render selesai",
+    "outputFile": "Keluaran: {path}",
+    "renderTime": "Waktu rendering: {seconds} dtk",
+    "studioPort": "Studio berjalan pada port {port}",
+    "errors": {
+      "generate": "Tidak dapat membuat kode video. Periksa perintahnya dan coba lagi.",
+      "write": "Tidak dapat menyimpan kode yang dihasilkan. Periksa apakah folder proyek dapat ditulis dan coba lagi.",
+      "generatedProject": "Proyek dibuat, namun komposisinya tidak dapat dimuat. Periksa kode yang dihasilkan dan segarkan.",
+      "create": "Tidak dapat membuat proyek. Periksa folder tujuan dan coba lagi.",
+      "compositions": "Tidak dapat memuat komposisi. Instal dependensi proyek dan coba lagi.",
+      "studio": "Tidak dapat membuka Remotion Studio. Periksa apakah port {port} tersedia dan coba lagi.",
+      "render": "Tidak dapat merender video. Periksa komposisi dan jalur keluaran, lalu coba lagi.",
+      "dependencies": "Tidak dapat menginstal dependensi. Periksa koneksi jaringan Anda dan coba lagi.",
+      "frame": "Tidak dapat menyimpan frame pertama. Periksa apakah folder keluaran dapat ditulis dan coba lagi."
+    }
   }
 }

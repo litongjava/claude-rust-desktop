@@ -2589,5 +2589,86 @@
       "platform": "Plate-forme",
       "sampleHint": "Affichage d'exemples de données locales"
     }
+  },
+  "motion": {
+    "title": "Éditeur vidéo Remotion",
+    "generateTab": "Générer avec l'IA",
+    "createTab": "Utiliser un modèle",
+    "generateTitle": "Générer une vidéo avec l'IA",
+    "generateHint": "Décrivez votre animation. Le modèle crée un projet Remotion que vous pouvez prévisualiser et restituer.",
+    "outputFolder": "Dossier de sortie",
+    "prompt": "Décrivez votre animation",
+    "promptExample": "Révélez le logo d’une entreprise technologique en cinq secondes. Sur un fond bleu foncé, agrandissez un hexagone lumineux, estompez le nom Nexus AI en dessous et ajoutez des particules violettes et cyan à la dérive.",
+    "exampleValue": "Exemple : {value}",
+    "examples": {
+      "logo": "Révélez un logo en cinq secondes avec des particules d'or sur fond bleu foncé",
+      "product": "Afficher un produit 3D en rotation dans une publicité de dix secondes",
+      "transition": "Créez une transition de verre dépoli de trois secondes",
+      "chart": "Animer un graphique avec un compteur courant pendant 30 secondes",
+      "typing": "Animez du texte tapé, un curseur clignotant et des ondes sonores pendant huit secondes"
+    },
+    "generate": "Générer une vidéo",
+    "generatingCode": "Génération de code…",
+    "generated": "Code généré",
+    "generatedLines": "Lignes de code générées : {count}",
+    "projectCount": "Projets : {count}",
+    "scanning": "Recherche de projets Remotion…",
+    "emptyProjects": "Aucun projet Remotion trouvé",
+    "emptyProjectsHint": "Décrivez une animation ou choisissez un modèle pour créer votre premier projet.",
+    "needsDependencies": "Dépendances non installées",
+    "installDependencies": "Installer les dépendances",
+    "viewCompositions": "Voir les compositions",
+    "openEditor": "Ouvrir dans VS Code",
+    "createTitle": "Créer un projet Remotion",
+    "targetFolder": "Dossier de destination",
+    "templates": {
+      "blank": {
+        "name": "Projet vierge",
+        "description": "Partez de zéro avec un projet Remotion minimal."
+      },
+      "hello-world": {
+        "name": "Bonjour le monde",
+        "description": "Commencez par une simple animation de texte."
+      },
+      "logo-reveal": {
+        "name": "Révélation du logo",
+        "description": "Présentez une marque avec un logo animé."
+      },
+      "react-three-fiber": {
+        "name": "scène 3D",
+        "description": "Animez une scène 3D avec React Three Fiber."
+      }
+    },
+    "emptyCompositions": "Aucune composition trouvée",
+    "emptyCompositionsHint": "Enregistrez un {component} dans {file}, puis actualisez. Ouvrez Remotion Studio pour en avoir un aperçu.",
+    "frameCount": "Cadres : {count}",
+    "frameRate": "{fps} images par seconde",
+    "seconds": "{seconds} s",
+    "dimensions": "{width} × {height}",
+    "renderSettings": "Paramètres de rendu",
+    "outputPreset": "Préréglage de sortie",
+    "customPreset": "Coutume",
+    "customFps": "Fréquence d'images personnalisée",
+    "outputFormat": "Format de sortie",
+    "outputPath": "Chemin de sortie",
+    "defaultPath": "Par défaut : {path}",
+    "rendering": "Rendu…",
+    "render": "Rendre la vidéo",
+    "saveFrame": "Enregistrer la première image",
+    "renderComplete": "Rendu terminé",
+    "outputFile": "Sortie : {path}",
+    "renderTime": "Temps de rendu : {seconds} s",
+    "studioPort": "Studio s'exécute sur le port {port}",
+    "errors": {
+      "generate": "Impossible de générer le code vidéo. Vérifiez l'invite et réessayez.",
+      "write": "Impossible d'enregistrer le code généré. Vérifiez que le dossier du projet est accessible en écriture et réessayez.",
+      "generatedProject": "Projet créé, mais ses compositions n'ont pas pu être chargées. Vérifiez le code généré et actualisez.",
+      "create": "Impossible de créer le projet. Vérifiez le dossier de destination et réessayez.",
+      "compositions": "Impossible de charger les compositions. Installez les dépendances du projet et réessayez.",
+      "studio": "Impossible d'ouvrir Remotion Studio. Vérifiez que le port {port} est disponible et réessayez.",
+      "render": "Impossible de restituer la vidéo. Vérifiez la composition et le chemin de sortie, puis réessayez.",
+      "dependencies": "Impossible d'installer les dépendances. Vérifiez votre connexion réseau et réessayez.",
+      "frame": "Impossible d'enregistrer la première image. Vérifiez que le dossier de sortie est accessible en écriture et réessayez."
+    }
   }
 }

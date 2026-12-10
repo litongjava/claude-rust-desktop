@@ -2589,5 +2589,86 @@
       "platform": "平台",
       "sampleHint": "正在显示本地示例数据"
     }
+  },
+  "motion": {
+    "title": "Remotion 视频编辑器",
+    "generateTab": "用 AI 生成",
+    "createTab": "使用模板",
+    "generateTitle": "用 AI 生成视频",
+    "generateHint": "描述想要的动画，模型会生成可供预览和渲染的 Remotion 项目。",
+    "outputFolder": "输出文件夹",
+    "prompt": "描述想要的动画",
+    "promptExample": "制作一个五秒的科技公司标志入场动画。在深蓝色背景上放大一个发光的六边形，让下方的 Nexus AI 字样淡入，周围点缀飘动的紫色和青色粒子。",
+    "exampleValue": "示例：{value}",
+    "examples": {
+      "logo": "制作五秒的标志入场动画，在深蓝色背景上点缀金色粒子",
+      "product": "制作十秒广告，展示旋转的 3D 产品模型",
+      "transition": "制作三秒的磨砂玻璃转场动画",
+      "chart": "制作三十秒的动态图表，配上跳动的计数器",
+      "typing": "制作八秒的打字动画，配上闪烁的光标和声波"
+    },
+    "generate": "生成视频",
+    "generatingCode": "正在生成代码…",
+    "generated": "代码已生成",
+    "generatedLines": "已生成的代码行数：{count}",
+    "projectCount": "项目数：{count}",
+    "scanning": "正在查找 Remotion 项目…",
+    "emptyProjects": "未找到 Remotion 项目",
+    "emptyProjectsHint": "描述动画或选择模板，创建你的第一个项目。",
+    "needsDependencies": "尚未安装依赖",
+    "installDependencies": "安装依赖",
+    "viewCompositions": "查看合成",
+    "openEditor": "在 VS Code 中打开",
+    "createTitle": "创建 Remotion 项目",
+    "targetFolder": "目标文件夹",
+    "templates": {
+      "blank": {
+        "name": "空白项目",
+        "description": "从最简 Remotion 项目开始制作。"
+      },
+      "hello-world": {
+        "name": "你好，世界",
+        "description": "从简单的文字动画开始。"
+      },
+      "logo-reveal": {
+        "name": "标志入场",
+        "description": "用标志入场动画介绍品牌。"
+      },
+      "react-three-fiber": {
+        "name": "3D 场景",
+        "description": "使用 React Three Fiber 制作 3D 场景动画。"
+      }
+    },
+    "emptyCompositions": "未找到合成",
+    "emptyCompositionsHint": "在 {file} 中注册 {component}，然后刷新。打开 Remotion Studio 即可预览。",
+    "frameCount": "帧数：{count}",
+    "frameRate": "{fps} 帧/秒",
+    "seconds": "{seconds} 秒",
+    "dimensions": "{width} × {height}",
+    "renderSettings": "渲染设置",
+    "outputPreset": "输出预设",
+    "customPreset": "自定义",
+    "customFps": "自定义帧率",
+    "outputFormat": "输出格式",
+    "outputPath": "输出路径",
+    "defaultPath": "默认：{path}",
+    "rendering": "正在渲染…",
+    "render": "渲染视频",
+    "saveFrame": "保存首帧",
+    "renderComplete": "渲染完成",
+    "outputFile": "输出：{path}",
+    "renderTime": "渲染耗时：{seconds} 秒",
+    "studioPort": "Studio 正在端口 {port} 上运行",
+    "errors": {
+      "generate": "无法生成视频代码。请检查提示词后重试。",
+      "write": "无法保存生成的代码。请确认项目文件夹可写后重试。",
+      "generatedProject": "项目已创建，但无法加载合成。请检查生成的代码后刷新。",
+      "create": "无法创建项目。请检查目标文件夹后重试。",
+      "compositions": "无法加载合成。请安装项目依赖后重试。",
+      "studio": "无法打开 Remotion Studio。请确认端口 {port} 可用后重试。",
+      "render": "无法渲染视频。请检查合成和输出路径后重试。",
+      "dependencies": "无法安装依赖。请检查网络连接后重试。",
+      "frame": "无法保存首帧。请确认输出文件夹可写后重试。"
+    }
   }
 }

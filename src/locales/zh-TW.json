@@ -2589,5 +2589,86 @@
       "platform": "平台",
       "sampleHint": "正在顯示本機範例數據"
     }
+  },
+  "motion": {
+    "title": "Remotion 影片編輯器",
+    "generateTab": "用 AI 生成",
+    "createTab": "使用範本",
+    "generateTitle": "用 AI 產生影片",
+    "generateHint": "描述想要的動畫，模型會產生可供預覽和渲染的 Remotion 專案。",
+    "outputFolder": "輸出資料夾",
+    "prompt": "描述想要的動畫",
+    "promptExample": "製作一個五秒的科技公司標誌入場動畫。在深藍色背景上放大一個發光的六邊形，讓下方的 Nexus AI 字樣淡入，周圍點綴飄動的紫色和青色粒子。",
+    "exampleValue": "範例：{value}",
+    "examples": {
+      "logo": "製作五秒的標誌入場動畫，在深藍色背景上點綴金色粒子",
+      "product": "製作十秒廣告，展示旋轉的 3D 產品模型",
+      "transition": "製作三秒的磨砂玻璃轉場動畫",
+      "chart": "製作三十秒的動態圖表，配上跳動的計數器",
+      "typing": "製作八秒的打字動畫，配上閃爍的遊標和聲波"
+    },
+    "generate": "產生影片",
+    "generatingCode": "正在產生程式碼…",
+    "generated": "程式碼已生成",
+    "generatedLines": "已產生的程式碼行數：{count}",
+    "projectCount": "專案數：{count}",
+    "scanning": "正在尋找 Remotion 專案…",
+    "emptyProjects": "找不到 Remotion 專案",
+    "emptyProjectsHint": "描述動畫或選擇範本，建立你的第一個專案。",
+    "needsDependencies": "尚未安裝相依套件",
+    "installDependencies": "安裝相依套件",
+    "viewCompositions": "查看合成",
+    "openEditor": "在 VS Code 中開啟",
+    "createTitle": "建立 Remotion 專案",
+    "targetFolder": "目標資料夾",
+    "templates": {
+      "blank": {
+        "name": "空白專案",
+        "description": "從最簡 Remotion 專案開始製作。"
+      },
+      "hello-world": {
+        "name": "你好，世界",
+        "description": "從簡單的文字動畫開始。"
+      },
+      "logo-reveal": {
+        "name": "標誌入場",
+        "description": "用標誌入場動畫介紹品牌。"
+      },
+      "react-three-fiber": {
+        "name": "3D 場景",
+        "description": "使用 React Three Fiber 製作 3D 場景動畫。"
+      }
+    },
+    "emptyCompositions": "未找到合成",
+    "emptyCompositionsHint": "在 {file} 中註冊 {component}，再重新整理。開啟 Remotion Studio 即可預覽。",
+    "frameCount": "幀數：{count}",
+    "frameRate": "{fps} 幀/秒",
+    "seconds": "{seconds} 秒",
+    "dimensions": "{width} × {height}",
+    "renderSettings": "渲染設定",
+    "outputPreset": "輸出預設",
+    "customPreset": "自訂",
+    "customFps": "自訂幀率",
+    "outputFormat": "輸出格式",
+    "outputPath": "輸出路徑",
+    "defaultPath": "預設：{path}",
+    "rendering": "正在渲染…",
+    "render": "渲染影片",
+    "saveFrame": "儲存第一個影格",
+    "renderComplete": "渲染完成",
+    "outputFile": "輸出：{path}",
+    "renderTime": "渲染耗時：{seconds} 秒",
+    "studioPort": "Studio 正在連接埠 {port} 上執行",
+    "errors": {
+      "generate": "無法產生影片的程式碼。請檢查提示詞後再試一次。",
+      "write": "無法儲存產生的程式碼。請確認專案資料夾可寫入後重試。",
+      "generatedProject": "已建立專案，但無法載入合成。請檢查產生的程式碼，再重新整理。",
+      "create": "無法建立專案。請檢查目標資料夾後重試。",
+      "compositions": "無法載入合成。請安裝專案的相依套件後再試一次。",
+      "studio": "無法開啟 Remotion Studio。請確認連接埠 {port} 可用後重試。",
+      "render": "無法渲染影片。請檢查合成和輸出路徑後再試一次。",
+      "dependencies": "無法安裝相依套件。請檢查網路連線後再試一次。",
+      "frame": "無法儲存第一個影格。請確認可寫入輸出資料夾後再試一次。"
+    }
   }
 }

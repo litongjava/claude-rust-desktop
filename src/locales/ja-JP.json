@@ -2589,5 +2589,86 @@
       "platform": "プラットフォーム",
       "sampleHint": "ローカルサンプルデータの表示"
     }
+  },
+  "motion": {
+    "title": "リモートビデオ編集者",
+    "generateTab": "AIで生成",
+    "createTab": "テンプレートを使用する",
+    "generateTitle": "AIで動画を生成する",
+    "generateHint": "アニメーションについて説明してください。モデルは、プレビューおよびレンダリングできる Remotion プロジェクトを作成します。",
+    "outputFolder": "出力フォルダー",
+    "prompt": "アニメーションについて説明してください",
+    "promptExample": "テクノロジー企業のロゴを 5 秒間表示します。濃い青の背景に、輝く六角形を拡大し、その下の Nexus AI という名前をフェードインし、紫とシアンの粒子を漂わせます。",
+    "exampleValue": "例: {value}",
+    "examples": {
+      "logo": "ダークブルーの背景に金色の粒子を使用したロゴを 5 秒かけて表示します。",
+      "product": "10 秒の広告で回転する 3D 商品を表示する",
+      "transition": "3 秒間の曇りガラスのトランジションを作成する",
+      "chart": "実行中のカウンターを使用してチャートを 30 秒間アニメーション化する",
+      "typing": "入力したテキスト、点滅するカーソル、音波を 8 秒間アニメーション化します。"
+    },
+    "generate": "ビデオの生成",
+    "generatingCode": "コードを生成中…",
+    "generated": "生成されたコード",
+    "generatedLines": "生成されたコード行: {count}",
+    "projectCount": "プロジェクト: {count}",
+    "scanning": "リモートプロジェクトをスキャン中…",
+    "emptyProjects": "リモートプロジェクトが見つかりませんでした",
+    "emptyProjectsHint": "アニメーションを説明するか、テンプレートを選択して最初のプロジェクトを作成します。",
+    "needsDependencies": "依存関係がインストールされていません",
+    "installDependencies": "依存関係をインストールする",
+    "viewCompositions": "作品を表示する",
+    "openEditor": "VS コードで開く",
+    "createTitle": "リモートプロジェクトを作成する",
+    "targetFolder": "保存先フォルダー",
+    "templates": {
+      "blank": {
+        "name": "空のプロジェクト",
+        "description": "最小限の Remotion プロジェクトを最初から作成します。"
+      },
+      "hello-world": {
+        "name": "こんにちは世界",
+        "description": "単純なテキストアニメーションから始めます。"
+      },
+      "logo-reveal": {
+        "name": "ロゴ公開",
+        "description": "アニメーションロゴのあるブランドを紹介します。"
+      },
+      "react-three-fiber": {
+        "name": "3Dシーン",
+        "description": "React Three Fiber を使用して 3D シーンをアニメーション化します。"
+      }
+    },
+    "emptyCompositions": "組成物が見つかりませんでした",
+    "emptyCompositionsHint": "{component} を {file} に登録し、更新します。 Remotion Studioを開いてプレビューします。",
+    "frameCount": "フレーム: {count}",
+    "frameRate": "{fps} fps",
+    "seconds": "{seconds} 秒",
+    "dimensions": "{width} × {height}",
+    "renderSettings": "レンダリング設定",
+    "outputPreset": "出力プリセット",
+    "customPreset": "カスタム",
+    "customFps": "カスタムフレームレート",
+    "outputFormat": "出力フォーマット",
+    "outputPath": "出力パス",
+    "defaultPath": "デフォルト: {path}",
+    "rendering": "レンダリング…",
+    "render": "ビデオをレンダリングする",
+    "saveFrame": "最初のフレームを保存する",
+    "renderComplete": "レンダリングが完了しました",
+    "outputFile": "出力: {path}",
+    "renderTime": "レンダリング時間: {seconds} 秒",
+    "studioPort": "Studio はポート {port} で実行されています",
+    "errors": {
+      "generate": "ビデオコードを生成できませんでした。プロンプトを確認して、再試行してください。",
+      "write": "生成されたコードを保存できませんでした。プロジェクト フォルダーが書き込み可能であることを確認して、再試行してください。",
+      "generatedProject": "プロジェクトは作成されましたが、その構成をロードできませんでした。生成されたコードを確認して更新します。",
+      "create": "プロジェクトを作成できませんでした。保存先フォルダを確認して、再度実行してください。",
+      "compositions": "コンポジションをロードできませんでした。プロジェクトの依存関係をインストールして、再試行してください。",
+      "studio": "リモート スタジオを開けませんでした。ポート {port} が使用可能であることを確認して、再試行してください。",
+      "render": "ビデオをレンダリングできませんでした。構成と出力パスを確認して、再度実行してください。",
+      "dependencies": "依存関係をインストールできませんでした。ネットワーク接続を確認して、もう一度試してください。",
+      "frame": "最初のフレームを保存できませんでした。出力フォルダーが書き込み可能であることを確認して、再試行してください。"
+    }
   }
 }

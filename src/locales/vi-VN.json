@@ -2589,5 +2589,86 @@
       "platform": "Nền tảng",
       "sampleHint": "Hiển thị dữ liệu mẫu cục bộ"
     }
+  },
+  "motion": {
+    "title": "Trình chỉnh sửa video từ xa",
+    "generateTab": "Tạo bằng AI",
+    "createTab": "Sử dụng một mẫu",
+    "generateTitle": "Tạo video bằng AI",
+    "generateHint": "Mô tả hoạt hình của bạn. Mô hình này tạo một dự án Remotion mà bạn có thể xem trước và kết xuất.",
+    "outputFolder": "Thư mục đầu ra",
+    "prompt": "Mô tả hoạt hình của bạn",
+    "promptExample": "Tiết lộ logo của công ty công nghệ trong vòng năm giây. Trên nền xanh đậm, phóng to hình lục giác phát sáng, làm mờ tên Nexus AI bên dưới và thêm các hạt màu tím và lục lam trôi nổi.",
+    "exampleValue": "Ví dụ: {value}",
+    "examples": {
+      "logo": "Tiết lộ logo trong vòng 5 giây với các hạt vàng trên nền xanh đậm",
+      "product": "Hiển thị sản phẩm 3D xoay trong quảng cáo dài 10 giây",
+      "transition": "Tạo chuyển tiếp kính mờ ba giây",
+      "chart": "Tạo hoạt ảnh cho biểu đồ bằng bộ đếm đang chạy trong 30 giây",
+      "typing": "Tạo hiệu ứng văn bản đã nhập, con trỏ nhấp nháy và sóng âm thanh trong 8 giây"
+    },
+    "generate": "Tạo video",
+    "generatingCode": "Đang tạo mã…",
+    "generated": "Mã được tạo",
+    "generatedLines": "Dòng mã được tạo: {count}",
+    "projectCount": "Dự án: {count}",
+    "scanning": "Đang quét các dự án Remotion…",
+    "emptyProjects": "Không tìm thấy dự án Remotion nào",
+    "emptyProjectsHint": "Mô tả hoạt ảnh hoặc chọn mẫu để tạo dự án đầu tiên của bạn.",
+    "needsDependencies": "Phụ thuộc chưa được cài đặt",
+    "installDependencies": "Cài đặt phụ thuộc",
+    "viewCompositions": "Xem các tác phẩm",
+    "openEditor": "Mở bằng mã VS",
+    "createTitle": "Tạo dự án Remotion",
+    "targetFolder": "Thư mục đích",
+    "templates": {
+      "blank": {
+        "name": "Dự án trống",
+        "description": "Bắt đầu lại từ đầu với một dự án Remotion tối thiểu."
+      },
+      "hello-world": {
+        "name": "Xin chào thế giới",
+        "description": "Bắt đầu với một hoạt ảnh văn bản đơn giản."
+      },
+      "logo-reveal": {
+        "name": "Tiết lộ logo",
+        "description": "Giới thiệu thương hiệu bằng logo hoạt hình."
+      },
+      "react-three-fiber": {
+        "name": "cảnh 3D",
+        "description": "Tạo hoạt ảnh cho cảnh 3D bằng React Three Fiber."
+      }
+    },
+    "emptyCompositions": "Không tìm thấy tác phẩm nào",
+    "emptyCompositionsHint": "Đăng ký {component} trong {file}, sau đó làm mới. Mở Remotion Studio để xem trước nó.",
+    "frameCount": "Khung: {count}",
+    "frameRate": "{fps} khung hình/giây",
+    "seconds": "{seconds} giây",
+    "dimensions": "{width} × {height}",
+    "renderSettings": "Kết xuất cài đặt",
+    "outputPreset": "cài sẵn đầu ra",
+    "customPreset": "Phong tục",
+    "customFps": "Tốc độ khung hình tùy chỉnh",
+    "outputFormat": "định dạng đầu ra",
+    "outputPath": "Đường dẫn đầu ra",
+    "defaultPath": "Mặc định: {path}",
+    "rendering": "Đang hiển thị…",
+    "render": "Kết xuất video",
+    "saveFrame": "Lưu khung hình đầu tiên",
+    "renderComplete": "Kết xuất hoàn chỉnh",
+    "outputFile": "Đầu ra: {path}",
+    "renderTime": "Thời gian kết xuất: {seconds} giây",
+    "studioPort": "Studio đang chạy trên cổng {port}",
+    "errors": {
+      "generate": "Không thể tạo mã video. Hãy kiểm tra lời nhắc và thử lại.",
+      "write": "Không thể lưu mã được tạo. Kiểm tra xem thư mục dự án có thể ghi được không và thử lại.",
+      "generatedProject": "Dự án đã được tạo nhưng không thể tải các thành phần của nó. Kiểm tra mã được tạo và làm mới.",
+      "create": "Không thể tạo dự án. Hãy kiểm tra thư mục đích và thử lại.",
+      "compositions": "Không thể tải các tác phẩm. Cài đặt các phần phụ thuộc của dự án và thử lại.",
+      "studio": "Không thể mở Remotion Studio. Hãy kiểm tra xem cổng {port} có sẵn không và thử lại.",
+      "render": "Không thể hiển thị video. Hãy kiểm tra thành phần và đường dẫn đầu ra, sau đó thử lại.",
+      "dependencies": "Không thể cài đặt phần phụ thuộc. Hãy kiểm tra kết nối mạng của bạn và thử lại.",
+      "frame": "Không thể lưu khung hình đầu tiên. Kiểm tra xem thư mục đầu ra có thể ghi được không và thử lại."
+    }
   }
 }

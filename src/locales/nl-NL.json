@@ -2589,5 +2589,86 @@
       "platform": "Platform",
       "sampleHint": "Lokale voorbeeldgegevens weergeven"
     }
+  },
+  "motion": {
+    "title": "Remotie video-editor",
+    "generateTab": "Genereer met AI",
+    "createTab": "Gebruik een sjabloon",
+    "generateTitle": "Genereer een video met AI",
+    "generateHint": "Beschrijf je animatie. Het model creëert een Remotion-project waarvan u een voorbeeld kunt bekijken en kunt renderen.",
+    "outputFolder": "Uitvoermap",
+    "prompt": "Beschrijf je animatie",
+    "promptExample": "Onthul binnen vijf seconden een logo van een technologiebedrijf. Schaal op een donkerblauwe achtergrond een gloeiende zeshoek op, vervaag de naam Nexus AI eronder en voeg drijvende paarse en cyaandeeltjes toe.",
+    "exampleValue": "Voorbeeld: {value}",
+    "examples": {
+      "logo": "Onthul binnen vijf seconden een logo met gouddeeltjes op een donkerblauwe achtergrond",
+      "product": "Toon een roterend 3D-product in een advertentie van tien seconden",
+      "transition": "Creëer een matglasovergang van drie seconden",
+      "chart": "Animeer een grafiek met een lopende teller gedurende 30 seconden",
+      "typing": "Animeer getypte tekst, een knipperende cursor en geluidsgolven gedurende acht seconden"
+    },
+    "generate": "Genereer video",
+    "generatingCode": "Code genereren…",
+    "generated": "Code gegenereerd",
+    "generatedLines": "Gegenereerde coderegels: {count}",
+    "projectCount": "Projecten: {count}",
+    "scanning": "Scannen voor Remotion-projecten…",
+    "emptyProjects": "Geen Remotion-projecten gevonden",
+    "emptyProjectsHint": "Beschrijf een animatie of kies een sjabloon om uw eerste project te maken.",
+    "needsDependencies": "Afhankelijkheden niet geïnstalleerd",
+    "installDependencies": "Installeer afhankelijkheden",
+    "viewCompositions": "Bekijk composities",
+    "openEditor": "Openen in VS-code",
+    "createTitle": "Maak een Remotieproject aan",
+    "targetFolder": "Bestemmingsmap",
+    "templates": {
+      "blank": {
+        "name": "Leeg project",
+        "description": "Begin helemaal opnieuw met een minimaal Remotion-project."
+      },
+      "hello-world": {
+        "name": "Hallo wereld",
+        "description": "Begin met een eenvoudige tekstanimatie."
+      },
+      "logo-reveal": {
+        "name": "Logo onthullen",
+        "description": "Introduceer een merk met een geanimeerd logo."
+      },
+      "react-three-fiber": {
+        "name": "3D-scène",
+        "description": "Animeer een 3D-scène met React Three Fiber."
+      }
+    },
+    "emptyCompositions": "Geen composities gevonden",
+    "emptyCompositionsHint": "Registreer een {component} in {file} en vernieuw vervolgens. Open Remotion Studio om er een voorbeeld van te bekijken.",
+    "frameCount": "Frames: {count}",
+    "frameRate": "{fps} fps",
+    "seconds": "{seconds} s",
+    "dimensions": "{width} × {height}",
+    "renderSettings": "Render-instellingen",
+    "outputPreset": "Uitgangsvoorinstelling",
+    "customPreset": "Aangepast",
+    "customFps": "Aangepaste framesnelheid",
+    "outputFormat": "Uitvoerformaat",
+    "outputPath": "Uitvoerpad",
+    "defaultPath": "Standaard: {path}",
+    "rendering": "Renderen…",
+    "render": "Render video",
+    "saveFrame": "Sla het eerste frame op",
+    "renderComplete": "Geef compleet weer",
+    "outputFile": "Uitvoer: {path}",
+    "renderTime": "Rendertijd: {seconds} s",
+    "studioPort": "Studio draait op poort {port}",
+    "errors": {
+      "generate": "Kan de videocode niet genereren. Controleer de prompt en probeer het opnieuw.",
+      "write": "Kan de gegenereerde code niet opslaan. Controleer of de projectmap schrijfbaar is en probeer het opnieuw.",
+      "generatedProject": "Project gemaakt, maar de composities ervan konden niet worden geladen. Controleer de gegenereerde code en vernieuw deze.",
+      "create": "Kan het project niet maken. Controleer de doelmap en probeer het opnieuw.",
+      "compositions": "Kan composities niet laden. Installeer de projectafhankelijkheden en probeer het opnieuw.",
+      "studio": "Kan Remotion Studio niet openen. Controleer of poort {port} beschikbaar is en probeer het opnieuw.",
+      "render": "Kan de video niet renderen. Controleer de compositie en het uitvoerpad en probeer het opnieuw.",
+      "dependencies": "Kan afhankelijkheden niet installeren. Controleer uw netwerkverbinding en probeer het opnieuw.",
+      "frame": "Kan het eerste frame niet opslaan. Controleer of de uitvoermap schrijfbaar is en probeer het opnieuw."
+    }
   }
 }

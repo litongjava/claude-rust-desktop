@@ -2589,5 +2589,86 @@
       "platform": "플랫폼",
       "sampleHint": "로컬 샘플 데이터 표시"
     }
+  },
+  "motion": {
+    "title": "원격 비디오 편집기",
+    "generateTab": "AI로 생성",
+    "createTab": "템플릿 사용",
+    "generateTitle": "AI로 비디오 생성",
+    "generateHint": "당신의 애니메이션을 설명해보세요. 모델은 미리 보고 렌더링할 수 있는 Remotion 프로젝트를 생성합니다.",
+    "outputFolder": "출력 폴더",
+    "prompt": "애니메이션에 대해 설명해주세요",
+    "promptExample": "기술 회사 로고를 5초에 걸쳐 공개합니다. 진한 파란색 배경에서 빛나는 육각형을 확대하고 그 아래에 Nexus AI라는 이름을 희미하게 한 다음 떠다니는 보라색과 청록색 입자를 추가합니다.",
+    "exampleValue": "예: {value}",
+    "examples": {
+      "logo": "진한 파란색 배경에 금색 입자가 포함된 로고를 5초에 걸쳐 표시합니다.",
+      "product": "10초 광고에 회전하는 3D 제품 표시",
+      "transition": "3초 동안 불투명 유리 전환 만들기",
+      "chart": "30초 동안 카운터를 실행하여 차트에 애니메이션 적용",
+      "typing": "8초 동안 입력한 텍스트, 깜박이는 커서 및 음파에 애니메이션을 적용합니다."
+    },
+    "generate": "비디오 생성",
+    "generatingCode": "코드 생성 중…",
+    "generated": "생성된 코드",
+    "generatedLines": "생성된 코드 줄: {count}",
+    "projectCount": "프로젝트: {count}",
+    "scanning": "Remotion 프로젝트 검색 중…",
+    "emptyProjects": "원격 프로젝트를 찾을 수 없습니다.",
+    "emptyProjectsHint": "애니메이션을 설명하거나 템플릿을 선택하여 첫 번째 프로젝트를 만드세요.",
+    "needsDependencies": "종속성이 설치되지 않았습니다.",
+    "installDependencies": "종속성 설치",
+    "viewCompositions": "작곡 보기",
+    "openEditor": "VS Code에서 열기",
+    "createTitle": "원격 프로젝트 만들기",
+    "targetFolder": "대상 폴더",
+    "templates": {
+      "blank": {
+        "name": "빈 프로젝트",
+        "description": "최소한의 Remotion 프로젝트로 처음부터 시작하세요."
+      },
+      "hello-world": {
+        "name": "안녕하세요 세상",
+        "description": "간단한 텍스트 애니메이션으로 시작하세요."
+      },
+      "logo-reveal": {
+        "name": "로고 공개",
+        "description": "애니메이션 로고로 브랜드를 소개해보세요."
+      },
+      "react-three-fiber": {
+        "name": "3D 장면",
+        "description": "React Three Fiber를 사용하여 3D 장면을 애니메이션화합니다."
+      }
+    },
+    "emptyCompositions": "음악작품이 없습니다.",
+    "emptyCompositionsHint": "{file}에 {component}을 등록한 다음 새로 고칩니다. 미리 보려면 Remote Studio를 엽니다.",
+    "frameCount": "프레임: {count}",
+    "frameRate": "{fps}fps",
+    "seconds": "{seconds}초",
+    "dimensions": "{width} × {height}",
+    "renderSettings": "렌더링 설정",
+    "outputPreset": "출력 사전 설정",
+    "customPreset": "관습",
+    "customFps": "사용자 정의 프레임 속도",
+    "outputFormat": "출력 형식",
+    "outputPath": "출력 경로",
+    "defaultPath": "기본값: {path}",
+    "rendering": "표현…",
+    "render": "비디오 렌더링",
+    "saveFrame": "첫 번째 프레임 저장",
+    "renderComplete": "렌더링 완료",
+    "outputFile": "출력: {path}",
+    "renderTime": "렌더링 시간: {seconds}초",
+    "studioPort": "Studio가 {port} 포트에서 실행 중입니다.",
+    "errors": {
+      "generate": "비디오 코드를 생성할 수 없습니다. 프롬프트를 확인하고 다시 시도하세요.",
+      "write": "생성된 코드를 저장할 수 없습니다. 프로젝트 폴더에 쓰기 가능한지 확인하고 다시 시도하세요.",
+      "generatedProject": "프로젝트가 생성되었지만 해당 작품을 로드할 수 없습니다. 생성된 코드를 확인하고 새로고침하세요.",
+      "create": "프로젝트를 생성할 수 없습니다. 대상 폴더를 확인하고 다시 시도하십시오.",
+      "compositions": "음악작품을 로드할 수 없습니다. 프로젝트 종속성을 설치하고 다시 시도하세요.",
+      "studio": "Remotion Studio를 열 수 없습니다. 포트 {port}을 사용할 수 있는지 확인하고 다시 시도하십시오.",
+      "render": "비디오를 렌더링할 수 없습니다. 구성과 출력 경로를 확인한 후 다시 시도하세요.",
+      "dependencies": "종속성을 설치할 수 없습니다. 네트워크 연결을 확인하고 다시 시도하세요.",
+      "frame": "첫 번째 프레임을 저장할 수 없습니다. 출력 폴더가 쓰기 가능한지 확인하고 다시 시도하십시오."
+    }
   }
 }

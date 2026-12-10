@@ -2589,5 +2589,86 @@
       "platform": "Platform",
       "sampleHint": "Showing local sample data"
     }
+  },
+  "motion": {
+    "title": "Remotion video editor",
+    "generateTab": "Generate with AI",
+    "createTab": "Use a template",
+    "generateTitle": "Generate a video with AI",
+    "generateHint": "Describe your animation. The model creates a Remotion project you can preview and render.",
+    "outputFolder": "Output folder",
+    "prompt": "Describe your animation",
+    "promptExample": "Reveal a tech company logo over five seconds. On a dark blue background, scale up a glowing hexagon, fade in the name Nexus AI below it and add drifting purple and cyan particles.",
+    "exampleValue": "Example: {value}",
+    "examples": {
+      "logo": "Reveal a logo over five seconds with gold particles on a dark blue background",
+      "product": "Show a rotating 3D product in a ten-second ad",
+      "transition": "Create a three-second frosted glass transition",
+      "chart": "Animate a chart with a running counter for 30 seconds",
+      "typing": "Animate typed text, a blinking cursor and sound waves for eight seconds"
+    },
+    "generate": "Generate video",
+    "generatingCode": "Generating code…",
+    "generated": "Code generated",
+    "generatedLines": "Lines of code generated: {count}",
+    "projectCount": "Projects: {count}",
+    "scanning": "Scanning for Remotion projects…",
+    "emptyProjects": "No Remotion projects found",
+    "emptyProjectsHint": "Describe an animation or choose a template to create your first project.",
+    "needsDependencies": "Dependencies not installed",
+    "installDependencies": "Install dependencies",
+    "viewCompositions": "View compositions",
+    "openEditor": "Open in VS Code",
+    "createTitle": "Create a Remotion project",
+    "targetFolder": "Destination folder",
+    "templates": {
+      "blank": {
+        "name": "Blank project",
+        "description": "Start from scratch with a minimal Remotion project."
+      },
+      "hello-world": {
+        "name": "Hello world",
+        "description": "Start with a simple text animation."
+      },
+      "logo-reveal": {
+        "name": "Logo reveal",
+        "description": "Introduce a brand with an animated logo."
+      },
+      "react-three-fiber": {
+        "name": "3D scene",
+        "description": "Animate a 3D scene with React Three Fiber."
+      }
+    },
+    "emptyCompositions": "No compositions found",
+    "emptyCompositionsHint": "Register a {component} in {file}, then refresh. Open Remotion Studio to preview it.",
+    "frameCount": "Frames: {count}",
+    "frameRate": "{fps} fps",
+    "seconds": "{seconds} s",
+    "dimensions": "{width} × {height}",
+    "renderSettings": "Render settings",
+    "outputPreset": "Output preset",
+    "customPreset": "Custom",
+    "customFps": "Custom frame rate",
+    "outputFormat": "Output format",
+    "outputPath": "Output path",
+    "defaultPath": "Default: {path}",
+    "rendering": "Rendering…",
+    "render": "Render video",
+    "saveFrame": "Save first frame",
+    "renderComplete": "Render complete",
+    "outputFile": "Output: {path}",
+    "renderTime": "Render time: {seconds} s",
+    "studioPort": "Studio is running on port {port}",
+    "errors": {
+      "generate": "Could not generate the video code. Check the prompt and try again.",
+      "write": "Could not save the generated code. Check that the project folder is writable and try again.",
+      "generatedProject": "Project created, but its compositions could not be loaded. Check the generated code and refresh.",
+      "create": "Could not create the project. Check the destination folder and try again.",
+      "compositions": "Could not load compositions. Install the project dependencies and try again.",
+      "studio": "Could not open Remotion Studio. Check that port {port} is available and try again.",
+      "render": "Could not render the video. Check the composition and output path, then try again.",
+      "dependencies": "Could not install dependencies. Check your network connection and try again.",
+      "frame": "Could not save the first frame. Check that the output folder is writable and try again."
+    }
   }
 }
