@@ -679,8 +679,10 @@ impl ToolLoopExecutor {
                 already_available.join(", ")
             ));
         }
+        // Sent as its own user reminder, like OcrImage's, so the model reads it
+        // as an instruction for the next step rather than as tool output.
         if names.contains(&crate::tools::cua_repl::CUA_JS_NAME) {
-            content.push(
+            self.pending_tool_load_reminders.push(
                 "<system-reminder>Before writing `cua_js` code, call `Skill({\"skill\": \"computer-use\"})` to load the `computer-use` skill for exact API return shapes, AX-first workflows, and confirmation boundaries.</system-reminder>".to_owned(),
             );
         }

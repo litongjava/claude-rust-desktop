@@ -799,16 +799,17 @@ fn tool_load_cua_js_brings_its_reset_tool_in_the_same_request() {
     let parsed: Value = serde_json::from_str(&output).unwrap();
     assert_eq!(parsed["loaded_tools"], json!(["cua_js", "cua_js_reset"]));
     assert!(executor.loading_violation("cua_js_reset").is_none());
-    // The companion does not displace the computer-use skill reminder.
+    // The skill reminder is its own user reminder, not part of the result.
     let content = parsed["content"].as_str().unwrap();
-    assert!(
-        content.starts_with("Loaded cua_js, cua_js_reset."),
-        "{content}"
+    assert_eq!(
+        content,
+        "Loaded cua_js, cua_js_reset. Available from the next request."
     );
-    assert!(
-        content.contains(r#"Skill({"skill": "computer-use"})"#),
-        "{content}"
-    );
+    assert_eq!(executor.pending_tool_load_reminders.len(), 1);
+    let reminder = &executor.pending_tool_load_reminders[0];
+    assert!(reminder.starts_with("<system-reminder>Before writing `cua_js` code"));
+    assert!(reminder.contains(r#"Skill({"skill": "computer-use"})"#));
+    assert!(reminder.ends_with("</system-reminder>"));
 }
 
 #[test]
