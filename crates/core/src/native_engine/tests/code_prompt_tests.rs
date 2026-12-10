@@ -595,12 +595,14 @@ async fn host_rules_are_system_only_and_tagged_user_text_stays_user() {
         .to_string();
         let wire = body.to_string();
         for marker in [
-            STANDALONE_FRONTEND,
             "host-private-marker",
             "host-project-marker",
             crate::project_instructions::PREAMBLE,
-            "Shell & tool-batching tips for this session:",
-        ] {
+            "# Shell and tool batching",
+        ]
+        .into_iter()
+        .chain(STANDALONE_FRONTEND.lines())
+        {
             assert_eq!(system.matches(marker).count(), 1, "{format}: {marker}");
             assert_eq!(
                 wire.matches(marker).count(),

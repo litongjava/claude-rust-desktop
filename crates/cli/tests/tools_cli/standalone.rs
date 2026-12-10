@@ -457,7 +457,7 @@ async fn piped_input_stream_json_and_legacy_import_are_scriptable() {
         .and_then(|m| m["content"].as_str())
         .unwrap();
     assert!(first_user.ends_with("piped 中文"));
-    let rule = "Launched using the dcl command and running directly in a terminal. No Desktop window or Bridge server.";
+    let rule = "\n# Runtime\nLaunched using the dcl command and running directly in a terminal. No Desktop window or Bridge server.";
     assert!(requests[0]["messages"]
         .as_array()
         .unwrap()

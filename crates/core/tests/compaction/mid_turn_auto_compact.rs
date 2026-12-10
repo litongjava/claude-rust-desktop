@@ -562,8 +562,8 @@ fn assert_main_request_rules(body: &Value, system: &Value, standalone: bool) {
     for (marker, expected) in [
         ("compact-global-rule", 1),
         ("compact-project-rule", 1),
-        ("Shell & tool-batching tips for this session:", 1),
-        ("Launched using the dcl command", usize::from(standalone)),
+        ("# Shell and tool batching", 1),
+        (r"# Runtime\nLaunched using the dcl command", usize::from(standalone)),
     ] {
         assert_eq!(system.matches(marker).count(), expected, "system: {marker}");
         assert_eq!(

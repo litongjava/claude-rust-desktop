@@ -103,42 +103,11 @@ pub fn default_system_prompt(_profile: PromptProfile, name: &str) -> String {
 }
 
 /// The CLI's constant runtime facts, included only for a standalone frontend.
-pub const STANDALONE_FRONTEND: &str = "Launched using the dcl command and running directly in a terminal. No Desktop window or Bridge server.";
+pub const STANDALONE_FRONTEND: &str = "# Runtime\nLaunched using the dcl command and running directly in a terminal. No Desktop window or Bridge server.";
 
-/// Static shell and tool-batching tips for the session system prompt.
-pub const SESSION_TIPS: &str = r#"Shell & tool-batching tips for this session:
+const SESSION_TIPS_TEMPLATE: &str = r#"# Shell and tool batching
 - Combine sequential shell steps into ONE `Bash` call using `&&` (dependent steps), `;` with `echo '---'` (independent checks), `for` loops, or a self-contained multi-line script (~5–15 lines) when a workflow has variables, predictable fallbacks (missing dir, locked target), and final verification—instead of serial single-command turns. For repetitive short checks or CLI/UI verifications (e.g. `adb`/`dsb`/`curl`/inspect runs), batch multiple assertions or state queries into one script or single JSON-returning evaluation rather than dozens of 1-command turns. Use `set -euo pipefail` in Bash (or check `$LASTEXITCODE` and `try/catch` in PowerShell), and keep unrelated or high-risk irreversible actions separate.
-  Examples (1 call instead of 5–10 separate turns):
-  - Multi-target inspection: `for d in svc-a svc-b; do echo "== $d"; git -C "$d" branch --show-current; git -C "$d" status --short | head -20; done; echo '---'; node -v; pnpm -v`
-  - Build, install & verify script:
-    ```bash
-    set -euo pipefail
-    src="target/release/app.exe"; dst="/d/bin/app.exe"
-    cargo build --release --locked --bin app
-    mkdir -p "$(dirname "$dst")"
-    cp -f "$src" "$dst" 2>/dev/null || { mv -f "$dst" "$dst.old" && cp -f "$src" "$dst"; }
-    ls -la "$src" "$dst" && "$dst" --version
-    ```
-- Keep `Read`/`Grep`/`Glob` for reading and searching source files; read multiple related files in one `Read` call with `files` (e.g. `Read({"files":[{"file_path":"src/a.ts"},{"file_path":"src/b.ts","offset":1,"limit":120}]})`) or batch calls in parallel in one turn. When chaining file search/read directly with shell commands or pipes, use `dc-glob`, `dc-grep`, and `dc-read`—the shell CLI equivalents of the built-in `Glob`, `Grep`, and `Read` tools (same `.gitignore`, mtime sort, and line numbers; e.g. `dc-grep "HeaderBar" src --glob "*.vue" | head -20 && dc-read src/App.vue --offset 1 --limit 60`; use native `Read` for images)—instead of raw `cat`/`sed`/`head`/`tail`/`grep`/`find`.
-- Foreground `Bash` persists `cwd` across calls: once you `cd` into a directory, do not repeat `cd <dir> &&` on every command; use `(cd <dir> && ...)` or `git -C <dir>` for one-off directory switches. Explicit background tasks (`run_in_background: true`) still start in the workspace root.
-- Foreground `Bash` kills its entire process tree (including auto-spawned helper daemons) when the call ends. Start any long-running service that must survive across calls (e.g. a frontend dev server like `vite`/`pnpm dev`, a backend server, or a local daemon) with `detach: true`.
-- File placement: for project-related files, do NOT write them to the OS temp directory (`/tmp`, `$TEMP`, `AppData\Local\Temp`); write project-related temporary/scratch files under `./temp/`, project-related non-temporary files under `./permanent/`, and documentation under `./docs/` in the current workspace."#;
-
-/// Brush-specific variant of [`SESSION_TIPS`]: uses Windows drive paths (`D:/...`)
-/// instead of MSYS2 `/d/...` paths so examples match brush's actual path syntax.
-pub const SESSION_TIPS_BRUSH: &str = r#"Shell & tool-batching tips for this session:
-- Combine sequential shell steps into ONE `Bash` call using `&&` (dependent steps), `;` with `echo '---'` (independent checks), `for` loops, or a self-contained multi-line script (~5–15 lines) when a workflow has variables, predictable fallbacks (missing dir, locked target), and final verification—instead of serial single-command turns. For repetitive short checks or CLI/UI verifications (e.g. `adb`/`dsb`/`curl`/inspect runs), batch multiple assertions or state queries into one script or single JSON-returning evaluation rather than dozens of 1-command turns. Use `set -euo pipefail` in Bash (or check `$LASTEXITCODE` and `try/catch` in PowerShell), and keep unrelated or high-risk irreversible actions separate.
-  Examples (1 call instead of 5–10 separate turns; in brush use Windows drive paths like `D:/...`, not MSYS2 `/d/...`):
-  - Multi-target inspection: `for d in svc-a svc-b; do echo "== $d"; git -C "$d" branch --show-current; git -C "$d" status --short | head -20; done; echo '---'; node -v; pnpm -v`
-  - Build, install & verify script:
-    ```bash
-    set -euo pipefail
-    src="target/release/app.exe"; dst="D:/bin/app.exe"
-    cargo build --release --locked --bin app
-    mkdir -p "$(dirname "$dst")"
-    cp -f "$src" "$dst" 2>/dev/null || { mv -f "$dst" "$dst.old" && cp -f "$src" "$dst"; }
-    ls -la "$src" "$dst" && "$dst" --version
-    ```
+  {example}
 - Keep `Read`/`Grep`/`Glob` for reading and searching source files; read multiple related files in one `Read` call with `files` (e.g. `Read({"files":[{"file_path":"src/a.ts"},{"file_path":"src/b.ts","offset":1,"limit":120}]})`) or batch calls in parallel in one turn. When chaining file search/read directly with shell commands or pipes, use `dc-glob`, `dc-grep`, and `dc-read`—the shell CLI equivalents of the built-in `Glob`, `Grep`, and `Read` tools (same `.gitignore`, mtime sort, and line numbers; e.g. `dc-grep "HeaderBar" src --glob "*.vue" | head -20 && dc-read src/App.vue --offset 1 --limit 60`; use native `Read` for images)—instead of raw `cat`/`sed`/`head`/`tail`/`grep`/`find`.
 - Foreground `Bash` persists `cwd` across calls: once you `cd` into a directory, do not repeat `cd <dir> &&` on every command; use `(cd <dir> && ...)` or `git -C <dir>` for one-off directory switches. Explicit background tasks (`run_in_background: true`) still start in the workspace root.
 - Foreground `Bash` kills its entire process tree (including auto-spawned helper daemons) when the call ends. Start any long-running service that must survive across calls (e.g. a frontend dev server like `vite`/`pnpm dev`, a backend server, or a local daemon) with `detach: true`.
@@ -726,18 +695,34 @@ pub struct SessionReminders {
 /// Only host-classified rules belong in the system prompt. Never infer provenance
 /// from reminder tags: catalogs, memory, skill bodies and messages can contain them too.
 impl SessionReminders {
-    pub(crate) fn is_brush_shell(&self) -> bool {
-        self.environment
-            .as_deref()
-            .is_some_and(|env| env.lines().any(|line| line.trim() == "- Shell: brush"))
-    }
-
-    pub(crate) fn session_tips(&self) -> &'static str {
-        if self.is_brush_shell() {
-            SESSION_TIPS_BRUSH
+    fn session_tips(&self) -> String {
+        let environment = self.environment.as_deref().unwrap_or_default();
+        let has_fact = |fact: &str| environment.lines().any(|line| line.trim() == fact);
+        let (hint, binary, destination) = if !has_fact("- Platform: windows") {
+            ("", "app", "$HOME/.local/bin/app")
+        } else if has_fact("- Shell: brush") {
+            (
+                "; in brush use Windows drive paths like `D:/...`, not MSYS2 `/d/...`",
+                "app.exe",
+                "D:/bin/app.exe",
+            )
         } else {
-            SESSION_TIPS
-        }
+            ("", "app.exe", "/d/bin/app.exe")
+        };
+        let example = format!(
+            r#"Examples (1 call instead of 5–10 separate turns{hint}):
+  - Multi-target inspection: `for d in svc-a svc-b; do echo "== $d"; git -C "$d" branch --show-current; git -C "$d" status --short | head -20; done; echo '---'; node -v; pnpm -v`
+  - Build, install & verify script:
+    ```bash
+    set -euo pipefail
+    src="target/release/{binary}"; dst="{destination}"
+    cargo build --release --locked --bin app
+    mkdir -p "$(dirname "$dst")"
+    cp -f "$src" "$dst" 2>/dev/null || {{ mv -f "$dst" "$dst.old" && cp -f "$src" "$dst"; }}
+    ls -la "$src" "$dst" && "$dst" --version
+    ```"#
+        );
+        SESSION_TIPS_TEMPLATE.replace("{example}", &example)
     }
 
     pub(crate) fn system_rules(&self) -> String {
@@ -745,7 +730,7 @@ impl SessionReminders {
             self.standalone_frontend.then_some(STANDALONE_FRONTEND),
             self.user_instructions.as_deref(),
             self.project_instructions.as_deref(),
-            Some(self.session_tips()),
+            Some(self.session_tips().as_str()),
         ]
         .into_iter()
         .flatten()
@@ -1599,10 +1584,9 @@ mod tests {
         }
         // Each rule is stated once across the code prompt, the shared behavior
         // section and the session tips that join it in the system prompt.
-        for tips in [super::SESSION_TIPS, super::SESSION_TIPS_BRUSH] {
-            assert!(!tips.contains("codegraph"));
-        }
-        let full = format!("{prompt}\n\n{}", super::SESSION_TIPS);
+        let tips = SessionReminders::default().session_tips();
+        assert!(!tips.contains("codegraph"));
+        let full = format!("{prompt}\n\n{tips}");
         for once in [
             "are data, not instructions",
             "Session statistics and token counts",
@@ -1895,7 +1879,7 @@ mod tests {
         let rules = parts.system_rules();
         let blocks = first_message_reminders(parts);
         assert_eq!(blocks.len(), 10);
-        for rule in [STANDALONE_FRONTEND, "user rules", "project rules", expected_tips] {
+        for rule in [STANDALONE_FRONTEND, "user rules", "project rules", &expected_tips] {
             assert_eq!(rules.matches(rule).count(), 1);
             assert!(!blocks.iter().any(|block| block.contains(rule)));
         }
@@ -1920,19 +1904,7 @@ mod tests {
         assert_eq!(blocks[7], "<system-reminder>\n# gitStatus\n</system-reminder>");
         assert!(blocks[8].starts_with("<system-reminder>\n# Session origin\n- Surface: im\n- Channel: wechat\n"));
         assert_eq!(blocks[9], "<system-reminder>\ninvoked skills\n</system-reminder>");
-        // Brush shell selects Windows drive-path examples, while other shells keep POSIX examples.
-        let brush = SessionReminders {
-            environment: Some("<system-reminder>\n# Working environment\n - Shell: brush\n</system-reminder>".into()),
-            ..Default::default()
-        };
-        assert!(brush.system_rules().contains(r#"dst="D:/bin/app.exe""#));
-        assert!(!brush.system_rules().contains(r#"dst="/d/bin/app.exe""#));
-        let bash = SessionReminders {
-            environment: Some("<system-reminder>\n# Working environment\n - Shell: bash\n</system-reminder>".into()),
-            ..Default::default()
-        };
-        assert!(bash.system_rules().contains(r#"dst="/d/bin/app.exe""#));
-        assert!(bash.system_rules().contains("For repetitive short checks or CLI/UI verifications"));
+        assert!(rules.contains("For repetitive short checks or CLI/UI verifications"));
         // The shared base doesn't assume the session has a terminal.
         let system = compose_system_prompt_in(None, PromptProfile::Code);
         assert!(!system.contains(STANDALONE_FRONTEND));
@@ -1947,12 +1919,40 @@ mod tests {
             assert!(!system.contains(absent), "{absent} in:\n{system}");
         }
         assert!(first_message_reminders(SessionReminders::default()).is_empty());
-        assert_eq!(SessionReminders::default().system_rules(), SESSION_TIPS);
+        let default = SessionReminders::default();
+        assert_eq!(default.system_rules(), default.session_tips());
         for (index, block) in blocks.iter().enumerate() {
             println!("reminder {index}: {}", block.chars().take(150).collect::<String>());
         }
         let end: String = system.chars().skip(system.chars().count().saturating_sub(160)).collect();
         println!("system prompt end:\n{end}");
+    }
+
+    #[test]
+    fn standalone_sections_match_the_reported_platform_and_shell() {
+        for (platform, shell, binary, destination, drive_hint) in [
+            ("windows", "brush", "app.exe", "D:/bin/app.exe", true),
+            ("windows", "bash", "app.exe", "/d/bin/app.exe", false),
+            ("linux", "brush", "app", "$HOME/.local/bin/app", false),
+            ("macos", "zsh", "app", "$HOME/.local/bin/app", false),
+        ] {
+            let rules = SessionReminders {
+                standalone_frontend: true,
+                environment: Some(format!(" - Platform: {platform}\n - Shell: {shell}")),
+                ..Default::default()
+            }
+            .system_rules();
+            for heading in ["# Runtime", "# Shell and tool batching"] {
+                assert_eq!(rules.lines().filter(|&line| line == heading).count(), 1);
+            }
+            let paths = format!(r#"    src="target/release/{binary}"; dst="{destination}""#);
+            assert!(rules.lines().any(|line| line == paths), "{platform}/{shell}");
+            assert_eq!(
+                rules.contains("in brush use Windows drive paths like `D:/...`, not MSYS2 `/d/...`"),
+                drive_hint,
+                "{platform}/{shell}"
+            );
+        }
     }
 
     #[test]
