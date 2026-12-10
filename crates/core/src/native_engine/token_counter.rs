@@ -24,8 +24,44 @@ impl TokenCounter {
             let native = message.get("provider_content")?;
             (native["compaction"] == true).then(|| native["usage"]["output_tokens"].as_u64().unwrap_or(0))
         }).sum();
+        // `provider_content` is an internal replay payload: for native compaction boundaries
+        // its token count is already accounted for in `opaque_tokens`, and for normal assistant
+        // turns it duplicates `content`/`tool_calls`/`reasoning_content`. Strip it so
+        // `openai-completions` transport accounting does not double-count assistant turns.
+        let normalized: Vec<Value> = messages
+            .iter()
+            .map(|message| {
+                let Some(obj) = message.as_object() else {
+                    return message.clone();
+                };
+                let Some(provider_content) = obj.get("provider_content") else {
+                    return message.clone();
+                };
+                let is_compaction = provider_content["compaction"] == true;
+                let has_canonical_payload = obj.get("content").is_some_and(|v| match v {
+                    Value::String(s) => !s.is_empty(),
+                    Value::Array(a) => !a.is_empty(),
+                    Value::Null => false,
+                    _ => true,
+                }) || obj
+                    .get("tool_calls")
+                    .and_then(Value::as_array)
+                    .is_some_and(|a| !a.is_empty())
+                    || obj
+                        .get("reasoning_content")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| !s.is_empty());
+                if is_compaction || has_canonical_payload {
+                    let mut clone = obj.clone();
+                    clone.remove("provider_content");
+                    Value::Object(clone)
+                } else {
+                    message.clone()
+                }
+            })
+            .collect();
         super::request_context::ContextUsage::from_body(
-            "openai-completions", &serde_json::json!({"messages": messages}), None, 0,
+            "openai-completions", &serde_json::json!({"messages": normalized}), None, 0,
         ).history.estimated_tokens.saturating_add(opaque_tokens).min(usize::MAX as u64) as usize
     }
 
@@ -155,5 +191,47 @@ mod tests {
             assert_eq!(TokenCounter::default_context_window(id), Some(258_000));
             assert_eq!(TokenCounter::get_model_context_limit(id), 258_000);
         }
+    }
+
+    #[test]
+    fn estimate_excludes_duplicate_provider_content_and_base64_images() {
+        let base_assistant = serde_json::json!({
+            "role": "assistant",
+            "content": "",
+            "reasoning_content": "Inspecting the workspace files before editing.",
+            "tool_calls": [{
+                "id": "call_1",
+                "type": "function",
+                "function": {
+                    "name": "Read",
+                    "arguments": "{\"file_path\":\"src/main.rs\"}"
+                }
+            }]
+        });
+        let mut with_provider_content = base_assistant.clone();
+        with_provider_content["provider_content"] = serde_json::json!({
+            "api": "openai-responses",
+            "items": [
+                {"type": "reasoning", "summary": [{"type": "summary_text", "text": "Inspecting the workspace files before editing."}]},
+                {"type": "function_call", "call_id": "call_1", "name": "Read", "arguments": "{\"file_path\":\"src/main.rs\"}"}
+            ]
+        });
+        assert_eq!(
+            TokenCounter::estimate(&[with_provider_content]),
+            TokenCounter::estimate(&[base_assistant]),
+            "provider_content duplicating canonical fields must not double-count tokens"
+        );
+
+        let image_msg = serde_json::json!({
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "Screenshot"},
+                {"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{}", "A".repeat(300_000))}}
+            ]
+        });
+        assert!(
+            TokenCounter::estimate(&[image_msg]) < 100,
+            "base64 image payload must not be counted as text tokens"
+        );
     }
 }

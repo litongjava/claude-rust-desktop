@@ -153,9 +153,19 @@ impl ToolLoopExecutor {
         Ok(())
     }
 
-    pub(super) fn record_request_usage(&mut self, snapshot: &Value) {
+    pub(super) fn record_request_usage<M: serde::Serialize>(
+        &mut self,
+        snapshot: &Value,
+        sent_messages: &[M],
+    ) {
         let reported =
             crate::request_usage::RequestTokens::from_snapshot(snapshot).input_including_cache();
+        let window_tokens = sent_messages
+            .iter()
+            .map(serde_json::to_value)
+            .collect::<serde_json::Result<Vec<_>>>()
+            .ok()
+            .map(|rows| TokenCounter::estimate(&rows) as u64);
         if let Some(cu) = snapshot.get("contextUsage").filter(|v| v.is_object()) {
             let overhead = cu["instructions"]["estimated_tokens"]
                 .as_u64()
@@ -167,12 +177,14 @@ impl ToolLoopExecutor {
                         .unwrap_or(0),
                 );
             self.last_request_overhead_tokens = overhead;
-            if let Some(tokens) = reported {
+            if let Some(tokens) = reported.filter(|&tokens| tokens > 0) {
                 self.last_reported_input_tokens = Some(tokens);
-                self.last_request_message_tokens = cu["history"]["estimated_tokens"].as_u64();
+                self.last_request_message_tokens =
+                    window_tokens.or_else(|| cu["history"]["estimated_tokens"].as_u64());
             }
-        } else if let Some(tokens) = reported {
+        } else if let Some(tokens) = reported.filter(|&tokens| tokens > 0) {
             self.last_reported_input_tokens = Some(tokens);
+            self.last_request_message_tokens = window_tokens;
         }
     }
 

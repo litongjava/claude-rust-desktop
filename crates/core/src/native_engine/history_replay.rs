@@ -448,18 +448,14 @@ impl ToolLoopExecutor {
     }
 
     fn estimated_input_tokens(&self, estimated_messages: u64) -> u64 {
-        let reported_plus_delta = self
-            .last_reported_input_tokens
-            .map(|reported| {
-                let delta = self
-                    .last_request_message_tokens
-                    .map(|prev| estimated_messages.saturating_sub(prev))
-                    .unwrap_or(0);
-                reported.saturating_add(delta)
-            })
-            .unwrap_or(0);
-        reported_plus_delta
-            .max(estimated_messages.saturating_add(self.last_request_overhead_tokens))
+        if let Some(reported) = self.last_reported_input_tokens.filter(|&tokens| tokens > 0) {
+            let delta = self
+                .last_request_message_tokens
+                .map(|prev| estimated_messages.saturating_sub(prev))
+                .unwrap_or(0);
+            return reported.saturating_add(delta);
+        }
+        estimated_messages.saturating_add(self.last_request_overhead_tokens)
     }
 
     fn ensure_request_fits(&self, rows: &[Value], cause: &str) -> Result<()> {
@@ -475,9 +471,12 @@ impl ToolLoopExecutor {
             model.context_window,
             self.max_tokens,
         );
-        let estimated = self
-            .estimated_input_tokens(TokenCounter::estimate(rows) as u64)
-            .max(usage.text_subtotal());
+        let estimated = if self.last_reported_input_tokens.is_some_and(|t| t > 0) {
+            self.estimated_input_tokens(TokenCounter::estimate(rows) as u64)
+        } else {
+            self.estimated_input_tokens(TokenCounter::estimate(rows) as u64)
+                .max(usage.text_subtotal())
+        };
         let limit = model
             .context_window
             .map(u64::from)

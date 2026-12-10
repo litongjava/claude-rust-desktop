@@ -2508,3 +2508,20 @@ cargo test --offline -p deepseek-code-ocr-protocol -p deepseek-code-ocr-worker
 cargo test --offline -p deepseek-code-core --lib -- ocr::
 node --check scripts/prepare-ocr-package.mjs
 ```
+
+### I60. 轮次中自动压缩优先采用服务端真实 `input_tokens` 与去重本地估算
+
+改动范围：`crates/core/src/native_engine/token_counter.rs`、`crates/core/src/native_engine/history_replay.rs`、`crates/core/src/native_engine/tool_loop/{turn,openai,anthropic}.rs`、`crates/core/src/native_engine/request_recording.rs`、`crates/core/tests/compaction/mid_turn_auto_compact.rs`。
+
+1. **`estimated_input_tokens` 信任服务端真实用量**：存在正值 `last_reported_input_tokens` 时直接采用 `reported + delta`，不再与粗略 `utf8_bytes / 3` 估算取 `.max(...)`，避免英文/代码在真实分词器下被高估 30%–80% 而提前触发自动压缩。
+2. **统一增量估算口径并去除 `provider_content` 重复计费**：`record_request_usage` 按同一 `TokenCounter::estimate(&conversation_messages)` 口径记录 `last_request_message_tokens`；`TokenCounter::estimate` 在 `provider_content` 已由 `opaque_tokens` 或规范字段（`content`/`tool_calls`/`reasoning_content`）覆盖时将其剔除，不再双倍统计 assistant 轮次。
+3. **压缩记录 `before_estimated_tokens` 排除 base64 图片**：`CompactionRecord::start` 对消息数组改用 `TokenCounter::estimate`，不再将多模态图片 base64 按纯文本除以 3 计入。
+
+验证命令：
+
+```bash
+cargo test --locked -p deepseek-code-core --lib native_engine::token_counter::tests::
+cargo test --locked -p deepseek-code-core --lib native_engine::request_context::
+cargo test --locked --no-fail-fast -p deepseek-code-core --test compaction mid_turn_auto_compact::
+cargo check --locked -p deepseek-code-cli --all-targets
+```

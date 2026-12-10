@@ -720,8 +720,12 @@ impl CompactionRecord {
             let sequence = next_sequence(&dir, true)?;
             let path = dir.join(format!("compaction-{sequence:04}.json"));
             let rows = serde_json::from_str::<Value>(transcript).unwrap_or(Value::Null);
+            let before_estimated_tokens = rows
+                .as_array()
+                .map(|messages| super::token_counter::TokenCounter::estimate(messages) as u64)
+                .unwrap_or_else(|| transcript.chars().count().div_ceil(3) as u64);
             let meta = json!({"session_id":session,"trigger":trigger,"started_at":chrono::Utc::now().to_rfc3339(),
-                "ended_at":null,"completed":false,"before_estimated_tokens":transcript.chars().count().div_ceil(3),
+                "ended_at":null,"completed":false,"before_estimated_tokens":before_estimated_tokens,
                 "before_messages":rows,"summary":null,"after_boundary":null,"request_sequences":[]});
             write_new(&path, &serde_json::to_vec_pretty(&meta)?)?;
             crate::fs::unlock_file(&lock)?;

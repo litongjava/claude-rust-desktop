@@ -627,7 +627,7 @@ impl ToolLoopExecutor {
                 .unwrap_or("Model response ended before completion")
                 .to_string();
             if response_status == "completed" {
-                self.record_request_usage(&snapshot);
+                self.record_request_usage(&snapshot, &conversation_messages);
                 self.retain_replay_snapshot(&snapshot);
             }
             let step_request_id = snapshot["id"].as_str().map(str::to_owned);

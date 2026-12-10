@@ -294,7 +294,7 @@ async fn run_with_failure(
                             });
                             (
                                 [("content-type", "text/event-stream")],
-                                openai_sse(delta, "tool_calls", 300),
+                                openai_sse(delta, "tool_calls", 10_000),
                             )
                                 .into_response()
                         } else {
@@ -313,7 +313,7 @@ async fn run_with_failure(
                         if step == 0 {
                             (
                                 [("content-type", "text/event-stream")],
-                                anthropic_tool_sse("toolu_read_1", "Read", &read_args, 300),
+                                anthropic_tool_sse("toolu_read_1", "Read", &read_args, 10_000),
                             )
                                 .into_response()
                         } else {
@@ -335,7 +335,7 @@ async fn run_with_failure(
                             }]);
                             (
                                 [("content-type", "text/event-stream")],
-                                responses_sse(output, None, if failure == Failure::HardLimit || (step == 1 && failure == Failure::HardDuringCooldown) { 47_000 } else { 300 }),
+                                responses_sse(output, None, if failure == Failure::HardLimit || (step == 1 && failure == Failure::HardDuringCooldown) { 47_000 } else if failure == Failure::SoftLimit && step >= 1 { 25_000 } else { 10_000 }),
                             )
                                 .into_response()
                         } else {
@@ -1277,5 +1277,148 @@ async fn mid_turn_compaction_cancellation_leaves_db_unmodified() {
             .proven(),
         0,
         "cancelled mid-turn compaction must not commit a boundary"
+    );
+}
+
+#[tokio::test]
+async fn reported_input_tokens_prevent_premature_mid_turn_auto_compact() {
+    deepseek_code_core::config::OrchestrationConfig::init_global().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let small_file = dir.path().join("note.txt");
+    std::fs::write(&small_file, "small note\n").unwrap();
+
+    let paths = RuntimePaths::new(dir.path().join("data")).unwrap();
+    let store = SessionStore::new(paths.open_database().unwrap());
+    let id = store.create(dir.path(), "fixture-model", "fixture").unwrap();
+    store
+        .db
+        .open_session(&id)
+        .unwrap()
+        .write(|w| {
+            w.set_setting(
+                PREFERENCES,
+                &Preferences {
+                    autocompact_percent: Some(50.try_into().unwrap()),
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    // Large ASCII prompt (~90 KB -> ~30,000 bytes/3 estimated tokens, above the 24,000 threshold),
+    // while the provider reports only 12,000 real input tokens (far below 24,000).
+    store
+        .append(&id, "user", &"a".repeat(90_000))
+        .unwrap();
+    let mut turn = store.db.start_turn_timer(&id).unwrap();
+    let assistant_id = turn.ensure_segment().unwrap();
+
+    let step = Arc::new(AtomicUsize::new(0));
+    let step_clone = step.clone();
+    let compact_calls = Arc::new(AtomicUsize::new(0));
+    let compact_calls_clone = compact_calls.clone();
+    let file_path = small_file.to_string_lossy().into_owned();
+
+    let app = Router::new().fallback(post(move |headers: HeaderMap, Json(_body): Json<Value>| {
+        let step = step_clone.clone();
+        let compact_calls = compact_calls_clone.clone();
+        let file_path = file_path.clone();
+        async move {
+            if headers
+                .get("x-dcl-request-kind")
+                .and_then(|v| v.to_str().ok())
+                == Some("compaction")
+            {
+                compact_calls.fetch_add(1, Ordering::SeqCst);
+                return (
+                    [("content-type", "text/event-stream")],
+                    openai_sse(json!({"content": "UNEXPECTED_SUMMARY"}), "stop", 500),
+                )
+                    .into_response();
+            }
+            let current = step.fetch_add(1, Ordering::SeqCst);
+            if current == 0 {
+                let delta = json!({
+                    "tool_calls": [{
+                        "index": 0,
+                        "id": "call-read-small",
+                        "type": "function",
+                        "function": {"name": "Read", "arguments": json!({"file_path": file_path}).to_string()}
+                    }]
+                });
+                (
+                    [("content-type", "text/event-stream")],
+                    openai_sse(delta, "tool_calls", 12_000),
+                )
+                    .into_response()
+            } else {
+                (
+                    [("content-type", "text/event-stream")],
+                    openai_sse(json!({"content": "DONE_WITHOUT_COMPACT"}), "stop", 12_100),
+                )
+                    .into_response()
+            }
+        }
+    }));
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let provider: Provider = serde_json::from_value(json!({
+        "id": "fixture",
+        "name": "fixture",
+        "base_url": format!("http://{addr}/v1"),
+        "api_key": "test-key",
+        "api_format": "openai",
+        "enabled": true,
+        "models": [{
+            "id": "fixture-model",
+            "name": "fixture-model",
+            "enabled": true,
+            "max_tokens": 1000,
+            "context_window": 48_000,
+            "supports_vision": false,
+            "supports_web_search": false
+        }]
+    }))
+    .unwrap();
+    let permissions = runtime::default_permissions();
+    permissions.set_mode(PermissionMode::BypassPermissions);
+    let engine = runtime::create_engine(
+        &paths,
+        store.db.clone(),
+        Arc::new(tokio::sync::Mutex::new(ProviderManager::in_memory(
+            vec![provider],
+            paths.data_dir.join("config/providers.json"),
+        ))),
+        permissions,
+        Arc::new(FileCache::new()),
+    );
+    let request: ChatRequest = serde_json::from_value(json!({
+        "conversation_id": id,
+        "messages": store.model_history(&id, &ApiFormat::OpenAI).unwrap(),
+        "assistant_message_id": assistant_id,
+        "standalone_frontend": true,
+        "model": "fixture-model",
+        "provider_id": "fixture",
+        "workspace_path": dir.path(),
+        "max_tokens": 1000
+    }))
+    .unwrap();
+
+    let mut rx = engine
+        .send_message_with_history(request, false)
+        .await
+        .unwrap();
+    while rx.recv().await.is_some() {}
+
+    server.abort();
+    let _ = server.await;
+    assert_eq!(
+        compact_calls.load(Ordering::SeqCst),
+        0,
+        "provider-reported 12k input tokens + small tool delta must not trigger 24k auto-compact"
     );
 }
