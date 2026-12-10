@@ -935,7 +935,8 @@
     "toRegister": "還沒有帳號？建立一個",
     "toSignIn": "已有帳號？登入",
     "useToken": "使用存取權杖登入",
-    "useAccount": "使用帳號登入"
+    "useAccount": "使用帳號登入",
+    "useThisComputer": "在本機執行"
   },
   "githubToken": {
     "tokenLabel": "個人存取權杖",

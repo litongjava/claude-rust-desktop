@@ -935,7 +935,8 @@
     "toRegister": "No account yet? Create one",
     "toSignIn": "Already have an account? Sign in",
     "useToken": "Sign in with the access token",
-    "useAccount": "Sign in with an account"
+    "useAccount": "Sign in with an account",
+    "useThisComputer": "Run on this computer"
   },
   "githubToken": {
     "tokenLabel": "개인 액세스 토큰",

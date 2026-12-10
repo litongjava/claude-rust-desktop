@@ -29,7 +29,8 @@ export function connectionMode(): ConnectionMode {
   const tauri = tauriPresent();
   // The mobile app runs its own engine until the user connects it to a server.
   if (tauri && /Android|iPhone|iPad|iPod/i.test(userAgent)) return savedServerUrl() ? 'web' : 'local';
-  if (tauri) return 'desktop';
+  // Desktop runs its own Bridge unless the user signed in to a server.
+  if (tauri) return savedServerUrl() ? 'web' : 'desktop';
   if (useDevProxy && !savedServerUrl()) return 'dev-proxy';
   return 'web';
 }
@@ -52,8 +53,8 @@ function normalizeServerUrl(url: string): string {
 function webOrigin(): string {
   const saved = savedServerUrl();
   if (saved) return saved;
-  // The mobile app has no same-origin server; the login screen asks for one.
-  if (isMobileApp) return '';
+  // The apps have no same-origin server; the login screen asks for one.
+  if (tauriPresent()) return '';
   return typeof location !== 'undefined' ? location.origin : '';
 }
 
@@ -242,21 +243,21 @@ async function authStatus(origin: string, token: string | null): Promise<ServerA
   }
 }
 
-/** Mobile app: stop using the saved server and return to the engine on this phone. */
+/** Desktop and mobile apps: stop using the saved server and return to this device's engine. */
 export function switchToLocalEngine(): void {
   localStorage.removeItem(SERVER_URL_KEY);
   localStorage.removeItem(ACCESS_TOKEN_KEY);
   localStorage.removeItem('bridge_api_key');
   resetBridgePort();
   // Conversation IDs belong to one engine and cannot cross this boundary.
-  if (isMobileApp) window.location.hash = '/';
+  if (tauriPresent()) window.location.hash = '/';
 }
 
 async function connectWeb(): Promise<void> {
   const origin = webOrigin();
   if (!origin) throw new LoginRequiredError(true, 'needsServer');
   if (!(await isHealthy(`${origin}/health`, 5000))) {
-    throw new LoginRequiredError(isMobileApp || !!savedServerUrl(), 'unreachable', origin);
+    throw new LoginRequiredError(tauriPresent() || !!savedServerUrl(), 'unreachable', origin);
   }
   const token = localStorage.getItem(ACCESS_TOKEN_KEY);
   const status = await authStatus(origin, token);
@@ -266,7 +267,7 @@ async function connectWeb(): Promise<void> {
     // Stores already loaded the previous account's data.
     window.location.reload();
   }
-  if (status && !status.authenticated) throw new LoginRequiredError(isMobileApp || !!savedServerUrl(), 'needsToken');
+  if (status && !status.authenticated) throw new LoginRequiredError(tauriPresent() || !!savedServerUrl(), 'needsToken');
   // Existing request helpers send this key as a Bearer token; without one the
   // same-origin session cookie authenticates, so drop any Desktop key left over.
   if (token) localStorage.setItem('bridge_api_key', token);
@@ -349,7 +350,8 @@ export async function signInToServer(
 async function postLogin(route: 'login' | 'register', body: Record<string, string>, serverUrl?: string): Promise<void> {
   const origin = serverUrl?.trim() ? normalizeServerUrl(serverUrl) : webOrigin();
   if (!origin) throw new ServerLoginError('needsServer');
-  const changingMobileEngine = isMobileApp && (connectionMode() === 'local' || savedServerUrl() !== origin);
+  // Conversation IDs belong to one engine; switching engines starts on the home page.
+  const changingEngine = tauriPresent() && (connectionMode() !== 'web' || savedServerUrl() !== origin);
   let response: Response;
   try {
     response = await fetch(`${origin}/api/auth/${route}`, {
@@ -373,7 +375,7 @@ async function postLogin(route: 'login' | 'register', body: Record<string, strin
   // An account login returns its own session token; a key login keeps the key.
   rememberServerToken(result.token || body.token);
   resetBridgePort();
-  if (changingMobileEngine) window.location.hash = '/';
+  if (changingEngine) window.location.hash = '/';
 }
 
 /** Keeps the credential later requests send as a Bearer token. */
@@ -399,7 +401,7 @@ export async function logoutFromServer(): Promise<void> {
   resetBridgePort();
 }
 
-/** Mobile app in local mode: show the server login screen. */
+/** Desktop or mobile app on its own engine: show the server login screen. */
 export function requestServerLogin(): void {
   emitLoginRequired(new LoginRequiredError(true, 'needsServer'));
 }
@@ -409,5 +411,5 @@ export function notifyUnauthorized(): void {
   if (connectionMode() !== 'web') return;
   localStorage.removeItem(ACCESS_TOKEN_KEY);
   apiReady = null;
-  emitLoginRequired(new LoginRequiredError(isMobileApp || !!savedServerUrl(), 'expired'));
+  emitLoginRequired(new LoginRequiredError(tauriPresent() || !!savedServerUrl(), 'expired'));
 }

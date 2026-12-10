@@ -24,7 +24,7 @@ import KnowledgePanel from './KnowledgePanel';
 import AppStudioPanel from './AppStudioPanel';
 import GitHubHubPanel from './GitHubHubPanel';
 import LivePreviewRenderer from './LivePreviewRenderer';
-import { bridgeOrigin, connectionMode, isMobileApp, logoutFromServer, requestServerLogin, serverAccount, switchToLocalEngine } from '../services/bridgeConnection';
+import { bridgeOrigin, connectionMode, isMobileApp, isTauriApp, logoutFromServer, requestServerLogin, serverAccount, switchToLocalEngine } from '../services/bridgeConnection';
 
 interface SidebarProps {
   isCollapsed: boolean;
@@ -481,7 +481,7 @@ const Sidebar = ({ overlay = false, isCollapsed, toggleSidebar, refreshTrigger, 
                   <span className="flex-1 text-left">{t('sidebar.adminPanel')}</span>
                 </button>
               )}
-              {isMobileApp && (
+              {isTauriApp && (
                 <button
                   type="button"
                   role="menuitem"
@@ -493,7 +493,7 @@ const Sidebar = ({ overlay = false, isCollapsed, toggleSidebar, refreshTrigger, 
                   className={menuItemClass}
                 >
                   <Server size={15} className="text-deepseek-textSecondary" />
-                  <span className="flex-1 text-left">{connectionMode() === 'web' ? t('serverLogin.useThisPhone') : t('serverLogin.connectServer')}</span>
+                  <span className="flex-1 text-left">{connectionMode() === 'web' ? (isMobileApp ? t('serverLogin.useThisPhone') : t('serverLogin.useThisComputer')) : t('serverLogin.connectServer')}</span>
                 </button>
               )}
               <button type="button" role="menuitem" onClick={() => { setShowUserMenu(false); setShowHelpModal(true); }} className={menuItemClass}>

@@ -935,7 +935,8 @@
     "toRegister": "还没有账号？创建一个",
     "toSignIn": "已有账号？登录",
     "useToken": "使用访问令牌登录",
-    "useAccount": "使用账号登录"
+    "useAccount": "使用账号登录",
+    "useThisComputer": "在本机运行"
   },
   "githubToken": {
     "tokenLabel": "个人访问令牌",

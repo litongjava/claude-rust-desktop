@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  connectionMode, isMobileApp, loginToServer, onLoginRequired, savedServerUrl, serverAuthStatus,
+  connectionMode, isMobileApp, isTauriApp, loginToServer, onLoginRequired, savedServerUrl, serverAuthStatus,
   ServerLoginError, signInToServer, switchToLocalEngine, waitForApiReady,
   type ServerAuthStatus, type ServerLoginCode,
 } from '../../services/bridgeConnection';
@@ -30,7 +30,7 @@ export default function ServerGate({ children }: { children: React.ReactNode }) 
   }, []);
 
   useEffect(() => {
-    if (!webMode && !isMobileApp) return;
+    if (!webMode && !isTauriApp) return;
     const unsubscribe = onLoginRequired(error => setState(loginState(error)));
     if (webMode) connect();
     return unsubscribe;
@@ -43,7 +43,7 @@ export default function ServerGate({ children }: { children: React.ReactNode }) 
 
 function loginState(error: unknown): GateState {
   const code = error instanceof ServerLoginError ? error.code : 'unreachable';
-  const askServer = isMobileApp || !!savedServerUrl() || code === 'needsServer'
+  const askServer = isTauriApp || !!savedServerUrl() || code === 'needsServer'
     || (error as { needsServerUrl?: boolean })?.needsServerUrl === true;
   // The message carries a detail (the server address) only when it differs from the code.
   const detail = error instanceof ServerLoginError && error.message !== error.code ? error.message : undefined;
@@ -216,10 +216,10 @@ function ServerLoginForm({ state, onConnected }: {
           {t('serverLogin.otherServer')}
         </button>
       )}
-      {isMobileApp && (
+      {isTauriApp && (
         <button type="button" className={link}
           onClick={() => { switchToLocalEngine(); window.location.reload(); }}>
-          {t('serverLogin.useThisPhone')}
+          {isMobileApp ? t('serverLogin.useThisPhone') : t('serverLogin.useThisComputer')}
         </button>
       )}
     </form>
