@@ -1339,8 +1339,16 @@ async fn bash_keeps_its_directory_and_resets_outside_the_project() {
     let cwd = project.to_str().unwrap();
     let state = project.join("cwd-state");
     let run = |command: &str| serde_json::json!({"command":command,"__cwd_state":state.to_string_lossy()});
+    // The workspace root is in the environment reminder; no cwd line for it.
     let initial = tool_bash_async(run("pwd -P"), cwd).await.unwrap();
-    assert_eq!(initial["cwd"], serde_json::json!(cwd));
+    assert!(initial.get("cwd").is_none(), "{initial}");
+    let forced_root = tool_bash_async(
+        serde_json::json!({"command":"pwd -P","__cwd_state":state.to_string_lossy(),"__report_cwd":true}),
+        cwd,
+    )
+    .await
+    .unwrap();
+    assert!(forced_root.get("cwd").is_none(), "{forced_root}");
     let moved = tool_bash_async(run("cd sub"), cwd).await.unwrap();
     assert_eq!(
         moved["cwd"].as_str().unwrap(),
@@ -2176,7 +2184,11 @@ pub(crate) async fn tool_bash_async(
                         );
                     }
                 }
-                if changed || force_report_cwd {
+                // The environment reminder already names the workspace root, so
+                // an unchanged directory is only news when it is somewhere else.
+                if (changed || force_report_cwd)
+                    && (moved_changed || !same_directory(&moved, cwd))
+                {
                     if let Some(object) = result.as_object_mut() {
                         object.insert("cwd".into(), serde_json::json!(moved));
                         if moved_changed {
@@ -2677,7 +2689,11 @@ pub(crate) async fn tool_bash_async(
                         );
                     }
                 }
-                if changed || force_report_cwd {
+                // The environment reminder already names the workspace root, so
+                // an unchanged directory is only news when it is somewhere else.
+                if (changed || force_report_cwd)
+                    && (moved_changed || !same_directory(&moved, cwd))
+                {
                     if let Some(object) = result.as_object_mut() {
                         object.insert("cwd".into(), serde_json::json!(moved));
                         if moved_changed {
@@ -2689,7 +2705,9 @@ pub(crate) async fn tool_bash_async(
                 && result.as_object().is_some()
             {
                 if let Some(object) = result.as_object_mut() {
-                    object.insert("cwd".into(), serde_json::json!(safe_cwd));
+                    if !same_directory(&safe_cwd, cwd) {
+                        object.insert("cwd".into(), serde_json::json!(safe_cwd));
+                    }
                     if defer_cwd_persist && !state.exists() {
                         object.insert(
                             "__cwd_commit".into(),
