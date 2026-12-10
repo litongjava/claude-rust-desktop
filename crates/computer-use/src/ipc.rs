@@ -171,15 +171,7 @@ async fn send_request(mut stream: UnixStream, req: IpcRequest) -> CuaResult<Tool
         let msg = resp
             .error
             .unwrap_or_else(|| "CUA helper returned an unspecified error".into());
-        return Err(match resp.error_kind.as_deref() {
-            Some("permission_denied") => CuaError::PermissionDenied(msg),
-            Some("safety_denied") => CuaError::SafetyDenied(msg),
-            Some("invalid_argument") => CuaError::InvalidArgument(msg),
-            Some("not_found") => CuaError::NotFound(msg),
-            Some("stale_element") => CuaError::StaleElement(msg),
-            Some("unsupported") => CuaError::Unsupported(msg),
-            _ => CuaError::Platform(msg),
-        });
+        return Err(error_from_kind(resp.error_kind.as_deref(), msg));
     }
 
     let screenshot = match resp.screenshot {
@@ -211,7 +203,46 @@ fn error_kind(err: &CuaError) -> &'static str {
         CuaError::NotFound(_) => "not_found",
         CuaError::StaleElement(_) => "stale_element",
         CuaError::Unsupported(_) => "unsupported",
-        _ => "platform",
+        CuaError::VerificationFailed(_) => "verification_failed",
+        CuaError::UncertainDelivery(_) => "uncertain_delivery",
+        CuaError::Platform(_) => "platform",
+    }
+}
+
+/// The message without its variant prefix: the kind travels separately and
+/// the client rebuilds the same variant, whose display adds the prefix again.
+fn error_detail(err: &CuaError) -> &str {
+    match err {
+        CuaError::PermissionDenied(detail)
+        | CuaError::SafetyDenied(detail)
+        | CuaError::InvalidArgument(detail)
+        | CuaError::NotFound(detail)
+        | CuaError::StaleElement(detail)
+        | CuaError::Unsupported(detail)
+        | CuaError::VerificationFailed(detail)
+        | CuaError::UncertainDelivery(detail)
+        | CuaError::Platform(detail) => detail,
+    }
+}
+
+/// Rebuild the helper's error. A helper from an older build sends the full
+/// display text, so its own prefix is dropped rather than shown twice.
+fn error_from_kind(kind: Option<&str>, message: String) -> CuaError {
+    let build: fn(String) -> CuaError = match kind {
+        Some("permission_denied") => CuaError::PermissionDenied,
+        Some("safety_denied") => CuaError::SafetyDenied,
+        Some("invalid_argument") => CuaError::InvalidArgument,
+        Some("not_found") => CuaError::NotFound,
+        Some("stale_element") => CuaError::StaleElement,
+        Some("unsupported") => CuaError::Unsupported,
+        Some("verification_failed") => CuaError::VerificationFailed,
+        Some("uncertain_delivery") => CuaError::UncertainDelivery,
+        _ => CuaError::Platform,
+    };
+    let prefix = build(String::new()).to_string();
+    match message.strip_prefix(prefix.as_str()) {
+        Some(detail) => build(detail.to_owned()),
+        None => build(message),
     }
 }
 
@@ -358,7 +389,7 @@ async fn handle_request(
                     ok: false,
                     value: Value::Null,
                     screenshot: None,
-                    error: Some(err.to_string()),
+                    error: Some(error_detail(&err).to_owned()),
                     error_kind: Some(error_kind(&err).into()),
                 },
             }
@@ -370,5 +401,41 @@ async fn handle_request(
             error: Some(format!("unknown IPC method '{other}'")),
             error_kind: Some("invalid_argument".into()),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn helper_errors_keep_their_variant_and_one_prefix() {
+        for err in [
+            CuaError::PermissionDenied("grant Accessibility".into()),
+            CuaError::SafetyDenied("blocked app".into()),
+            CuaError::InvalidArgument("bad index".into()),
+            CuaError::NotFound("no visible window matching 'X'".into()),
+            CuaError::StaleElement("refresh the tree".into()),
+            CuaError::Unsupported("no AX".into()),
+            CuaError::VerificationFailed("value unchanged".into()),
+            CuaError::UncertainDelivery("no ack".into()),
+            CuaError::Platform("socket closed".into()),
+        ] {
+            let rebuilt = error_from_kind(Some(error_kind(&err)), error_detail(&err).to_owned());
+            assert_eq!(rebuilt.to_string(), err.to_string());
+            assert_eq!(error_kind(&rebuilt), error_kind(&err));
+        }
+    }
+
+    #[test]
+    fn an_older_helper_full_message_is_not_prefixed_twice() {
+        let err = error_from_kind(
+            Some("not_found"),
+            "target not found: no visible macOS window matching 'Accessibility Inspector'".into(),
+        );
+        assert_eq!(
+            err.to_string(),
+            "target not found: no visible macOS window matching 'Accessibility Inspector'"
+        );
     }
 }
