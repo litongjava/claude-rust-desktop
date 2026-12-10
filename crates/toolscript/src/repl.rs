@@ -373,42 +373,167 @@ fn format_caught_error(err: CaughtError<'_>) -> ToolScriptError {
     }
 }
 
-/// Promotes simple top-level `var name = ...` / `let name = ...` / `const name = ...`
-/// declarations onto `globalThis` so bindings persist across sequential async REPL calls.
+/// Promotes top-level `var name = ...` / `let name = ...` / `const name = ...`
+/// declarations onto `globalThis` so bindings persist across sequential async
+/// REPL calls. "Top level" means outside any bracket, so several declarations
+/// on one line (`var a = 1; var b = 2;`) all persist, while a `for (let i = 0;`
+/// or a declaration inside a block stays local. Strings, template literals,
+/// comments and regular expression literals are skipped.
 fn hoist_top_level_bindings(source: &str) -> String {
+    let bytes = source.as_bytes();
     let mut out = String::with_capacity(source.len() + 64);
-    for line in source.lines() {
-        let trimmed = line.trim_start();
-        let indent = &line[..line.len() - trimmed.len()];
-        if indent.is_empty() {
-            if let Some(rest) = trimmed
-                .strip_prefix("var ")
-                .or_else(|| trimmed.strip_prefix("let "))
-                .or_else(|| trimmed.strip_prefix("const "))
+    let mut copied = 0;
+    let mut depth = 0usize;
+    // The last significant byte outside strings and comments, to tell a
+    // regular expression from a division.
+    let mut previous: Option<u8> = None;
+    let mut previous_word = String::new();
+    let mut index = 0;
+    let ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'$';
+    while index < bytes.len() {
+        let byte = bytes[index];
+        match byte {
+            b'\'' | b'"' | b'`' => {
+                index += 1;
+                while index < bytes.len() && bytes[index] != byte {
+                    index += if bytes[index] == b'\\' { 2 } else { 1 };
+                }
+                index += 1;
+                previous = Some(byte);
+                previous_word.clear();
+                continue;
+            }
+            b'/' if bytes.get(index + 1) == Some(&b'/') => {
+                while index < bytes.len() && bytes[index] != b'\n' {
+                    index += 1;
+                }
+                continue;
+            }
+            b'/' if bytes.get(index + 1) == Some(&b'*') => {
+                index += 2;
+                while index + 1 < bytes.len() && !(bytes[index] == b'*' && bytes[index + 1] == b'/')
+                {
+                    index += 1;
+                }
+                index += 2;
+                continue;
+            }
+            b'/' if previous.is_none_or(|p| b"(,=:[!&|?{};+-*%<>~^".contains(&p))
+                || matches!(
+                    previous_word.as_str(),
+                    "return" | "typeof" | "case" | "in" | "of"
+                ) =>
             {
-                let rest_trim = rest.trim_start();
-                let ident_len = rest_trim
-                    .bytes()
-                    .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_' || *b == b'$')
-                    .count();
-                if ident_len > 0 {
-                    let after = rest_trim[ident_len..].trim_start();
-                    if after.starts_with('=') && !after.starts_with("==") {
-                        let ident = &rest_trim[..ident_len];
+                index += 1;
+                let mut class = false;
+                while index < bytes.len() && bytes[index] != b'\n' {
+                    match bytes[index] {
+                        b'\\' => index += 1,
+                        b'[' => class = true,
+                        b']' => class = false,
+                        b'/' if !class => break,
+                        _ => {}
+                    }
+                    index += 1;
+                }
+                index += 1;
+                while index < bytes.len() && ident(bytes[index]) {
+                    index += 1;
+                }
+                previous = Some(b'/');
+                previous_word.clear();
+                continue;
+            }
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            _ if ident(byte) => {
+                let begin = index;
+                while index < bytes.len() && ident(bytes[index]) {
+                    index += 1;
+                }
+                let word = &source[begin..index];
+                let after_dot = begin > 0 && bytes[begin - 1] == b'.';
+                if depth == 0 && !after_dot && matches!(word, "var" | "let" | "const") {
+                    let rest = &source[index..];
+                    let name_start = index + (rest.len() - rest.trim_start().len());
+                    let mut name_end = name_start;
+                    while name_end < bytes.len() && ident(bytes[name_end]) {
+                        name_end += 1;
+                    }
+                    let after = source[name_end..].trim_start();
+                    if name_end > name_start
+                        && !bytes[name_start].is_ascii_digit()
+                        && after.starts_with('=')
+                        && !after.starts_with("==")
+                    {
+                        out.push_str(&source[copied..begin]);
                         out.push_str("globalThis.");
-                        out.push_str(ident);
-                        out.push(' ');
-                        out.push_str(after);
-                        out.push('\n');
+                        out.push_str(&source[name_start..name_end]);
+                        copied = name_end;
+                        index = name_end;
+                        previous = Some(b'a');
+                        previous_word.clear();
                         continue;
                     }
                 }
+                previous = Some(b'a');
+                previous_word = word.to_owned();
+                continue;
             }
+            _ => {}
         }
-        out.push_str(line);
-        out.push('\n');
+        if !byte.is_ascii_whitespace() {
+            previous = Some(byte);
+            previous_word.clear();
+        }
+        index += 1;
     }
+    out.push_str(&source[copied.min(source.len())..]);
+    out.push('\n');
     out
+}
+
+#[cfg(test)]
+mod hoist_tests {
+    use super::hoist_top_level_bindings as hoist;
+
+    #[test]
+    fn every_top_level_declaration_on_a_line_is_hoisted() {
+        assert_eq!(
+            hoist("var a=1; var b = a+1; const c=await f(); nodeRepl.write(c);"),
+            "globalThis.a=1; globalThis.b = a+1; globalThis.c=await f(); nodeRepl.write(c);\n"
+        );
+        assert_eq!(
+            hoist("  let x = 2\nvar y = x"),
+            "  globalThis.x = 2\nglobalThis.y = x\n"
+        );
+    }
+
+    #[test]
+    fn nested_quoted_and_commented_declarations_stay_local() {
+        let source = "for (let i = 0; i < 2; i++) { var inner = i; }\nvar s = 'var q = 1; {'; // var c = 1\n/* var d = 2 */ var e = `var t = ${1}`;\nvar r = s.replace(/'|\\//g, ''); var after = 1;\nobj.var = 3; var n == 1;";
+        let hoisted = hoist(source);
+        for local in [
+            "let i = 0",
+            "var inner = i",
+            "'var q = 1; {'",
+            "// var c = 1",
+            "/* var d = 2 */",
+            "`var t = ${1}`",
+            "obj.var = 3",
+            "var n == 1",
+        ] {
+            assert!(hoisted.contains(local), "{local} changed:\n{hoisted}");
+        }
+        for global in [
+            "globalThis.s = ",
+            "globalThis.e = ",
+            "globalThis.r = ",
+            "globalThis.after = 1",
+        ] {
+            assert!(hoisted.contains(global), "{global} missing:\n{hoisted}");
+        }
+    }
 }
 
 async fn repl_worker_loop(
@@ -599,6 +724,21 @@ mod tests {
         assert!(!second.fresh_vm);
         assert_eq!(second.value, json!(50));
         assert_eq!(second.output, vec!["50"]);
+
+        // Every declaration of a one-line script persists, not just the first.
+        session
+            .eval(
+                "var head = 1; var tail = head + 1;",
+                None,
+                Cancellation::new(),
+            )
+            .await
+            .unwrap();
+        let tail = session
+            .eval("return tail;", None, Cancellation::new())
+            .await
+            .unwrap();
+        assert_eq!(tail.value, json!(2));
 
         session.reset().await.unwrap();
         let after_reset = session

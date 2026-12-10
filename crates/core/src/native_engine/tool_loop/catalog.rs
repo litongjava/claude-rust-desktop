@@ -616,6 +616,18 @@ impl ToolLoopExecutor {
                 expanded_names.push(name);
             }
         }
+        // `cua_js_reset` is only useful with `cua_js`. Loading it later changes
+        // the tool list a second time, which invalidates the provider's prompt
+        // cache, so it rides along whenever it can be loaded.
+        if expanded_names.contains(&crate::tools::cua_repl::CUA_JS_NAME)
+            && !expanded_names.contains(&crate::tools::cua_repl::CUA_JS_RESET_NAME)
+            && catalog.iter().any(|tool| {
+                tool.name == crate::tools::cua_repl::CUA_JS_RESET_NAME
+                    && self.tool_is_loadable(tool, &customization, &exposed)
+            })
+        {
+            expanded_names.push(crate::tools::cua_repl::CUA_JS_RESET_NAME);
+        }
         let mut seen = std::collections::HashSet::new();
         for name in expanded_names.into_iter().filter(|name| seen.insert(*name)) {
             match catalog.iter().find(|tool| tool.name == name) {

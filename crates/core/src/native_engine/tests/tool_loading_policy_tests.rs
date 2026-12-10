@@ -791,6 +791,27 @@ fn tool_load_computer_use_alias_loads_cua_js_and_reset() {
 }
 
 #[test]
+fn tool_load_cua_js_brings_its_reset_tool_in_the_same_request() {
+    let (_root, mut executor) = setup();
+    let (_, output, failed) =
+        futures::executor::block_on(executor.execute_tool_load(&json!({"names":["cua_js"]})));
+    assert!(!failed, "{output}");
+    let parsed: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(parsed["loaded_tools"], json!(["cua_js", "cua_js_reset"]));
+    assert!(executor.loading_violation("cua_js_reset").is_none());
+    // The companion does not displace the computer-use skill reminder.
+    let content = parsed["content"].as_str().unwrap();
+    assert!(
+        content.starts_with("Loaded cua_js, cua_js_reset."),
+        "{content}"
+    );
+    assert!(
+        content.contains(r#"Skill({"skill": "computer-use"})"#),
+        "{content}"
+    );
+}
+
+#[test]
 fn tool_load_ocr_image_queues_user_system_reminder() {
     let (_root, mut executor) = setup();
     let (_, output, failed) =
