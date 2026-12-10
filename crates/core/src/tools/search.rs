@@ -76,6 +76,22 @@ fn sort_by_mtime(paths: &mut [PathBuf]) {
     paths.sort_by_cached_key(|path| (std::cmp::Reverse(modified(path)), path.clone()));
 }
 
+fn format_search_path(path: &Path, cwd: &str, forward_slashes: bool) -> String {
+    let format = |path: &Path, cwd: &Path| {
+        super::format_path(path.strip_prefix(cwd).unwrap_or(path), forward_slashes)
+    };
+    // A root such as `../other` lexically starts with cwd after resolution, but can leave it.
+    if path
+        .components()
+        .any(|c| c == std::path::Component::ParentDir)
+    {
+        if let (Ok(path), Ok(cwd)) = (dunce::canonicalize(path), dunce::canonicalize(cwd)) {
+            return format(&path, &cwd);
+        }
+    }
+    format(path, Path::new(cwd))
+}
+
 fn parse_glob_patterns(input: &Value) -> Result<Vec<String>> {
     let has_single = input.get("pattern").is_some_and(|v| !v.is_null());
     let has_many = input.get("patterns").is_some_and(|v| !v.is_null());
@@ -150,7 +166,7 @@ pub fn glob(input: Value, cwd: &str) -> Result<Value> {
     let forward_slashes = super::uses_brush_shell();
     let files: Vec<String> = files
         .iter()
-        .map(|p| super::format_path(p, forward_slashes))
+        .map(|p| format_search_path(p, cwd, forward_slashes))
         .collect();
     let mut content = if files.is_empty() {
         "No files found".to_owned()
@@ -243,9 +259,8 @@ pub fn grep(input: Value, cwd: &str) -> Result<Value> {
         let (lines, count) = search_file(
             &regex,
             &content,
-            entry.path().strip_prefix(cwd).unwrap_or(entry.path()),
+            &format_search_path(entry.path(), cwd, forward_slashes),
             &options,
-            forward_slashes,
         );
         if count > 0 {
             hits.push((entry.path().to_path_buf(), lines, count));
@@ -260,17 +275,13 @@ pub fn grep(input: Value, cwd: &str) -> Result<Value> {
     let output: Vec<String> = match options.mode.as_str() {
         "files_with_matches" => paths
             .iter()
-            .map(|p| super::format_path(p.strip_prefix(cwd).unwrap_or(p), forward_slashes))
+            .map(|p| format_search_path(p, cwd, forward_slashes))
             .collect(),
         "count" => paths
             .iter()
             .map(|p| {
                 let hit = hits.iter().find(|h| &h.0 == p).unwrap();
-                format!(
-                    "{}:{}",
-                    super::format_path(p.strip_prefix(cwd).unwrap_or(p), forward_slashes),
-                    hit.2
-                )
+                format!("{}:{}", format_search_path(p, cwd, forward_slashes), hit.2)
             })
             .collect(),
         _ => paths
@@ -318,11 +329,9 @@ fn clip(line: &str) -> String {
 fn search_file(
     regex: &regex::Regex,
     content: &str,
-    path: &Path,
+    file: &str,
     options: &Options,
-    forward_slashes: bool,
 ) -> (Vec<String>, usize) {
-    let file = super::format_path(path, forward_slashes);
     let starts: Vec<usize> = std::iter::once(0)
         .chain(content.match_indices('\n').map(|(i, _)| i + 1))
         .collect();
@@ -485,26 +494,50 @@ mod tests {
         old.set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000))
             .unwrap();
         let out = glob(json!({"pattern":"**/*.ts"}), root.to_str().unwrap()).unwrap();
-        let files: Vec<&str> = out["files"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|f| f.as_str().unwrap())
-            .collect();
-        assert_eq!(files.len(), 2, "{out}");
-        assert!(files[0].ends_with("new.ts") && files[1].ends_with("old.ts"));
-        assert_eq!(
-            glob(
-                json!({"pattern":"*.ts","path":"src"}),
-                root.to_str().unwrap()
-            )
-            .unwrap()["count"],
-            1
-        );
+        let expected = [
+            Path::new("src").join("deep").join("new.ts"),
+            Path::new("src").join("old.ts"),
+        ]
+        .map(|p| super::super::format_path(&p, super::super::uses_brush_shell()));
+        assert_eq!(out["content"], expected.join("\n"));
+        assert_eq!(out["files"], json!(expected));
+        let scoped = glob(
+            json!({"pattern":"*.ts","path":"src"}),
+            root.to_str().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(scoped["content"], expected[1]);
         assert_eq!(
             glob(json!({"pattern":"*.md"}), root.to_str().unwrap()).unwrap()["content"],
             "No files found"
         );
+    }
+
+    #[test]
+    fn glob_outside_cwd_keeps_absolute_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().join("project");
+        let outside = dir.path().join("project-cache");
+        std::fs::create_dir(&cwd).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        let file = outside.join("result.txt");
+        std::fs::write(&file, "").unwrap();
+        super::super::path_scope::sync_scope_allowed(vec![outside.clone()], || {
+            for path in [outside.as_path(), Path::new("../project-cache")] {
+                let out = glob(
+                    json!({"path":path,"pattern":"*.txt"}),
+                    cwd.to_str().unwrap(),
+                )
+                .unwrap();
+                let line = out["content"].as_str().unwrap();
+                assert!(Path::new(line).is_absolute(), "{line}");
+                assert_eq!(
+                    dunce::canonicalize(line).unwrap(),
+                    dunce::canonicalize(&file).unwrap()
+                );
+                assert_eq!(out["files"], json!([line]));
+            }
+        });
     }
 
     #[test]
@@ -562,9 +595,8 @@ mod tests {
         let (lines, count) = search_file(
             &regex,
             "first\nneedle here\n",
-            Path::new(r"src\sub\file.rs"),
+            &format_search_path(Path::new(r"src\sub\file.rs"), ".", true),
             &opts,
-            true,
         );
         assert_eq!(count, 1);
         assert_eq!(lines, vec!["src/sub/file.rs:2:needle here"]);
