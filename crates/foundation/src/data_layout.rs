@@ -62,6 +62,7 @@ pub const ROOT_ALLOWLIST: &[&str] = &[
     "mcp-servers.json",
     "mcp-servers.lock",
     "mcp", // mcp/server: the remote MCP endpoint's client, settings and grants.
+    "accounts", // A multi-user dc-server: accounts/users.db and one data root per account.
     // Transient while a migration is running.
     LAYOUT_LOCK,
     // Category directories.

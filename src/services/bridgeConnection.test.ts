@@ -207,3 +207,26 @@ describe('dc-server connection', () => {
     vi.restoreAllMocks();
   });
 });
+
+describe('account storage', () => {
+  beforeEach(() => localStorage.clear());
+
+  it('keeps each account\'s browser data apart and restores it on return', async () => {
+    const { switchAccountStorage } = await import('./bridgeConnection');
+    localStorage.setItem('user_profile', '{"full_name":"Legacy"}');
+    localStorage.setItem('theme', 'dark');
+    expect(switchAccountStorage('user:alice')).toBe(false);
+    expect(localStorage.getItem('user_profile')).toBe('{"full_name":"Legacy"}');
+
+    expect(switchAccountStorage('user:bob')).toBe(true);
+    expect(localStorage.getItem('user_profile')).toBeNull();
+    expect(localStorage.getItem('theme')).toBe('dark');
+    localStorage.setItem('user_profile', '{"full_name":"Bob"}');
+
+    expect(switchAccountStorage('user:alice')).toBe(true);
+    expect(localStorage.getItem('user_profile')).toBe('{"full_name":"Legacy"}');
+    expect(switchAccountStorage('user:alice')).toBe(false);
+    expect(switchAccountStorage('user:bob')).toBe(true);
+    expect(localStorage.getItem('user_profile')).toBe('{"full_name":"Bob"}');
+  });
+});

@@ -24,7 +24,7 @@ import KnowledgePanel from './KnowledgePanel';
 import AppStudioPanel from './AppStudioPanel';
 import GitHubHubPanel from './GitHubHubPanel';
 import LivePreviewRenderer from './LivePreviewRenderer';
-import { bridgeOrigin, connectionMode, isMobileApp, requestServerLogin, switchToLocalEngine } from '../services/bridgeConnection';
+import { bridgeOrigin, connectionMode, isMobileApp, logoutFromServer, requestServerLogin, serverAccount, switchToLocalEngine } from '../services/bridgeConnection';
 
 interface SidebarProps {
   isCollapsed: boolean;
@@ -311,7 +311,13 @@ const Sidebar = ({ overlay = false, isCollapsed, toggleSidebar, refreshTrigger, 
     };
   }, [showUserMenu]);
 
-  const displayName = userUser?.display_name || userUser?.full_name || userUser?.nickname || t('sidebar.user');
+  // On a server with accounts the signed-in account names the user.
+  const account = serverAccount();
+  const accountUser = account?.accounts ? account.user : null;
+  const accountLabel = account?.accounts
+    ? (accountUser ? t(accountUser.role === 'admin' ? 'accounts.admin' : 'accounts.member') : t('accounts.ownerTitle'))
+    : null;
+  const displayName = accountUser?.username || userUser?.display_name || userUser?.full_name || userUser?.nickname || t('sidebar.user');
   const selfHosted = localStorage.getItem('user_mode') === 'selfhosted';
   const panelTop = titleBarHeight || 44;
   const sidebarWidth = isCollapsed ? SIDEBAR_COLLAPSED_WIDTH : SIDEBAR_WIDTH;
@@ -430,8 +436,8 @@ const Sidebar = ({ overlay = false, isCollapsed, toggleSidebar, refreshTrigger, 
               <>
                 <span className="min-w-0 flex-1 text-left">
                   <span className="block truncate text-[13px] font-medium leading-tight text-deepseek-text">{displayName}</span>
-                  {selfHosted ? (
-                    <span className="mt-0.5 block text-[12px] leading-tight text-deepseek-textTertiary">{t('sidebar.selfHosted')}</span>
+                  {accountLabel || selfHosted ? (
+                    <span className="mt-0.5 block text-[12px] leading-tight text-deepseek-textTertiary">{accountLabel || t('sidebar.selfHosted')}</span>
                   ) : usageData && usageData.token_quota > 0 ? (
                     <span className="mt-1 block pr-2">
                       <span className="block h-1 w-full overflow-hidden rounded-full bg-deepseek-btnHover">
@@ -461,7 +467,7 @@ const Sidebar = ({ overlay = false, isCollapsed, toggleSidebar, refreshTrigger, 
                 <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-deepseek-avatar text-[13px] font-semibold text-deepseek-avatarText">{displayName.charAt(0).toUpperCase()}</span>
                 <span className="min-w-0">
                   <span className="block truncate text-[13px] font-medium text-deepseek-text">{displayName}</span>
-                  <span className="block truncate text-[12px] text-deepseek-textTertiary">{userUser?.email || (selfHosted ? t('sidebar.selfHosted') : planLabel)}</span>
+                  <span className="block truncate text-[12px] text-deepseek-textTertiary">{accountLabel || userUser?.email || (selfHosted ? t('sidebar.selfHosted') : planLabel)}</span>
                 </span>
               </div>
               <div className="my-1 h-px bg-deepseek-border" />
@@ -529,7 +535,11 @@ const Sidebar = ({ overlay = false, isCollapsed, toggleSidebar, refreshTrigger, 
           <button type="button" onClick={() => setShowLogoutConfirm(false)} className="btn btn-secondary">
             {t('sidebar.cancelLogout')}
           </button>
-          <button type="button" onClick={() => { setShowLogoutConfirm(false); logout(); }} className="h-9 rounded-md bg-danger px-3.5 text-[13px] font-medium text-white transition-colors hover:bg-danger-hover">
+          <button type="button" onClick={() => {
+            setShowLogoutConfirm(false);
+            if (account?.accounts) logoutFromServer().then(() => window.location.reload());
+            else logout();
+          }} className="h-9 rounded-md bg-danger px-3.5 text-[13px] font-medium text-white transition-colors hover:bg-danger-hover">
             {t('sidebar.confirmLogout')}
           </button>
         </>}

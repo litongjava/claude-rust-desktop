@@ -29,7 +29,8 @@ use super::server_mode::{self, AccessPolicy};
 
 /// Settings of a multi-user server.
 pub struct AccountsOptions {
-    /// The server's data directory: the owner's data and `users.db`.
+    /// The server's data directory: the owner's data, and under `accounts/`
+    /// the account store and every account's data.
     pub root: PathBuf,
     pub https: bool,
     /// The login page offers signing in with the access key. API clients may
@@ -83,7 +84,8 @@ type Host = Arc<AccountsHost>;
 
 impl AccountsHost {
     pub fn open(options: AccountsOptions) -> anyhow::Result<Host> {
-        let users = UserStore::open(&options.root).map_err(|error| anyhow::anyhow!("{error}"))?;
+        let users = UserStore::open(&options.root.join("accounts"))
+            .map_err(|error| anyhow::anyhow!("{error}"))?;
         Ok(Arc::new(Self {
             users: Arc::new(users),
             tenants: Default::default(),
@@ -105,10 +107,7 @@ impl AccountsHost {
                 "/api/admin/settings",
                 get(admin_settings).put(update_admin_settings),
             )
-            .route(
-                "/health",
-                get(|| async { Json(json!({"status": "healthy"})) }),
-            )
+            .route("/health", get(health))
             .fallback(dispatch)
             .layer(axum::middleware::from_fn_with_state(self.clone(), guard))
             .with_state(self.clone())
@@ -175,7 +174,9 @@ async fn build_tenant(
     permissions: crate::launch_permissions::LaunchPermissions,
 ) -> anyhow::Result<Tenant> {
     std::fs::create_dir_all(&scope.data_dir)?;
-    std::fs::create_dir_all(scope.workspace())?;
+    if scope.confined {
+        std::fs::create_dir_all(scope.workspace())?;
+    }
     let bound = scope.clone();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -210,6 +211,20 @@ async fn build_tenant(
         runtime: runtime.handle().clone(),
         router,
     })
+}
+
+/// Clients wait for a healthy server with a working database; here that is
+/// the account store, since each account's own data opens when it signs in.
+async fn health(State(host): State<Host>) -> Response {
+    let database = host.users.has_users().is_ok();
+    let status = if database {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    let body =
+        json!({"status": if database { "healthy" } else { "unhealthy" }, "database": database});
+    (status, Json(body)).into_response()
 }
 
 fn is_api_path(path: &str) -> bool {

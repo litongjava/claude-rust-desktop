@@ -127,7 +127,7 @@ async fn accounts_have_separate_sessions_and_settings() {
 
     let bob_dir = root
         .path()
-        .join("users")
+        .join("accounts")
         .join(bob_user["id"].as_str().unwrap());
     let found = walk(&bob_dir)
         .into_iter()
@@ -268,7 +268,7 @@ async fn accounts_stay_in_their_workspace_but_the_owner_does_not() {
     let (bob, bob_user) = register(&app, "bob").await;
     let workspace = root
         .path()
-        .join("users")
+        .join("accounts")
         .join(bob_user["id"].as_str().unwrap())
         .join("workspace");
 

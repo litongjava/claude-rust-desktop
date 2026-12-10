@@ -149,8 +149,8 @@ CREATE TABLE IF NOT EXISTS settings (
 ";
 
 impl UserStore {
-    /// Opens (or creates) `<root>/users.db`. Account data directories live
-    /// under `<root>/users/<id>`.
+    /// Opens (or creates) `<root>/users.db`. Each account's data directory is
+    /// `<root>/<id>`; ids are hexadecimal, so they never meet the database files.
     pub fn open(root: &Path) -> Result<Self> {
         std::fs::create_dir_all(root).map_err(anyhow::Error::from)?;
         let conn = Connection::open(root.join("users.db"))?;
@@ -170,7 +170,7 @@ impl UserStore {
 
     /// The data directory owned by one account.
     pub fn user_dir(&self, user_id: &str) -> PathBuf {
-        self.root.join("users").join(user_id)
+        self.root.join(user_id)
     }
 
     pub fn has_users(&self) -> Result<bool> {

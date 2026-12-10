@@ -1,4 +1,6 @@
 import { getErrorMessage } from '../utils/errorHelpers';
+import ServerAccountPanel from '../features/accounts/ServerAccountPanel';
+import { serverAccount } from '../services/bridgeConnection';
 import { loginEnabled } from '../utils/login';
 import React, { useState, useEffect } from 'react';
 import { ArrowLeft, ChevronRight, Smartphone, MonitorIcon, LogOut, MoreHorizontal, Check, X, Puzzle, Globe, Clock, Settings, Cpu, UserRound, Info, BarChart3 } from 'lucide-react';
@@ -378,6 +380,9 @@ const SettingsPage = ({ onCreateWithDeepSeek }: { onCreateWithDeepSeek?: () => v
   );
 
   function renderAccount() {
+    if (serverAccount()?.accounts) {
+      return <div className="animate-fade-in"><ServerAccountPanel />{renderAccountPreferences()}</div>;
+    }
     if (isSelfHosted) return <div className="animate-fade-in">{renderAccountPreferences()}</div>;
     const handleChangePassword = async () => {
       setPwdError(''); setPwdMsg('');
