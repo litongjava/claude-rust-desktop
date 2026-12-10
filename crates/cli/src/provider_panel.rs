@@ -2108,6 +2108,17 @@ fn save_provider_and_models(
     Ok((id, primary_id.to_owned()))
 }
 
+/// Whether a model listing failure stops a new provider at its form: the
+/// address could not be reached, the request timed out, or the key was
+/// refused. An endpoint that answers without a model list still lets the user
+/// enter a model by hand.
+fn blocks_new_provider(error: &anyhow::Error) -> bool {
+    model_listing::connection_rejected(error).is_some()
+        || error
+            .chain()
+            .any(|cause| cause.is::<tokio::time::error::Elapsed>())
+}
+
 async fn fetch_models_for_draft(draft: &ConnectionDraft) -> Result<Vec<ListedModel>> {
     let url = draft.normalized_url()?;
     let key = draft
@@ -2121,6 +2132,10 @@ async fn fetch_models_for_draft(draft: &ConnectionDraft) -> Result<Vec<ListedMod
     .await
     .context("Listing models timed out after 20 seconds")?;
     result.map_err(|error| {
+        // A rejection is built from redacted text; keep its type for the form.
+        if model_listing::connection_rejected(&error).is_some() {
+            return error;
+        }
         anyhow::anyhow!(
             "{}",
             model_listing::redact_secrets(&format!("{error:#}"), &key)
@@ -2575,6 +2590,18 @@ async fn handle_connection_form_key(
                         from_existing_provider: false,
                         error: None,
                     });
+                }
+                // The address or key is wrong: stay on the form until it works.
+                Err(error) if blocks_new_provider(&error) => {
+                    if let View::ConnectionForm(form) = &mut state.view {
+                        form.field = match model_listing::connection_rejected(&error) {
+                            Some(model_listing::ConnectionRejected::Credential(_)) => {
+                                FormField::Key
+                            }
+                            _ => FormField::Address,
+                        };
+                        form.error = Some(format!("Could not verify the connection: {error:#}"));
+                    }
                 }
                 Err(error) => {
                     state.view = View::ModelConfirm(ModelConfirmState::manual(
@@ -3269,6 +3296,64 @@ mod tests {
         let models = fetch_models_for_draft(&draft).await.unwrap();
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].id, "GLM-5.3");
+    }
+
+    /// A refused key or an unreachable address keeps a new provider on its
+    /// form; an endpoint without a model list still allows manual entry.
+    #[tokio::test]
+    async fn only_a_failed_connection_blocks_a_new_provider() {
+        use axum::{routing::get, Json, Router};
+        let router = Router::new()
+            .route(
+                "/bad/v1/models",
+                get(|| async {
+                    (
+                        axum::http::StatusCode::UNAUTHORIZED,
+                        Json(json!({"error": "invalid key"})),
+                    )
+                }),
+            )
+            .route(
+                "/nolist/v1/models",
+                get(|| async { (axum::http::StatusCode::NOT_FOUND, Json(json!({}))) }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let unreachable = closed.local_addr().unwrap();
+        drop(closed);
+
+        let preset = CONNECTION_PRESETS
+            .iter()
+            .find(|preset| preset.id == "moark")
+            .expect("MoArk connection preset");
+        for (url, blocks, field) in [
+            (
+                format!("http://{address}/bad/v1"),
+                true,
+                Some(FormField::Key),
+            ),
+            (
+                format!("http://{unreachable}/v1"),
+                true,
+                Some(FormField::Address),
+            ),
+            (format!("http://{address}/nolist/v1"), false, None),
+        ] {
+            let mut draft = ConnectionDraft::from_preset(preset, false);
+            draft.address = url.clone();
+            draft.key_input = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789ABCD".into();
+            let error = fetch_models_for_draft(&draft).await.unwrap_err();
+            assert_eq!(blocks_new_provider(&error), blocks, "{url}: {error:#}");
+            let rejected =
+                model_listing::connection_rejected(&error).map(|rejection| match rejection {
+                    model_listing::ConnectionRejected::Credential(_) => FormField::Key,
+                    model_listing::ConnectionRejected::Unreachable(_) => FormField::Address,
+                });
+            assert_eq!(rejected, field, "{url}");
+            assert!(!format!("{error:#}").contains("ABCDEFGHIJ"), "{error:#}");
+        }
     }
 
     #[test]

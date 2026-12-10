@@ -403,6 +403,33 @@ fn is_opencode_host(url: &reqwest::Url) -> bool {
         .is_some_and(|host| host == "opencode.ai" || host.ends_with(".opencode.ai"))
 }
 
+/// A listing failure that shows the connection itself is wrong: the address
+/// could not be reached, or the endpoint refused the credential. Other
+/// failures, such as an endpoint without a model list, leave the connection
+/// usable with a model entered by hand.
+#[derive(Debug)]
+pub enum ConnectionRejected {
+    Unreachable(String),
+    Credential(String),
+}
+
+impl std::fmt::Display for ConnectionRejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unreachable(message) | Self::Credential(message) => f.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for ConnectionRejected {}
+
+/// The rejection behind a listing error, if the connection itself failed.
+pub fn connection_rejected(error: &anyhow::Error) -> Option<&ConnectionRejected> {
+    error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<ConnectionRejected>())
+}
+
 async fn get_page(client: &Client, url: reqwest::Url, auth: Auth, api_key: &str) -> Result<Value> {
     let mut request = authenticated(client.get(url.clone()), auth, api_key);
     if is_opencode_host(&url) {
@@ -421,7 +448,11 @@ async fn get_page(client: &Client, url: reqwest::Url, auth: Auth, api_key: &str)
             } else {
                 "the request failed"
             };
-            bail!("Could not reach {}: {reason}", display_url(url.as_str(), api_key));
+            return Err(ConnectionRejected::Unreachable(format!(
+                "Could not reach {}: {reason}",
+                display_url(url.as_str(), api_key)
+            ))
+            .into());
         }
     };
     let status = response.status();
@@ -437,6 +468,18 @@ async fn get_page(client: &Client, url: reqwest::Url, auth: Auth, api_key: &str)
             display_url(url.as_str(), api_key)
         ),
     };
+    // Gemini answers 400 for an invalid key; a gateway may refuse with a page.
+    if matches!(status.as_u16(), 400 | 401 | 403) {
+        let excerpt = if is_web_page(&body, content_type.as_deref()) {
+            "a web page".to_owned()
+        } else {
+            redacted_excerpt(&body, api_key)
+        };
+        return Err(ConnectionRejected::Credential(format!(
+            "The endpoint answered {status}: {excerpt}"
+        ))
+        .into());
+    }
     if is_web_page(&body, content_type.as_deref()) {
         return Err(web_page_error(status));
     }
@@ -801,6 +844,40 @@ mod tests {
         let base = serve(router).await;
         let error = list_models("openai", &base, "bad-key").await.unwrap_err();
         assert!(error.to_string().contains("401"), "{error:#}");
+        assert!(matches!(
+            connection_rejected(&error),
+            Some(ConnectionRejected::Credential(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_address_or_missing_list_is_classified() {
+        // Nothing listens on the port once the listener is dropped.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/v1", listener.local_addr().unwrap());
+        drop(listener);
+        let error = list_models("openai", &base, "fixture-key")
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            connection_rejected(&error),
+            Some(ConnectionRejected::Unreachable(_))
+        ));
+        // An endpoint without a model list does not reject the connection.
+        let router = Router::new().route(
+            "/v1/models",
+            get(|| async {
+                (
+                    axum::http::StatusCode::NOT_FOUND,
+                    Json(serde_json::json!({})),
+                )
+            }),
+        );
+        let base = serve(router).await;
+        let error = list_models("openai", &base, "fixture-key")
+            .await
+            .unwrap_err();
+        assert!(connection_rejected(&error).is_none(), "{error:#}");
     }
 
     #[tokio::test]
