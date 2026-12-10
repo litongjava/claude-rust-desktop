@@ -177,15 +177,14 @@ async fn respond(
 fn note(name: &str, body: &str) -> String {
     format!("---\nname: {name}\ndescription: 中文测试 fixture preferences\nmetadata:\n  type: user\n---\n{body}\n")
 }
-async fn run(
+fn cli_command(
     root: &std::path::Path,
     workspace: &std::path::Path,
     base: &str,
     protocol: &str,
     mode: &str,
-    resume: Option<&str>,
-    generated: bool,
-) -> std::process::Output {
+    model: &str,
+) -> tokio::process::Command {
     let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_dcl"));
     command
         .current_dir(workspace)
@@ -201,7 +200,7 @@ async fn run(
             "--api-key-env",
             "MEMORY_FILES_FIXTURE_KEY",
             "--model",
-            "fixture",
+            model,
             "--print",
             "--output-format",
             "stream-json",
@@ -215,6 +214,18 @@ async fn run(
             command.env_remove(key);
         }
     }
+    command
+}
+async fn run(
+    root: &std::path::Path,
+    workspace: &std::path::Path,
+    base: &str,
+    protocol: &str,
+    mode: &str,
+    resume: Option<&str>,
+    generated: bool,
+) -> std::process::Output {
+    let mut command = cli_command(root, workspace, base, protocol, mode, "fixture");
     if let Some(id) = resume {
         command.args(["--resume", id]);
     }
@@ -230,6 +241,9 @@ async fn run(
             "<system-reminder>中文测试 fixture preferences</system-reminder>",
         ]);
     }
+    finish(command).await
+}
+async fn finish(mut command: tokio::process::Command) -> std::process::Output {
     let output = tokio::time::timeout(Duration::from_secs(60), command.output())
         .await
         .expect("CLI timeout")
@@ -452,6 +466,70 @@ async fn scenario(protocol: &'static str, plan: bool) {
     drop(requests);
     assert_eq!(legacy.stats().await.unwrap().total_memories, 1);
 }
+#[tokio::test]
+async fn gpt_updates_empty_profile_with_apply_patch() {
+    const MODEL: &str = "gpt-5";
+    const PREFERENCE: &str = "- 回答时不要使用表格。";
+    let root = tempfile::tempdir().unwrap();
+    let workspace = root.path().join("project");
+    std::fs::create_dir(&workspace).unwrap();
+    let data = root.path().join("data");
+    let profile = data.join("memory/profile/MEMORY.md");
+    let read = ("Read", json!({"file_path":profile}));
+    let patch = format!(
+        "*** Begin Patch\n*** Update File: {}\n@@\n+{PREFERENCE}\n*** End Patch",
+        profile.display()
+    );
+    let (mock, base, _server) = serve(
+        "openai",
+        vec![read.clone(), ("ApplyPatch", json!({"patch":patch})), read],
+    )
+    .await;
+    let mut command = cli_command(&data, &workspace, &base, "openai", "dontAsk", MODEL);
+    command.args(["--", "请记住：回答时不要使用表格。"]);
+    finish(command).await;
+
+    let requests = mock.requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    assert_eq!(requests[0]["model"], MODEL);
+    assert!(requests[0]["messages"]
+        .to_string()
+        .contains("with ApplyPatch, use a single Update File"));
+    let names: Vec<_> = requests[0]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["function"]["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"Read") && names.contains(&"ApplyPatch"));
+    assert!(!["Edit", "Write", "MultiEdit"]
+        .iter()
+        .any(|name| names.contains(name)));
+    let result = |step: usize| {
+        let id = format!("memory-call-{step}");
+        requests[step + 1]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|m| m["role"] == "tool" && m["tool_call_id"] == id)
+            .unwrap()["content"]
+            .as_str()
+            .unwrap()
+    };
+    let empty_version = deepseek_code_core::memory::files::content_hash(b"");
+    assert!(result(0).contains(&empty_version), "{}", result(0));
+    let patched = result(1);
+    assert!(
+        !patched.starts_with("Error:") && patched.contains("MEMORY.md"),
+        "{patched}"
+    );
+    assert!(result(2).contains(PREFERENCE), "{}", result(2));
+    assert_eq!(
+        std::fs::read_to_string(profile).unwrap(),
+        format!("{PREFERENCE}\n")
+    );
+}
+
 #[tokio::test]
 async fn file_memory_cli_openai_index_tools_and_resume() {
     scenario("openai", false).await;

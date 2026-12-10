@@ -9,6 +9,9 @@ use super::{
 };
 use crate::db::session_store::{settings, GlobalSetting, Projects, SessionDb};
 use crate::memory::files::{profile, ExpectedVersion, FileMemoryStore, MemoryScope};
+use crate::tools::apply_patch::{
+    parse_patch, plan_patch, ParsedPatch, PatchInputs, PatchOperation, PlannedChange,
+};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -674,9 +677,17 @@ impl FileMemory {
                     "Profile memory is disabled"
                 );
                 ensure!(
-                    paths.len() == 1 && matches!(tool, "Read" | "Write" | "Edit" | "MultiEdit"),
-                    "Use Read/Write/Edit/MultiEdit for profile memory"
+                    paths.len() == 1,
+                    "Profile memory operations must target exactly one file"
                 );
+                if tool == "ApplyPatch" {
+                    profile_patch(input)?;
+                } else {
+                    ensure!(
+                        matches!(tool, "Read" | "Write" | "Edit" | "MultiEdit"),
+                        "Use Read, Edit, Write or a single-file ApplyPatch for profile memory"
+                    );
+                }
                 ensure!(
                     !absolute
                         .components()
@@ -850,7 +861,7 @@ impl FileMemory {
                 "Profile memory is disabled"
             );
             ensure!(
-                matches!(tool, "Read" | "Write" | "Edit" | "MultiEdit"),
+                matches!(tool, "Read" | "Write" | "Edit" | "MultiEdit" | "ApplyPatch"),
                 "Unsupported profile tool"
             );
         }
@@ -917,20 +928,38 @@ impl FileMemory {
                 ExpectedVersion::Hash(seen)
             }
         };
-        if tool == "ApplyPatch" {
-            store
-                .context("Missing writable memory store")?
-                .delete(filename, expected)?;
-            return Ok(json!({"success":true,"deleted":filename}));
-        }
-        let text = if tool == "Write" {
+        let text = if tool == "ApplyPatch" {
+            if !is_profile {
+                store
+                    .context("Missing writable memory store")?
+                    .delete(filename, expected)?;
+                return Ok(json!({"success":true,"deleted":filename}));
+            }
+            let (patch, path) = profile_patch(input)?;
+            let mut inputs = PatchInputs::new();
+            if let Some(bytes) = before {
+                inputs.insert(path, bytes);
+            }
+            match plan_patch(&patch, &inputs)?.changes.pop() {
+                Some(PlannedChange::Add { contents, .. })
+                | Some(PlannedChange::Update {
+                    new_contents: contents,
+                    ..
+                }) => String::from_utf8(contents)?,
+                _ => unreachable!("profile_patch accepts only a single add or update"),
+            }
+        } else if tool == "Write" {
             input["content"]
                 .as_str()
                 .context("content required")?
                 .to_owned()
         } else if is_profile {
             let mut text = String::from_utf8(before.context("Memory file not found")?)?;
-            let edits = if tool == "MultiEdit" {
+            let edits = if tool == "MultiEdit" || !input["edits"].is_null() {
+                ensure!(
+                    input["old_string"].is_null() && input["new_string"].is_null(),
+                    "Provide either edits or old_string/new_string, not both"
+                );
                 input["edits"]
                     .as_array()
                     .filter(|edits| !edits.is_empty())
@@ -994,6 +1023,15 @@ impl FileMemory {
             json!({"success":true,"saved":filename,"version":version,"index_over_budget":index.truncated,"omitted":index.omitted}),
         )
     }
+}
+
+fn profile_patch(input: &Value) -> Result<(ParsedPatch, String)> {
+    let patch = parse_patch(input["patch"].as_str().context("patch required")?)?;
+    let path = match patch.operations.as_slice() {
+        [PatchOperation::Add { path, .. } | PatchOperation::Update { path, .. }] => path.clone(),
+        _ => anyhow::bail!("Profile memory patches support a single Add File or Update File only"),
+    };
+    Ok((patch, path))
 }
 
 /// Resolve for classification only. A dangling alias may designate a new protected file.
@@ -1459,13 +1497,13 @@ mod tests {
         write("one\r\ntwo")?;
         let edits = json!({"edits":[{"old_string":"one\ntwo","new_string":"three\nfour"},{"old_string":"four","new_string":"five"}]});
         assert!(call("MultiEdit", "MEMORY.md", edits.clone(), true).is_err());
-        call("MultiEdit", "MEMORY.md", edits, false)?;
+        call("Edit", "MEMORY.md", edits, false)?;
         for second in [
             json!({"old_string":"absent","new_string":"x"}),
             json!({"old_string":"five","new_string":"z".repeat(2000)}),
         ] {
             assert!(call(
-                "MultiEdit",
+                "Edit",
                 "MEMORY.md",
                 json!({"edits":[{"old_string":"three","new_string":"ok"},second]}),
                 false
@@ -1498,6 +1536,66 @@ mod tests {
         assert!(call("Read", "detail.md", json!({}), false).is_err());
         assert!(memory.tool("Read", &json!({}), &target, false).is_err());
         assert_eq!(read_profile(root)?, "outside\nedit");
+        Ok(())
+    }
+
+    #[test]
+    fn profile_patch_checks_read_version_and_limits_before_writing() -> Result<()> {
+        let (_tmp, memory) = fixture();
+        let root = &memory.context.paths.data_dir;
+        initialize_startup_indexes(&memory.context, memory.session.as_ref().unwrap())?;
+        let path = profile_path(root);
+        let read = json!({"file_path": path});
+        let target = memory.target("Read", &read, "")?.unwrap();
+        let patch = |hunk: &str, plan| {
+            let input = json!({"patch":format!("*** Begin Patch\n*** Update File: {}\n@@\n{hunk}\n*** End Patch", path.display())});
+            let target = memory.target("ApplyPatch", &input, "")?.unwrap();
+            memory.tool("ApplyPatch", &input, &target, plan)
+        };
+        let unread = patch("+first", false).unwrap_err();
+        assert!(unread.to_string().contains("Read the complete memory file"));
+        memory.tool("Read", &read, &target, false)?;
+        assert!(patch("+first", true).is_err());
+        assert_eq!(std::fs::read(&path)?, b"");
+        std::fs::write(&path, "keep\r\nold\r\n")?;
+        let stale = patch("-old\n+new", false).unwrap_err();
+        assert!(stale.to_string().contains("Conflict"));
+        assert_eq!(std::fs::read(&path)?, b"keep\r\nold\r\n");
+        memory.tool("Read", &read, &target, false)?;
+        assert!(patch("-old\n+new\n@@\n-absent\n+bad", false).is_err());
+        assert!(patch(&format!("-old\n+{}", "字".repeat(2000)), false).is_err());
+        assert_eq!(std::fs::read(&path)?, b"keep\r\nold\r\n");
+        assert_eq!(patch("-old\n+new", false)?["saved"], "MEMORY.md");
+        assert_eq!(std::fs::read(path)?, b"keep\r\nnew\r\n");
+        Ok(())
+    }
+
+    #[test]
+    fn profile_patch_add_is_create_only_and_rejects_other_operations() -> Result<()> {
+        let (tmp, memory) = fixture();
+        let path = profile_path(&memory.context.paths.data_dir).with_file_name("detail.md");
+        let patch = |body: &str| {
+            let input = json!({"patch": format!("*** Begin Patch\n{body}\n*** End Patch")});
+            let target = memory.target("ApplyPatch", &input, "")?.unwrap();
+            memory.tool("ApplyPatch", &input, &target, false)
+        };
+        let p = path.display();
+        let outside = tmp.path().join("outside.md");
+        assert!(patch(&format!("*** Update File: {p}\n@@\n+missing")).is_err());
+        patch(&format!("*** Add File: {p}\n+detail"))?;
+        for body in [
+            format!("*** Add File: {p}\n+overwrite"),
+            format!("*** Delete File: {p}"),
+            format!("*** Update File: {p}\n*** Move to: {}", outside.display()),
+            format!(
+                "*** Update File: {p}\n@@\n-detail\n+new\n*** Add File: {}\n+bad",
+                outside.display()
+            ),
+        ] {
+            assert!(patch(&body).is_err(), "{body}");
+        }
+        assert_eq!(std::fs::read(path)?, b"detail\n");
+        assert!(!outside.exists());
         Ok(())
     }
 

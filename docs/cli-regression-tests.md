@@ -185,6 +185,8 @@ cargo test --locked -p deepseek-code-cli --test worker_sessions session_worker::
 
 在隔离的 `--data-dir ROOT` 中准备 `memory/profile/MEMORY.md`，正文使用测试标记，末尾链接到含不同标记的 `extra.md`。使用本地模拟提供商与 `--record-requests`，核对记录的请求正文，而不是从模型回复推断：首次请求在 Session memory 说明之后有 Profile memory 说明，首条用户消息在日期提醒正前方有画像正文，不包含 `extra.md` 正文。模型用 Read、Edit 修改画像后，同一会话的工具续请求及重启后 `--resume` 仍带旧快照，新会话带新正文。`/config memory profile off` 后下一次请求不再带画像提醒，但文件不被删除。用多字节字符验证 2000 个字符及 200 行的等号边界，两类超限都不能覆盖原文。
 
+`cargo test --locked -p deepseek-code-cli --test tools_cli memory_files::gpt_updates_empty_profile_with_apply_patch -- --exact`：在隔离数据目录用本地 OpenAI mock 核对 GPT 请求有 `ApplyPatch`、无 `Edit`/`Write`。依次读取空的 `memory/profile/MEMORY.md`、用单个 `Update File` 加入一行偏好、再次读取；同时核对工具回复和磁盘内容。`cargo test --locked -p deepseek-code-core --lib profile_patch` 检查新增不能覆盖已有文件，未读、版本冲突、超限、上下文不匹配、只读模式、删除、移动及混合补丁均不改变原文件。
+
 ### 100 条记忆和经验的整理边界
 
 在两个不同作用域各放 100 条有效条目，普通可写回合不应产生整理请求。仅给其中一个作用域添加第 101 条：用 `--record-requests` 和本地提供商验证新子代理收到的是该目录的候选而不是条目正文，不能调用工具；主会话仍只返回用户任务的答案。让子代理选中一条，核对原目录剩 100 条、归档的文件与原文逐字节相同，另一目录不变。分别让子代理返回重复或越界编号、在它回复前更新被选文件：宿主不得归档错误版本，也不得删除原文。关闭作用域或进入计划模式后不应触发整理。Profile 不参加计数。
