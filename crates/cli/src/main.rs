@@ -1552,7 +1552,14 @@ async fn run(cli: &mut Cli) -> Result<()> {
                 }
             }
             // --resume and --continue show the conversation so far, as in the reference CLI.
-            if resumed.is_some() && std::env::var_os(remote_host::HANDOFF_ENV).is_none() { repl::show_resumed(&session, false)?; }
+            if resumed.is_some() && std::env::var_os(remote_host::HANDOFF_ENV).is_none() {
+                let display = if cli.restart_continue && !session.is_missing_workspace() {
+                    repl::HistoryDisplay::RestartContinue
+                } else {
+                    repl::HistoryDisplay::Resume
+                };
+                repl::show_resumed(&session, display)?;
+            }
         }
         if session.is_missing_workspace() && !prompt.trim().is_empty() {
             command_eprintln!("{}", session.missing_workspace_notice("the prompt"));
@@ -1562,7 +1569,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
             if session.is_missing_workspace() {
                 command_eprintln!("{}", session.missing_workspace_notice("/continue"));
             } else {
-                command_eprintln!("Restart complete; continuing this session.");
+                command_eprintln!("\n● Restart complete; continuing this session.");
                 if let Err(error) = Box::pin(background_commands::handle(cli, "/continue", "", TurnOrigin::Continuation, &paths, &mut session, &mut input)).await {
                     report_error(error)?;
                 }
@@ -1762,17 +1769,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
                 deepseek_code_core::services::restart_requests::take(&session.store.db, &session.id)
             {
                 if deepseek_code_core::foreground::check().is_err() { continue; }
-                use deepseek_code_core::services::restart_requests::Request;
-                let (reason, auto_continue) = match request {
-                    Request::Wait(reason) => (reason, false),
-                    Request::Continue { reason } => (reason, true),
-                };
-                if reason.is_empty() {
-                    command_eprintln!("Restarting dcl and resuming this session...");
-                } else {
-                    command_eprintln!("Restarting dcl ({reason})...");
-                }
-                restart_launch = Some(restart::resume(cli, &session)?.with_auto_continue(auto_continue));
+                restart_launch = Some((restart::resume(cli, &session)?, request));
                 break 'repl;
             }
             if observing && !observe_announced {
@@ -2818,7 +2815,13 @@ async fn run(cli: &mut Cli) -> Result<()> {
                 if let Err(error) = worker_binding::retain_for_transfer(&session).await { command_eprintln!("Relaunch did not apply: {error:#}"); continue; }
                 observing_exit |= leaving_observing_session(&session, observe_announced, observe_state);
                 let launch = restart::resume(cli, &session)?;
-                restart_launch = Some(launch.with_auto_continue(argument == "--continue"));
+                use deepseek_code_core::services::restart_requests::Request;
+                let request = if argument == "--continue" {
+                    Request::Continue { reason: String::new() }
+                } else {
+                    Request::Wait(String::new())
+                };
+                restart_launch = Some((launch, request));
                 break;
             }
             match line.trim() {
@@ -2963,14 +2966,21 @@ async fn run(cli: &mut Cli) -> Result<()> {
             session.id
         );
     }
-    if let Some(launch) = restart_launch.take() {
+    if let Some((launch, request)) = restart_launch.take() {
         // The replacement inherits the session's current native root.
         local_coordination::export_session_child_root(session.coordination_child_root());
         // Release the session and its database before the replacement opens it.
         shutdown?;
         drop(session);
-        eprintln!("Restarting dcl in this conversation\u{2026}");
-        return restart::relaunch(launch);
+        use deepseek_code_core::services::restart_requests::Request;
+        if let Request::Wait(reason) = &request {
+            if reason.is_empty() {
+                eprintln!("Restarting dcl in this conversation…");
+            } else {
+                eprintln!("Restarting dcl ({reason})...");
+            }
+        }
+        return restart::relaunch(launch.with_auto_continue(matches!(request, Request::Continue { .. })));
     }
     // A completed single turn already wrote its terminal result. Shutdown may
     // still fail, but stdout must not acquire a second result record.

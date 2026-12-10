@@ -118,7 +118,10 @@ enum Update {
     McpMenu(crate::mcp_menu::McpMenuUpdate),
     /// The worker still owns these calls after the frontend detaches.
     DetachPending,
-    Stop(Option<String>),
+    Stop {
+        error: Option<String>,
+        restart_continue: bool,
+    },
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum GroupStep {
@@ -352,8 +355,11 @@ impl LiveControls {
 }
 
 impl LiveTurn {
-    pub fn finish(mut self, error: Option<&str>) -> Vec<Action> {
-        let _ = self.updates.send(Update::Stop(error.map(str::to_owned)));
+    pub fn finish(mut self, error: Option<&str>, restart_continue: bool) -> Vec<Action> {
+        let _ = self.updates.send(Update::Stop {
+            error: error.map(str::to_owned),
+            restart_continue,
+        });
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
@@ -367,7 +373,10 @@ impl LiveTurn {
 impl Drop for LiveTurn {
     fn drop(&mut self) {
         if let Some(worker) = self.worker.take() {
-            let _ = self.updates.send(Update::Stop(Some("Interrupted".into())));
+            let _ = self.updates.send(Update::Stop {
+                error: Some("Interrupted".into()),
+                restart_continue: false,
+            });
             let _ = worker.join();
         }
     }
@@ -3216,7 +3225,7 @@ fn run(
                         }
                     }
                 }
-                Ok(Update::Stop(error)) => {
+                Ok(Update::Stop { error, restart_continue }) => {
                     drop(subagents.take());
                     state.agent_center_command = None;
                     state.mcp_menu = None;
@@ -3288,6 +3297,11 @@ fn run(
                         screen.log("")?;
                         return screen.hand_off();
                     }
+                    // Retain measured history even if the replacement will show a restart notice instead.
+                    *crate::terminal::TURN_COMPLETION.lock().unwrap_or_else(|e| e.into_inner()) = Some(footer.clone());
+                    if restart_continue {
+                        return screen.hand_off();
+                    }
                     screen.log("")?;
                     let width = crate::terminal::size().0.saturating_sub(1) as usize;
                     let color = std::env::var_os("NO_COLOR").is_none();
@@ -3307,7 +3321,6 @@ fn run(
                             std::env::var_os("NO_COLOR").is_none(),
                         ));
                     }
-                    *crate::terminal::TURN_COMPLETION.lock().unwrap_or_else(|e| e.into_inner()) = Some(footer);
                     return screen.hand_off();
                 }
                 Err(mpsc::TryRecvError::Empty) => break,
@@ -6602,6 +6615,15 @@ impl TurnDisplay {
     pub fn finish(&mut self, error: Option<&str>) -> Vec<Action> {
         self.flush_background_notices();
         self.running_title.take();
+        // Consult the queued request, not a tool's proposed arguments. Only the REPL consumes it.
+        let restart_continue = error.is_none()
+            && self.finished.values().any(|(name, _, _, failed)| name == "Restart" && !failed)
+            && self.viewer.as_ref().is_some_and(|owner| {
+                matches!(
+                    owner.repository().preference(deepseek_code_core::db::session_store::settings::RESTART_REQUEST),
+                    Ok(Some(deepseek_code_core::services::restart_requests::Request::Continue { .. }))
+                )
+            });
         if let Some(live) = self.live.take() {
             let summary = self.change_summary();
             if !summary.is_empty() {
@@ -6612,9 +6634,13 @@ impl TurnDisplay {
                 }).collect();
                 let _ = live.updates.send(Update::FileSummary(summary, files));
             }
-            live.finish(error)
+            live.finish(error, restart_continue)
         } else {
-            self.fallback.finish(error);
+            if restart_continue {
+                self.fallback.clear();
+            } else {
+                self.fallback.finish(error);
+            }
             Vec::new()
         }
     }
@@ -6726,7 +6752,7 @@ mod completion_tests {
         .unwrap();
         live.notice("Live history acceptance");
         std::thread::sleep(Duration::from_secs(12));
-        live.finish(None);
+        live.finish(None, false);
     }
 
     #[test]
@@ -6749,7 +6775,7 @@ mod completion_tests {
         let live = LiveTurn::start("ask", crate::keybindings::load(&temp.path().join("keys.json")).unwrap(), vec![], None).unwrap();
         live.notice("Next turn: previous file changes remain clickable");
         std::thread::sleep(Duration::from_secs(20));
-        live.finish(None);
+        live.finish(None, false);
     }
     #[test]
     fn changed_files_are_summarised_per_turn() {

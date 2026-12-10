@@ -15,7 +15,7 @@ use std::{
 
 async fn resume_session(paths: &RuntimePaths, session: &mut Session, target: &str) -> Result<()> {
     session.resume_saved(paths, target).await?;
-    crate::repl::show_resumed(session, true)
+    crate::repl::show_resumed(session, crate::repl::HistoryDisplay::SwitchSession)
 }
 
 pub async fn handle(

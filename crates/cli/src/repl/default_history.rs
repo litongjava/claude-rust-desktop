@@ -293,6 +293,9 @@ pub(super) fn render(
                     .text_seen = message.content.len();
             }
         }
+        if entry.omit_restart_footer(index + 1 == rows.len(), resumed.as_deref()) {
+            continue;
+        }
         let saved = source
             .data_dir
             .join("state/turn-completions")

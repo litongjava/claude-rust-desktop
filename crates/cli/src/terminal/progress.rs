@@ -659,6 +659,9 @@ fn python_preview(input: &Value) -> Option<String> {
 }
 
 pub(crate) fn tool_preview_in_workspace(name: &str, input: &Value, workspace: Option<&std::path::Path>) -> String {
+    if name == "Restart" {
+        return super::tool_view::restart_label(input);
+    }
     if name == deepseek_code_core::tools::TOOL_LOAD_NAME {
         return tool_load_label(input, 80);
     }

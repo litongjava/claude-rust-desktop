@@ -284,7 +284,26 @@ pub fn label(name: &str, input: &Value, workspace: Option<&std::path::Path>) -> 
     }
 }
 
+pub(super) fn restart_label(input: &Value) -> String {
+    let mut args = Vec::new();
+    if let Some(value) = input["auto_continue"].as_bool() {
+        args.push(format!("auto_continue: {value}"));
+    }
+    if let Some(reason) = input["reason"].as_str() {
+        let reason = super::progress::single_line(&plain_terminal_text(reason));
+        args.push(format!("reason: {reason}"));
+    }
+    if args.is_empty() {
+        "Restart".into()
+    } else {
+        format!("Restart({})", args.join(", "))
+    }
+}
+
 pub(crate) fn compact_label(name: &str, input: &Value) -> String {
+    if name == "Restart" {
+        return restart_label(input);
+    }
     if name == deepseek_code_core::tools::TOOL_LOAD_NAME {
         return super::progress::tool_load_label(input, 36);
     }
@@ -1557,6 +1576,27 @@ mod tests {
             .contains("approval applies to this request only"));
         assert!(menu.decide("1").allowed);
         assert!(!menu.decide("2").allowed);
+    }
+
+    #[test]
+    fn restart_title_shows_supplied_arguments_in_progress_and_history() {
+        let _presentation = crate::terminal::presentation::scoped(false, false);
+        for (input, expected) in [
+            (json!({}), "Restart"),
+            (json!({"auto_continue": true}), "Restart(auto_continue: true)"),
+            (json!({"auto_continue": false}), "Restart(auto_continue: false)"),
+            (json!({"reason": "更新\n完成"}), "Restart(reason: 更新 完成)"),
+            (
+                json!({"reason": "新版本已安装，重启后继续验证", "auto_continue": true}),
+                "Restart(auto_continue: true, reason: 新版本已安装，重启后继续验证)",
+            ),
+        ] {
+            assert_eq!(crate::terminal::progress::tool_preview("Restart", &input), expected);
+            assert_eq!(display_label("Restart", &input, None, None), expected);
+            assert_eq!(compact_label("Restart", &input), expected);
+            let rows = text(&finished("Restart", &input, "queued", false, None, None));
+            assert_eq!(rows[0], format!("● {expected}"));
+        }
     }
 
     #[test]

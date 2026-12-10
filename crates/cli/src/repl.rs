@@ -19,6 +19,8 @@ pub struct ResumedMessage {
 #[derive(Debug, Clone, Default)]
 pub struct ResumedView {
     incoming: std::collections::HashSet<String>,
+    /// The one-shot restart notice takes the place of the final completed turn's footer.
+    restart_continue: bool,
     pub identity: String,
     pub user_messages: std::collections::HashSet<String>,
     pub messages: std::collections::BTreeMap<String, ResumedMessage>,
@@ -68,13 +70,20 @@ pub(crate) fn show_history(session: &Session) -> Result<()> {
     Ok(())
 }
 
-/// After a resume, as in the reference CLI: the screen starts over with the
-/// banner and the conversation so far, one short line per tool call.
-pub fn show_resumed(session: &Session, clear: bool) -> Result<()> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HistoryDisplay {
+    Resume,
+    RestartContinue,
+    SwitchSession,
+    Refresh,
+}
+
+/// Show the saved conversation before the REPL or a restart continuation takes over.
+pub fn show_resumed(session: &Session, display: HistoryDisplay) -> Result<()> {
     *crate::terminal::TURN_COMPLETION
         .lock()
         .unwrap_or_else(|e| e.into_inner()) = None;
-    draw_history(session, clear, true)
+    draw_history(session, display)
 }
 
 pub(crate) fn refresh_transcript(session: &Session, layout_changed: bool) -> Result<()> {
@@ -89,7 +98,7 @@ pub(crate) fn refresh_transcript(session: &Session, layout_changed: bool) -> Res
         history.save();
         return Ok(());
     }
-    draw_history(session, true, false)
+    draw_history(session, HistoryDisplay::Refresh)
 }
 
 /// A replay writes about two screens; the history view (PageUp or the mouse
@@ -115,7 +124,7 @@ fn replay_rows_for(
     rows
 }
 
-fn draw_history(session: &Session, clear: bool, restoring: bool) -> Result<()> {
+fn draw_history(session: &Session, display: HistoryDisplay) -> Result<()> {
     use std::io::IsTerminal;
     if !std::io::stderr().is_terminal() {
         return Ok(());
@@ -148,10 +157,11 @@ fn draw_history(session: &Session, clear: bool, restoring: bool) -> Result<()> {
         .unwrap_or_default();
     let mut view = ResumedView {
         identity,
+        restart_continue: display == HistoryDisplay::RestartContinue && !read_only,
         ..Default::default()
     };
     let mut out = String::from("\x1b[?2026h\x1b[0m");
-    if clear {
+    if matches!(display, HistoryDisplay::SwitchSession | HistoryDisplay::Refresh) {
         out.push_str("\x1b[2J\x1b[H");
         out.push_str(&crate::terminal::banner(&session.binding_state().model, &session.workspace));
         out.push_str("\x1b[0m\n");
@@ -166,7 +176,7 @@ fn draw_history(session: &Session, clear: bool, restoring: bool) -> Result<()> {
         running_turn.as_deref(),
         Some(&mut view),
     )?;
-    if !restoring {
+    if display == HistoryDisplay::Refresh {
         recorded.restore_disclosures(&crate::terminal::scrollback::Scrollback::take());
     }
     for row in replay_rows(&recorded) {
@@ -188,7 +198,7 @@ fn draw_history(session: &Session, clear: bool, restoring: bool) -> Result<()> {
     *RESUMED_VIEW
         .lock()
         .unwrap_or_else(|error| error.into_inner()) = Some((session.id.clone(), view));
-    if !restoring {
+    if display == HistoryDisplay::Refresh {
         return Ok(());
     }
     if let Some(notice) = session.missing_workspace_banner_notice() {
@@ -201,7 +211,7 @@ fn draw_history(session: &Session, clear: bool, restoring: bool) -> Result<()> {
             // ordinary prompts; do not claim the session is waiting for input.
         } else if crate::observe::latest_interrupted(session).unwrap_or(false) {
             command_eprintln!("Session restored; the previous turn was interrupted before it completed and its request was not replayed. Send a new message or /continue to continue explicitly.");
-        } else {
+        } else if display != HistoryDisplay::RestartContinue {
             command_eprintln!("{}", resumed_notice(None));
         }
     }
@@ -314,6 +324,15 @@ struct TranscriptEntry {
     )>,
     turn: Option<deepseek_code_core::db::turn_repo::TurnRecord>,
     peer: bool,
+}
+
+impl TranscriptEntry {
+    fn omit_restart_footer(&self, last: bool, view: Option<&ResumedView>) -> bool {
+        last && view.is_some_and(|view| view.restart_continue)
+            && self.turn.as_ref().is_none_or(|turn| {
+                turn.status == deepseek_code_core::db::turn_repo::TurnStatus::Completed
+            })
+    }
 }
 
 impl TranscriptSource {
@@ -773,6 +792,9 @@ fn compact_conversation(
                     .or_default()
                     .text_seen = message.content.len();
             }
+        }
+        if entry.omit_restart_footer(index + 1 == rows.len(), resumed.as_deref()) {
+            continue;
         }
         let saved = source
             .data_dir
@@ -1611,6 +1633,51 @@ mod tests {
         assert_eq!(format_duration(60_000), "1m 0s");
         assert_eq!(format_duration(83_000), "1m 23s");
         assert_eq!(format_duration(3_723_000), "1h 2m 3s");
+    }
+
+    #[test]
+    fn restart_continue_replays_answers_but_not_the_final_todo_footer() {
+        use deepseek_code_core::db::message_repo::ToolCallRow;
+
+        let dir = tempfile::tempdir().unwrap();
+        let paths = RuntimePaths::new(dir.path().join("data")).unwrap();
+        let store = SessionStore::new(paths.open_database().unwrap());
+        let id = store.create(dir.path(), "model", "provider").unwrap();
+        let owner = store.db.open_session(&id).unwrap();
+        let (first, last) = owner.write(|history| {
+            let first = history.append("assistant", "Earlier answer")?;
+            history.append("user", "Restart and continue")?;
+            let last = history.append("assistant", "Answer before restart")?;
+            history.tool(&ToolCallRow {
+                id: "todo-1".into(),
+                message_id: last.clone(),
+                name: "TodoWrite".into(),
+                input: Some(r#"{"todos":[{"content":"Verify after restart","status":"in_progress"}]}"#.into()),
+                output: Some("ok".into()),
+                is_error: false,
+                sort_order: 0,
+            }, None)?;
+            Ok((first, last))
+        }).unwrap();
+        let directory = paths.data_dir.join("state/turn-completions");
+        std::fs::create_dir_all(&directory).unwrap();
+        for (message, footer) in [(first, "Earlier footer"), (last, "Restart turn footer")] {
+            std::fs::write(directory.join(hex_message_id(&message)), footer).unwrap();
+        }
+        let source = TranscriptSource::from_owner(owner, paths.data_dir, dir.path().into(), "model".into());
+        for compact in [false, true] {
+            let _layout = crate::terminal::presentation::scoped(false, compact);
+            for restart_continue in [true, false] {
+                let mut history = crate::terminal::scrollback::Scrollback::default();
+                let mut view = ResumedView { restart_continue, ..Default::default() };
+                read_conversation(&source, false, Some(&mut history), false, None, Some(&mut view)).unwrap();
+                let text = crate::terminal::tool_view::plain_terminal_text(&history.all().join("\n"));
+                assert!(text.contains("Earlier footer"));
+                let (_, tail) = text.split_once("Answer before restart").unwrap();
+                assert_eq!(tail.contains("Todos ("), !restart_continue, "{text}");
+                assert_eq!(tail.contains("Restart turn footer"), !restart_continue, "{text}");
+            }
+        }
     }
 
     #[test]
