@@ -20,7 +20,11 @@ async fn reply(State(model): State<Model>, Json(body): Json<Value>) -> axum::res
         .as_array()
         .and_then(|rows| rows.last())
         .is_some_and(|row| row["content"].to_string().contains("Summarize"));
-    if !summary && model.hold_first_turn.swap(false, Ordering::SeqCst) {
+    // Session titles are side requests; hold the first real turn.
+    let title = body["messages"][0]["content"]
+        .as_str()
+        .is_some_and(|text| text.starts_with("Name the topic"));
+    if !summary && !title && model.hold_first_turn.swap(false, Ordering::SeqCst) {
         model.first_turn_started.notify_one();
         std::future::pending::<()>().await;
     }
