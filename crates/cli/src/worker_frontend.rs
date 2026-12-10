@@ -1114,8 +1114,12 @@ async fn observe(
                         }
                         return Ok(true);
                     },
-                    Some(Action::Cancel) | None => {
-                        if !shutdown.started() { shutdown.cancel("terminal input"); }
+                    Some(Action::Cancel) => {
+                        if !shutdown.started() { shutdown.cancel("terminal cancel action"); }
+                        return Ok(false);
+                    },
+                    None => {
+                        if !shutdown.started() { shutdown.cancel("terminal view closed"); }
                         return Ok(false);
                     },
                     Some(Action::SideQuestion(question)) => {

@@ -247,7 +247,7 @@ impl LiveTurn {
                 let lost = false;
                 if !lost {
                     if let Some(publish) = &on_cancel {
-                        publish("terminal input");
+                        publish("terminal I/O error");
                     }
                 }
             }
@@ -3558,7 +3558,7 @@ fn run(
                         && state.draft.characters.is_empty()
                     {
                         let _ = actions.send(Action::Submit("/exit".into()));
-                        cancel("terminal input");
+                        cancel("Ctrl+D");
                     } else if state.details.expanded
                         && matches!(key.code, KeyCode::PageUp | KeyCode::PageDown)
                     {
@@ -3612,7 +3612,11 @@ fn run(
                         && key.modifiers.contains(KeyModifiers::CONTROL))
                         || key.code == KeyCode::Esc
                     {
-                        cancel(if key.code == KeyCode::Char('c') { "Ctrl+C" } else { "terminal input" });
+                        cancel(if key.code == KeyCode::Char('c') {
+                            "Ctrl+C"
+                        } else {
+                            input_reader.esc_cancel_cause()
+                        });
                         state.activity = "Cancelling".into();
                     } else if state.answer.is_none() && edit_draft(state, screen, key)? {
                         // The prompt's editing shortcuts, during the turn too.

@@ -4,6 +4,27 @@
 use crossterm::event::Event;
 use std::{io, time::Duration};
 
+/// How an `Esc` key event reached the reader, used to diagnose unexpected cancellations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EscOrigin {
+    /// Regular `Esc` key event reported by crossterm.
+    Key,
+    /// Bare `\x1b` flushed as `Esc` after waiting 50ms for a VT sequence to continue.
+    VtTimeout,
+    /// `Esc` decoded from a raw VT/CSI sequence (for example `\x1b[27u` or a drained `\x1b`).
+    VtSequence,
+}
+
+impl EscOrigin {
+    pub fn cancel_cause(self) -> &'static str {
+        match self {
+            Self::Key => "Esc",
+            Self::VtTimeout => "VT Esc timeout",
+            Self::VtSequence => "VT Esc sequence",
+        }
+    }
+}
+
 #[cfg(not(windows))]
 pub struct RawReader;
 #[cfg(not(windows))]
@@ -48,9 +69,19 @@ struct PasteDecoder {
     prefix: String,
     body: Option<String>,
     ready: std::collections::VecDeque<Event>,
+    ready_origins: std::collections::VecDeque<Option<EscOrigin>>,
 }
 #[cfg(any(windows, test))]
 impl PasteDecoder {
+    fn push_ready(&mut self, event: Event, origin: Option<EscOrigin>) {
+        self.ready.push_back(event);
+        self.ready_origins.push_back(origin);
+    }
+    fn pop_ready(&mut self) -> Option<(Event, Option<EscOrigin>)> {
+        let event = self.ready.pop_front()?;
+        let origin = self.ready_origins.pop_front().flatten();
+        Some((event, origin))
+    }
     fn push(&mut self, ch: char) {
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
         const START: &str = "\x1b[200~";
@@ -61,7 +92,7 @@ impl PasteDecoder {
                 body.truncate(body.len() - END.len());
                 let text = body.replace("\r\n", "\n").replace('\r', "\n");
                 self.body = None;
-                self.ready.push_back(Event::Paste(text));
+                self.push_ready(Event::Paste(text), None);
             }
             return;
         }
@@ -72,7 +103,9 @@ impl PasteDecoder {
         } else if self.prefix.starts_with("\x1b[") || self.prefix.starts_with("\x1bO") {
             if self.prefix.len() > 2 && ('@'..='~').contains(&ch) {
                 if let Some(event) = decode_sequence(&self.prefix) {
-                    self.ready.push_back(event);
+                    let origin = matches!(&event, Event::Key(k) if k.code == KeyCode::Esc)
+                        .then_some(EscOrigin::VtSequence);
+                    self.push_ready(event, origin);
                 }
                 self.prefix.clear();
             } else if self.prefix.len() > 64 {
@@ -80,15 +113,18 @@ impl PasteDecoder {
             }
         } else if !START.starts_with(&self.prefix) {
             if self.prefix.starts_with('\x1b') && self.prefix.chars().count() == 2 {
-                self.ready.push_back(Event::Key(KeyEvent::new(
-                    match ch {
-                        '\r' | '\n' => KeyCode::Enter,
-                        '\x7f' | '\x08' => KeyCode::Backspace,
-                        '\t' => KeyCode::Tab,
-                        ch => KeyCode::Char(ch),
-                    },
-                    KeyModifiers::ALT,
-                )));
+                self.push_ready(
+                    Event::Key(KeyEvent::new(
+                        match ch {
+                            '\r' | '\n' => KeyCode::Enter,
+                            '\x7f' | '\x08' => KeyCode::Backspace,
+                            '\t' => KeyCode::Tab,
+                            ch => KeyCode::Char(ch),
+                        },
+                        KeyModifiers::ALT,
+                    )),
+                    None,
+                );
                 self.prefix.clear();
                 return;
             }
@@ -114,8 +150,10 @@ impl PasteDecoder {
                     }
                     ch => KeyCode::Char(ch),
                 };
+                let origin = (code == KeyCode::Esc).then_some(EscOrigin::VtSequence);
                 self.ready
                     .push_back(Event::Key(KeyEvent::new(code, modifiers)));
+                self.ready_origins.push_back(origin);
             }
         }
     }
@@ -291,6 +329,7 @@ mod windows {
     pub struct RawReader {
         handle: Handle,
         previous_vt: bool,
+        last_esc_origin: Option<EscOrigin>,
     }
     impl RawReader {
         /// Win32 key records keep the modifier state, so Shift+Enter and
@@ -318,10 +357,15 @@ mod windows {
                 Ok(Self {
                     handle,
                     previous_vt: mode & 0x200 != 0,
+                    last_esc_origin: None,
                 })
             }
         }
+        pub fn take_esc_origin(&mut self) -> Option<EscOrigin> {
+            self.last_esc_origin.take()
+        }
         pub fn next(&mut self, timeout: Duration) -> io::Result<Option<Event>> {
+            self.last_esc_origin = None;
             // Crossterm mouse capture replaces the Windows input flags. Keep the
             // record mode it clears, so a modified Enter still carries it.
             unsafe {
@@ -331,7 +375,8 @@ mod windows {
             let mut shared = STATE.lock().unwrap_or_else(|e| e.into_inner());
             let state = shared.get_or_insert_with(State::default);
             loop {
-                if let Some(event) = state.decoder.ready.pop_front() {
+                if let Some((event, origin)) = state.decoder.pop_ready() {
+                    self.last_esc_origin = origin;
                     return Ok(Some(event));
                 }
                 let remaining = deadline.saturating_duration_since(Instant::now());
@@ -349,6 +394,7 @@ mod windows {
                             {
                                 state.decoder.prefix.clear();
                                 state.escape_since = None;
+                                self.last_esc_origin = Some(EscOrigin::VtTimeout);
                                 return Ok(Some(Event::Key(crossterm::event::KeyEvent::new(
                                     crossterm::event::KeyCode::Esc,
                                     crossterm::event::KeyModifiers::NONE,
@@ -412,7 +458,7 @@ mod windows {
                                     if let Some(ch) = ch {
                                         if pasted_line_feed && !state.decoder.capturing() {
                                             let line_feed = Event::Paste("\n".into());
-                                            state.decoder.ready.push_back(line_feed);
+                                            state.decoder.push_ready(line_feed, None);
                                         } else {
                                             state.decoder.push(ch);
                                         }
@@ -429,7 +475,11 @@ mod windows {
                         // crossterm reads a single console record. Never run a
                         // second crossterm poller while this reader owns input.
                         if crossterm::event::poll(Duration::ZERO)? {
-                            return crossterm::event::read().map(Some);
+                            let event = crossterm::event::read()?;
+                            if matches!(&event, Event::Key(k) if k.code == crossterm::event::KeyCode::Esc) {
+                                self.last_esc_origin = Some(EscOrigin::Key);
+                            }
+                            return Ok(Some(event));
                         }
                     }
                 }
@@ -528,16 +578,24 @@ mod tests {
 /// Coalesce unbracketed terminal paste bursts before any embedded Enter can submit.
 pub struct Reader<S = RawReader> {
     raw: S,
-    pending: std::collections::VecDeque<Event>,
+    pending: std::collections::VecDeque<(Event, Option<EscOrigin>)>,
+    last_esc_origin: Option<EscOrigin>,
 }
 /// Terminal events for one read call; separate from the console so bursts can
 /// be exercised without one.
 pub trait Source {
     fn next(&mut self, timeout: Duration) -> io::Result<Option<Event>>;
+    fn take_esc_origin(&mut self) -> Option<EscOrigin> {
+        None
+    }
 }
 impl Source for RawReader {
     fn next(&mut self, timeout: Duration) -> io::Result<Option<Event>> {
         RawReader::next(self, timeout)
+    }
+    #[cfg(windows)]
+    fn take_esc_origin(&mut self) -> Option<EscOrigin> {
+        RawReader::take_esc_origin(self)
     }
 }
 impl Reader<RawReader> {
@@ -545,36 +603,48 @@ impl Reader<RawReader> {
         Ok(Self {
             raw: RawReader::new()?,
             pending: Default::default(),
+            last_esc_origin: None,
         })
     }
 }
 impl<S: Source> Reader<S> {
+    pub fn esc_cancel_cause(&self) -> &'static str {
+        self.last_esc_origin
+            .unwrap_or(EscOrigin::Key)
+            .cancel_cause()
+    }
+
     pub fn next(&mut self, timeout: Duration) -> io::Result<Option<Event>> {
-        if let Some(event) = self.pending.pop_front() {
+        self.last_esc_origin = None;
+        if let Some((event, origin)) = self.pending.pop_front() {
+            self.last_esc_origin = origin;
             return Ok(Some(event));
         }
         let Some(first) = self.raw.next(timeout)? else {
             return Ok(None);
         };
+        let first_origin = self.raw.take_esc_origin();
         let Some(piece) = paste_text(&first) else {
+            self.last_esc_origin = first_origin;
             return Ok(Some(first));
         };
-        let mut events = vec![first];
+        let mut events = vec![(first, first_origin)];
         let mut text = piece;
         // Once a burst is confirmed, a long paste may pause between console
         // batches; keep reading across that jitter. A lone keystroke still
         // returns without waiting for one.
         let mut quiet = BURST_START;
         while let Some(event) = self.raw.next(quiet)? {
+            let origin = self.raw.take_esc_origin();
             if matches!(&event, Event::Key(key) if key.kind == crossterm::event::KeyEventKind::Release) {
                 continue;
             }
             let Some(piece) = paste_text(&event) else {
-                self.pending.push_back(event);
+                self.pending.push_back((event, origin));
                 break;
             };
             text.push_str(&piece);
-            events.push(event);
+            events.push((event, origin));
             quiet = BURST_CONTINUE;
             if events.len() >= 1_000_000 {
                 break;
@@ -584,10 +654,11 @@ impl<S: Source> Reader<S> {
         if count >= 8 || (count >= 2 && text.contains('\n')) {
             Ok(Some(Event::Paste(text)))
         } else {
-            let first = events.remove(0);
-            for event in events.into_iter().rev() {
-                self.pending.push_front(event);
+            let (first, origin) = events.remove(0);
+            for item in events.into_iter().rev() {
+                self.pending.push_front(item);
             }
+            self.last_esc_origin = origin;
             Ok(Some(first))
         }
     }
@@ -630,16 +701,36 @@ mod burst_tests {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     /// Scripted events; an inner `None` is a pause with no input.
-    struct Fake(std::collections::VecDeque<Option<Event>>);
+    struct Fake {
+        events: std::collections::VecDeque<Option<(Event, Option<EscOrigin>)>>,
+        last_esc_origin: Option<EscOrigin>,
+    }
     impl Source for Fake {
         fn next(&mut self, _timeout: Duration) -> io::Result<Option<Event>> {
-            Ok(self.0.pop_front().flatten())
+            self.last_esc_origin = None;
+            match self.events.pop_front().flatten() {
+                Some((event, origin)) => {
+                    self.last_esc_origin = origin;
+                    Ok(Some(event))
+                }
+                None => Ok(None),
+            }
+        }
+        fn take_esc_origin(&mut self) -> Option<EscOrigin> {
+            self.last_esc_origin.take()
         }
     }
     fn script(events: Vec<Option<Event>>) -> Reader<Fake> {
+        script_with_origins(events.into_iter().map(|e| e.map(|ev| (ev, None))).collect())
+    }
+    fn script_with_origins(events: Vec<Option<(Event, Option<EscOrigin>)>>) -> Reader<Fake> {
         Reader {
-            raw: Fake(events.into()),
+            raw: Fake {
+                events: events.into(),
+                last_esc_origin: None,
+            },
             pending: Default::default(),
+            last_esc_origin: None,
         }
     }
     fn key(code: KeyCode) -> Option<Event> {
@@ -743,5 +834,53 @@ mod burst_tests {
             reader.next(Duration::from_secs(1)).unwrap(),
             Some(Event::Paste("p".repeat(12)))
         );
+    }
+
+    #[test]
+    fn esc_cancel_cause_distinguishes_key_vt_timeout_and_vt_sequence() {
+        let esc = Event::Key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        let mut reader = script_with_origins(vec![
+            Some((esc.clone(), Some(EscOrigin::Key))),
+            Some((esc.clone(), Some(EscOrigin::VtTimeout))),
+            Some((esc.clone(), Some(EscOrigin::VtSequence))),
+            // Buffered behind a non-burst keystroke: origin must survive `pending`.
+            Some((
+                Event::Key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE)),
+                None,
+            )),
+            Some((esc, Some(EscOrigin::VtTimeout))),
+            None,
+        ]);
+
+        assert!(reader.next(Duration::from_secs(1)).unwrap().is_some());
+        assert_eq!(reader.esc_cancel_cause(), "Esc");
+
+        assert!(reader.next(Duration::from_secs(1)).unwrap().is_some());
+        assert_eq!(reader.esc_cancel_cause(), "VT Esc timeout");
+
+        assert!(reader.next(Duration::from_secs(1)).unwrap().is_some());
+        assert_eq!(reader.esc_cancel_cause(), "VT Esc sequence");
+
+        // 'a' followed immediately by VT-timeout Esc: 'a' is returned first, Esc stays pending.
+        assert!(matches!(
+            reader.next(Duration::from_secs(1)).unwrap(),
+            Some(Event::Key(k)) if k.code == KeyCode::Char('a')
+        ));
+        assert!(matches!(
+            reader.next(Duration::from_secs(1)).unwrap(),
+            Some(Event::Key(k)) if k.code == KeyCode::Esc
+        ));
+        assert_eq!(reader.esc_cancel_cause(), "VT Esc timeout");
+    }
+
+    #[test]
+    fn paste_decoder_marks_csi_u_esc_as_vt_sequence() {
+        let mut parser = PasteDecoder::default();
+        for ch in "\x1b[27u".chars() {
+            parser.push(ch);
+        }
+        let (event, origin) = parser.pop_ready().expect("decoded Esc event");
+        assert!(matches!(event, Event::Key(k) if k.code == KeyCode::Esc));
+        assert_eq!(origin, Some(EscOrigin::VtSequence));
     }
 }
