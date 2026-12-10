@@ -1,4 +1,5 @@
 import { getErrorMessage } from '../../utils/errorHelpers';
+import { useI18n } from '../../hooks/useI18n';
 import React, { useEffect, useState, useCallback } from 'react';
 import {
   getModels,
@@ -28,11 +29,12 @@ const EMPTY_FORM = {
 };
 
 export default function AdminModels() {
+  const { t } = useI18n();
   const [models, setModels] = useState<Model[]>([]);
   const [showForm, setShowForm] = useState(false);
   const [editId, setEditId] = useState<string | null>(null);
   const [form, setForm] = useState(EMPTY_FORM);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<string | { key: string }>('');
   const [loading, setLoading] = useState(false);
   const [commonIds, setCommonIds] = useState<string[]>(['', '', '']);
   const [commonSaving, setCommonSaving] = useState(false);
@@ -68,24 +70,24 @@ export default function AdminModels() {
         setCommonIds(ids);
         setSupportsCommonApi(true);
       } catch (e: unknown) {
-        const msg = String(getErrorMessage(e) || '');
+        const msg = getErrorMessage(e, '');
         if (msg.includes('404')) {
           setCommonIds(deriveCommonIds(modelList || []));
           setSupportsCommonApi(false);
-          setError('后端缺少 /api/admin/models/common 接口，请重启并部署后端后再保存常用模型。');
+          setError({ key: 'adminPages.models.unsupported' });
         } else {
           throw e;
         }
       }
     } catch (e: unknown) {
-      setError(getErrorMessage(e));
+      setError(getErrorMessage(e, '') || { key: 'adminPages.models.loadError' });
     }
   }, [deriveCommonIds]);
 
   useEffect(() => { load(); }, [load]);
 
   const handleSave = async () => {
-    if (!form.id || !form.name) { setError('请填写模型 ID 和名称'); return; }
+    if (!form.id || !form.name) { setError({ key: 'adminPages.models.required' }); return; }
     setLoading(true);
     try {
       if (editId !== null) {
@@ -104,18 +106,18 @@ export default function AdminModels() {
       setForm(EMPTY_FORM);
       await load();
     } catch (e: unknown) {
-      setError(getErrorMessage(e));
+      setError(getErrorMessage(e, '') || { key: 'adminPages.models.saveError' });
     }
     setLoading(false);
   };
 
   const handleDelete = async (id: string) => {
-    if (!confirm('确定删除此模型配置？')) return;
+    if (!confirm(t('adminPages.models.confirmDelete'))) return;
     try {
       await deleteModel(id);
       await load();
     } catch (e: unknown) {
-      setError(getErrorMessage(e));
+      setError(getErrorMessage(e, '') || { key: 'adminPages.models.deleteError' });
     }
   };
 
@@ -124,22 +126,22 @@ export default function AdminModels() {
       await updateModel(m.id, { enabled: m.enabled ? 0 : 1 });
       await load();
     } catch (e: unknown) {
-      setError(getErrorMessage(e));
+      setError(getErrorMessage(e, '') || { key: 'adminPages.models.supplyError' });
     }
   };
 
   const handleSaveCommon = async () => {
     if (!supportsCommonApi) {
-      setError('当前后端不支持保存常用模型，请先部署后端最新代码并重启服务。');
+      setError({ key: 'adminPages.models.unsupported' });
       return;
     }
     const ids = commonIds.map(x => x.trim());
     if (ids.some(x => !x)) {
-      setError('请完整选择 3 个常用模型');
+      setError({ key: 'adminPages.models.chooseThree' });
       return;
     }
     if (new Set(ids).size !== ids.length) {
-      setError('常用模型不能重复');
+      setError({ key: 'adminPages.models.distinct' });
       return;
     }
     setCommonSaving(true);
@@ -147,7 +149,7 @@ export default function AdminModels() {
       await updateCommonModelsConfig(ids);
       await load();
     } catch (e: unknown) {
-      setError(getErrorMessage(e));
+      setError(getErrorMessage(e, '') || { key: 'adminPages.models.commonError' });
     }
     setCommonSaving(false);
   };
@@ -166,35 +168,37 @@ export default function AdminModels() {
   };
 
   const commonLabel = (order: number | null) => {
-    if (order === 1) return '常用#1';
-    if (order === 2) return '常用#2';
-    if (order === 3) return '常用#3';
-    return '';
+    return order === 1 || order === 2 || order === 3 ? t('adminPages.models.position', { position: order }) : '';
   };
 
   return (
     <div className="p-8">
       <div className="flex items-center justify-between mb-6">
-        <h2 className="text-xl font-semibold text-gray-800">模型管理</h2>
+        <h2 className="text-xl font-semibold text-deepseek-text">{t('models.title')}</h2>
         <div className="flex gap-2">
-          <button onClick={load} className="flex items-center gap-1.5 px-3 py-1.5 text-sm text-gray-600 bg-white border border-gray-200 rounded-lg hover:bg-gray-50">
-            <RefreshCw size={14} /> 刷新
+          <button onClick={load} className="btn btn-secondary gap-1.5">
+            <RefreshCw size={14} /> {t('customize.refresh')}
           </button>
           <button onClick={() => { setShowForm(true); setEditId(null); setForm(EMPTY_FORM); }}
-            className="flex items-center gap-1.5 px-3 py-1.5 text-sm text-white bg-blue-500 rounded-lg hover:bg-blue-600">
-            <Plus size={14} /> 添加模型
+            className="btn btn-primary gap-1.5">
+            <Plus size={14} /> {t('customize.addModel')}
           </button>
         </div>
       </div>
 
-      {error && <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-600">{error} <button onClick={() => setError('')} className="ml-2 underline">关闭</button></div>}
+      {error && (
+        <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-600">
+          {typeof error === 'string' ? error : t(error.key)}
+          <button onClick={() => setError('')} className="btn btn-secondary ml-2">{t('common.close')}</button>
+        </div>
+      )}
 
-      <div className="mb-6 bg-white border border-gray-200 rounded-xl p-5">
-        <h3 className="text-sm font-medium text-gray-700 mb-3">首页模型选择（固定 3 个）</h3>
+      <div className="mb-6 surface-card border border-deepseek-border rounded-xl p-5">
+        <h3 className="text-sm font-medium text-deepseek-text mb-3">{t('adminPages.models.homeModels')}</h3>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
           {[0, 1, 2].map(idx => (
             <div key={idx}>
-              <label className="block text-xs text-gray-500 mb-1">常用模型 #{idx + 1}</label>
+              <label className="block text-xs text-deepseek-textSecondary mb-1">{t('adminPages.models.position', { position: idx + 1 })}</label>
               <select
                 value={commonIds[idx] || ''}
                 onChange={e => {
@@ -202,12 +206,12 @@ export default function AdminModels() {
                   next[idx] = e.target.value;
                   setCommonIds(next);
                 }}
-                className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm bg-white"
+                className="field-control w-full text-sm"
               >
-                <option value="">请选择模型</option>
+                <option value="">{t('adminPages.models.select')}</option>
                 {models.map(m => (
                   <option key={m.id} value={m.id}>
-                    {m.name} ({m.id}){m.enabled ? '' : ' [断供]'}
+                    {t(m.enabled ? 'adminPages.models.option' : 'adminPages.models.unavailableOption', { name: m.name, id: m.id })}
                   </option>
                 ))}
               </select>
@@ -218,82 +222,82 @@ export default function AdminModels() {
           <button
             onClick={handleSaveCommon}
             disabled={commonSaving || !supportsCommonApi}
-            className="px-4 py-2 text-sm text-white bg-indigo-500 rounded-lg hover:bg-indigo-600 disabled:opacity-50"
+            className="btn btn-primary disabled:opacity-50"
           >
-            {commonSaving ? '保存中...' : (supportsCommonApi ? '保存常用模型' : '后端未升级，暂不可保存')}
+            {commonSaving ? t('sidebar.saving') : (supportsCommonApi ? t('adminPages.models.saveHome') : t('adminPages.models.updateServer'))}
           </button>
         </div>
       </div>
 
       {showForm && (
-        <div className="mb-6 bg-white border border-gray-200 rounded-xl p-5">
-          <h3 className="text-sm font-medium text-gray-700 mb-3">{editId !== null ? '编辑模型' : '添加模型'}</h3>
+        <div className="mb-6 surface-card border border-deepseek-border rounded-xl p-5">
+          <h3 className="text-sm font-medium text-deepseek-text mb-3">{editId !== null ? t('adminPages.models.edit') : t('customize.addModel')}</h3>
           <div className="grid grid-cols-2 gap-3">
             <div className="col-span-2">
-              <label className="block text-xs text-gray-500 mb-1">模型 ID *</label>
+              <label className="block text-xs text-deepseek-textSecondary mb-1">{t('adminPages.models.idRequired')}</label>
               <input placeholder="claude-opus-4-6" value={form.id} disabled={editId !== null}
                 onChange={e => setForm({ ...form, id: e.target.value })}
-                className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm disabled:bg-gray-50" />
+                className="field-control w-full disabled:bg-deepseek-bg text-sm" />
             </div>
             <div>
-              <label className="block text-xs text-gray-500 mb-1">显示名称 *</label>
+              <label className="block text-xs text-deepseek-textSecondary mb-1">{t('adminPages.models.nameRequired')}</label>
               <input placeholder="Opus 4.6" value={form.name} onChange={e => setForm({ ...form, name: e.target.value })}
-                className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm" />
+                className="field-control w-full text-sm" />
             </div>
             <div>
-              <label className="block text-xs text-gray-500 mb-1">模型倍率</label>
+              <label className="block text-xs text-deepseek-textSecondary mb-1">{t('adminPages.models.modelMultiplier')}</label>
               <input type="number" step="0.1" value={form.model_multiplier} onChange={e => setForm({ ...form, model_multiplier: Number(e.target.value) })}
-                className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm" />
+                className="field-control w-full text-sm" />
             </div>
             <div>
-              <label className="block text-xs text-gray-500 mb-1">输出倍率</label>
+              <label className="block text-xs text-deepseek-textSecondary mb-1">{t('adminPages.models.outputMultiplier')}</label>
               <input type="number" step="0.1" value={form.output_multiplier} onChange={e => setForm({ ...form, output_multiplier: Number(e.target.value) })}
-                className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm" />
+                className="field-control w-full text-sm" />
             </div>
             <div>
-              <label className="block text-xs text-gray-500 mb-1">缓存读取倍率</label>
+              <label className="block text-xs text-deepseek-textSecondary mb-1">{t('adminPages.models.readMultiplier')}</label>
               <input type="number" step="0.01" value={form.cache_read_multiplier} onChange={e => setForm({ ...form, cache_read_multiplier: Number(e.target.value) })}
-                className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm" />
+                className="field-control w-full text-sm" />
             </div>
             <div>
-              <label className="block text-xs text-gray-500 mb-1">缓存创建倍率</label>
+              <label className="block text-xs text-deepseek-textSecondary mb-1">{t('adminPages.models.writeMultiplier')}</label>
               <input type="number" step="0.1" value={form.cache_creation_multiplier} onChange={e => setForm({ ...form, cache_creation_multiplier: Number(e.target.value) })}
-                className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm" />
+                className="field-control w-full text-sm" />
             </div>
           </div>
           <div className="flex gap-2 mt-3">
             <button onClick={handleSave} disabled={loading}
-              className="flex items-center gap-1.5 px-4 py-2 text-sm text-white bg-blue-500 rounded-lg hover:bg-blue-600 disabled:opacity-50">
-              <Check size={14} /> {loading ? '保存中...' : '保存'}
+              className="btn btn-primary gap-1.5 disabled:opacity-50">
+              <Check size={14} /> {loading ? t('sidebar.saving') : t('adminPages.models.save')}
             </button>
             <button onClick={() => { setShowForm(false); setEditId(null); }}
-              className="flex items-center gap-1.5 px-4 py-2 text-sm text-gray-600 bg-gray-100 rounded-lg hover:bg-gray-200">
-              <X size={14} /> 取消
+              className="btn btn-secondary gap-1.5">
+              <X size={14} /> {t('common.cancel')}
             </button>
           </div>
         </div>
       )}
 
-      <div className="bg-white border border-gray-200 rounded-xl overflow-hidden">
+      <div className="surface-card border border-deepseek-border rounded-xl overflow-hidden">
         <table className="w-full text-sm">
-          <thead className="bg-gray-50 border-b border-gray-200">
+          <thead className="bg-deepseek-bg border-b border-deepseek-border">
             <tr>
-              <th className="px-4 py-3 text-left text-gray-600 font-medium">模型 ID</th>
-              <th className="px-4 py-3 text-left text-gray-600 font-medium">名称</th>
-              <th className="px-4 py-3 text-left text-gray-600 font-medium">模型倍率</th>
-              <th className="px-4 py-3 text-left text-gray-600 font-medium">输出倍率</th>
-              <th className="px-4 py-3 text-left text-gray-600 font-medium">缓存读取</th>
-              <th className="px-4 py-3 text-left text-gray-600 font-medium">缓存创建</th>
-              <th className="px-4 py-3 text-left text-gray-600 font-medium">供应状态</th>
-              <th className="px-4 py-3 text-left text-gray-600 font-medium">操作</th>
+              <th className="px-4 py-3 text-left text-deepseek-textSecondary font-medium">{t('customize.modelId')}</th>
+              <th className="px-4 py-3 text-left text-deepseek-textSecondary font-medium">{t('customize.name')}</th>
+              <th className="px-4 py-3 text-left text-deepseek-textSecondary font-medium">{t('adminPages.models.modelMultiplier')}</th>
+              <th className="px-4 py-3 text-left text-deepseek-textSecondary font-medium">{t('adminPages.models.outputMultiplier')}</th>
+              <th className="px-4 py-3 text-left text-deepseek-textSecondary font-medium">{t('trace.cacheRead')}</th>
+              <th className="px-4 py-3 text-left text-deepseek-textSecondary font-medium">{t('adminPages.models.cacheCreation')}</th>
+              <th className="px-4 py-3 text-left text-deepseek-textSecondary font-medium">{t('adminPages.models.availability')}</th>
+              <th className="px-4 py-3 text-left text-deepseek-textSecondary font-medium">{t('adminPages.announcements.actions')}</th>
             </tr>
           </thead>
           <tbody>
             {models.length === 0 && (
-              <tr><td colSpan={8} className="px-4 py-8 text-center text-gray-400">暂无模型配置</td></tr>
+              <tr><td colSpan={8} className="px-4 py-8 text-center text-deepseek-textSecondary">{t('adminPages.models.empty')}</td></tr>
             )}
             {models.map(m => (
-              <tr key={m.id} className={`border-b border-gray-100 ${!m.enabled ? 'opacity-60' : ''}`}>
+              <tr key={m.id} className={`border-b border-deepseek-border ${!m.enabled ? 'opacity-60' : ''}`}>
                 <td className="px-4 py-3 font-mono text-xs text-gray-600">
                   {m.id}
                   {m.common_order != null && (
@@ -309,16 +313,16 @@ export default function AdminModels() {
                 <td className="px-4 py-3 text-gray-600">{m.cache_creation_multiplier}</td>
                 <td className="px-4 py-3">
                   <span
-                    className={`text-xs px-2 py-0.5 rounded-full cursor-pointer ${m.enabled ? 'bg-green-100 text-green-600' : 'bg-gray-200 text-gray-600'}`}
+                    className={`text-xs px-2 py-0.5 rounded-full cursor-pointer ${m.enabled ? 'bg-green-100 text-green-600' : 'bg-deepseek-bg text-deepseek-textSecondary'}`}
                     onClick={() => handleToggleSupply(m)}
                   >
-                    {m.enabled ? '供应正常' : '断供'}
+                    {m.enabled ? t('customize.available') : t('general.modelUnavailable')}
                   </span>
                 </td>
                 <td className="px-4 py-3">
                   <div className="flex items-center gap-1">
-                    <button onClick={() => startEdit(m)} className="p-1.5 text-gray-400 hover:text-blue-500 rounded" title="编辑"><Edit2 size={14} /></button>
-                    <button onClick={() => handleDelete(m.id)} className="p-1.5 text-gray-400 hover:text-red-500 rounded" title="删除"><Trash2 size={14} /></button>
+                    <button onClick={() => startEdit(m)} className="btn btn-secondary p-1.5 hover:text-blue-500" title={t('sidebar.edit')}><Edit2 size={14} /></button>
+                    <button onClick={() => handleDelete(m.id)} className="btn btn-secondary p-1.5 hover:text-red-500" title={t('common.delete')}><Trash2 size={14} /></button>
                   </div>
                 </td>
               </tr>

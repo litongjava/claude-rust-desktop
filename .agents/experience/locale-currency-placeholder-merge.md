@@ -28,3 +28,5 @@ The merge completed for the admin pages. Comparing all 190 English keys against 
 The same comparison passed for all 110 insights keys in all 20 registered locales after filling the eight Traditional Chinese values.
 
 For the IM panel, the service returned an empty Traditional Chinese translation for the pairing approval label containing `{name}`. Supplying the approval, rejection and error-detail templates before retrying let the merger finish; all 80 new values in all 20 catalogs retained their parameters. This check does not catch mistranslated product names: the French output translated Lark Bridge as a physical bridge. Check platform labels against the product names separately.
+
+For the remaining admin pages, the merger completed with 10 empty Traditional Chinese values and five empty Latin American Spanish values. Validate every catalog, not just `zh-TW`. After filling the gaps, all 119 new keys across the 20 catalogs were nonempty and matched the English parameters. A separate check found mixed English and Spanish sentences in `es-419` that placeholder checks could not detect.

@@ -1,4 +1,5 @@
 import { getErrorMessage } from '../../utils/errorHelpers';
+import { useI18n } from '../../hooks/useI18n';
 import React, { useEffect, useState, useCallback } from 'react';
 import { getPlans, addPlan, updatePlan, deletePlan, togglePlan } from '../../adminApi';
 import { Plus, Trash2, Power, Edit2, X, Check, RefreshCw } from 'lucide-react';
@@ -23,22 +24,23 @@ const EMPTY_FORM = {
 };
 
 export default function AdminPlans() {
+  const { t } = useI18n();
   const [plans, setPlans] = useState<Plan[]>([]);
   const [showForm, setShowForm] = useState(false);
   const [editId, setEditId] = useState<number | null>(null);
   const [form, setForm] = useState(EMPTY_FORM);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<string | { key: string }>('');
   const [loading, setLoading] = useState(false);
 
   const load = useCallback(async () => {
-    try { setPlans(await getPlans()); } catch (e: unknown) { setError(getErrorMessage(e)); }
+    try { setPlans(await getPlans()); } catch (e: unknown) { setError(getErrorMessage(e, '') || { key: 'adminPages.plans.loadError' }); }
   }, []);
 
   useEffect(() => { load(); }, [load]);
 
   const handleSave = async () => {
     if (!form.name || !form.price_yuan || !form.quota_dollar) {
-      setError('请填写名称、价格和美元额度'); return;
+      setError({ key: 'adminPages.plans.required' }); return;
     }
     setLoading(true);
     const data = {
@@ -56,17 +58,17 @@ export default function AdminPlans() {
       else await addPlan(data);
       setShowForm(false); setEditId(null); setForm(EMPTY_FORM);
       await load();
-    } catch (e: unknown) { setError(getErrorMessage(e)); }
+    } catch (e: unknown) { setError(getErrorMessage(e, '') || { key: 'adminPages.plans.saveError' }); }
     setLoading(false);
   };
 
   const handleDelete = async (id: number) => {
-    if (!confirm('确定删除此套餐？有活跃订阅时无法删除。')) return;
-    try { await deletePlan(id); await load(); } catch (e: unknown) { setError(getErrorMessage(e)); }
+    if (!confirm(t('adminPages.plans.confirmDelete'))) return;
+    try { await deletePlan(id); await load(); } catch (e: unknown) { setError(getErrorMessage(e, '') || { key: 'adminPages.plans.deleteError' }); }
   };
 
   const handleToggle = async (id: number) => {
-    try { await togglePlan(id); await load(); } catch (e: unknown) { setError(getErrorMessage(e)); }
+    try { await togglePlan(id); await load(); } catch (e: unknown) { setError(getErrorMessage(e, '') || { key: 'adminPages.plans.toggleError' }); }
   };
 
   const startEdit = (p: Plan) => {
@@ -86,112 +88,117 @@ export default function AdminPlans() {
   return (
     <div className="p-8">
       <div className="flex items-center justify-between mb-6">
-        <h2 className="text-xl font-semibold text-gray-800">套餐管理</h2>
+        <h2 className="text-xl font-semibold text-deepseek-text">{t('admin.plans')}</h2>
         <div className="flex gap-2">
-          <button onClick={load} className="flex items-center gap-1.5 px-3 py-1.5 text-sm text-gray-600 bg-white border border-gray-200 rounded-lg hover:bg-gray-50">
-            <RefreshCw size={14} /> 刷新
+          <button onClick={load} className="btn btn-secondary gap-1.5">
+            <RefreshCw size={14} /> {t('customize.refresh')}
           </button>
           <button onClick={() => { setShowForm(true); setEditId(null); setForm(EMPTY_FORM); }}
-            className="flex items-center gap-1.5 px-3 py-1.5 text-sm text-white bg-blue-500 rounded-lg hover:bg-blue-600">
-            <Plus size={14} /> 添加套餐
+            className="btn btn-primary gap-1.5">
+            <Plus size={14} /> {t('adminPages.plans.add')}
           </button>
         </div>
       </div>
 
-      {error && <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-600">{error} <button onClick={() => setError('')} className="ml-2 underline">关闭</button></div>}
+      {error && (
+        <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-600">
+          {typeof error === 'string' ? error : t(error.key)}
+          <button onClick={() => setError('')} className="btn btn-secondary ml-2">{t('common.close')}</button>
+        </div>
+      )}
 
       {showForm && (
-        <div className="mb-6 bg-white border border-gray-200 rounded-xl p-5">
-          <h3 className="text-sm font-medium text-gray-700 mb-3">{editId !== null ? '编辑套餐' : '添加套餐'}</h3>
+        <div className="mb-6 surface-card border border-deepseek-border rounded-xl p-5">
+          <h3 className="text-sm font-medium text-deepseek-text mb-3">{editId !== null ? t('adminPages.plans.edit') : t('adminPages.plans.add')}</h3>
           <div className="grid grid-cols-2 gap-3">
-            <input placeholder="套餐名称 *" value={form.name} onChange={e => setForm({...form, name: e.target.value})}
-              className="px-3 py-2 border border-gray-200 rounded-lg text-sm" />
+            <input placeholder={t('adminPages.plans.nameRequired')} value={form.name} onChange={e => setForm({...form, name: e.target.value})}
+              className="field-control text-sm" />
             <div>
-              <label className="block text-xs text-gray-500 mb-1">价格（元）*</label>
-              <input type="number" step="0.01" placeholder="49.00" value={form.price_yuan} onChange={e => setForm({...form, price_yuan: e.target.value})}
-                className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm" />
+              <label className="block text-xs text-deepseek-textSecondary mb-1">{t('adminPages.plans.priceRequired')}</label>
+              <input type="number" step="0.01" placeholder={t('adminPages.plans.example', { value: '49.00' })} value={form.price_yuan} onChange={e => setForm({...form, price_yuan: e.target.value})}
+                className="field-control w-full text-sm" />
             </div>
             <div>
-              <label className="block text-xs text-gray-500 mb-1">时长（天）</label>
+              <label className="block text-xs text-deepseek-textSecondary mb-1">{t('adminPages.plans.durationDays')}</label>
               <input type="number" value={form.duration_days} onChange={e => setForm({...form, duration_days: Number(e.target.value)})}
-                className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm" />
+                className="field-control w-full text-sm" />
             </div>
             <div>
-              <label className="block text-xs text-gray-500 mb-1">美元额度 *</label>
-              <input type="number" step="0.01" placeholder="10" value={form.quota_dollar} onChange={e => setForm({...form, quota_dollar: e.target.value})}
-                className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm" />
+              <label className="block text-xs text-deepseek-textSecondary mb-1">{t('adminPages.plans.quotaRequired')}</label>
+              <input type="number" step="0.01" placeholder={t('adminPages.plans.example', { value: '10' })} value={form.quota_dollar} onChange={e => setForm({...form, quota_dollar: e.target.value})}
+                className="field-control w-full text-sm" />
             </div>
             <div>
-              <label className="block text-xs text-gray-500 mb-1">存储额度（MB）</label>
-              <input type="number" placeholder="100" value={form.storage_quota_mb} onChange={e => setForm({...form, storage_quota_mb: e.target.value})}
-                className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm" />
+              <label className="block text-xs text-deepseek-textSecondary mb-1">{t('adminPages.plans.storageQuota')}</label>
+              <input type="number" placeholder={t('adminPages.plans.example', { value: '100' })} value={form.storage_quota_mb} onChange={e => setForm({...form, storage_quota_mb: e.target.value})}
+                className="field-control w-full text-sm" />
             </div>
             <div>
-              <label className="block text-xs text-gray-500 mb-1">窗口预算 (真$/5h)</label>
-              <input type="number" step="0.1" placeholder="6.0" value={form.window_budget} onChange={e => setForm({...form, window_budget: e.target.value})}
-                className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm" />
+              <label className="block text-xs text-deepseek-textSecondary mb-1">{t('adminPages.plans.windowBudgetUsd')}</label>
+              <input type="number" step="0.1" placeholder={t('adminPages.plans.example', { value: '6.0' })} value={form.window_budget} onChange={e => setForm({...form, window_budget: e.target.value})}
+                className="field-control w-full text-sm" />
             </div>
             <div>
-              <label className="block text-xs text-gray-500 mb-1">周预算 (真$/周)</label>
-              <input type="number" step="0.1" placeholder="17.3" value={form.weekly_budget} onChange={e => setForm({...form, weekly_budget: e.target.value})}
-                className="w-full px-3 py-2 border border-gray-200 rounded-lg text-sm" />
+              <label className="block text-xs text-deepseek-textSecondary mb-1">{t('adminPages.plans.weeklyBudgetUsd')}</label>
+              <input type="number" step="0.1" placeholder={t('adminPages.plans.example', { value: '17.3' })} value={form.weekly_budget} onChange={e => setForm({...form, weekly_budget: e.target.value})}
+                className="field-control w-full text-sm" />
             </div>
-            <input placeholder="描述" value={form.description} onChange={e => setForm({...form, description: e.target.value})}
-              className="px-3 py-2 border border-gray-200 rounded-lg text-sm" />
+            <input placeholder={t('tasks.description')} value={form.description} onChange={e => setForm({...form, description: e.target.value})}
+              className="field-control text-sm" />
           </div>
           <div className="flex gap-2 mt-3">
             <button onClick={handleSave} disabled={loading}
-              className="flex items-center gap-1.5 px-4 py-2 text-sm text-white bg-blue-500 rounded-lg hover:bg-blue-600 disabled:opacity-50">
-              <Check size={14} /> {loading ? '保存中...' : '保存'}
+              className="btn btn-primary gap-1.5 disabled:opacity-50">
+              <Check size={14} /> {loading ? t('sidebar.saving') : t('adminPages.plans.save')}
             </button>
             <button onClick={() => { setShowForm(false); setEditId(null); }}
-              className="flex items-center gap-1.5 px-4 py-2 text-sm text-gray-600 bg-gray-100 rounded-lg hover:bg-gray-200">
-              <X size={14} /> 取消
+              className="btn btn-secondary gap-1.5">
+              <X size={14} /> {t('common.cancel')}
             </button>
           </div>
         </div>
       )}
-      <div className="bg-white border border-gray-200 rounded-xl overflow-hidden">
+      <div className="surface-card border border-deepseek-border rounded-xl overflow-hidden">
         <table className="w-full text-sm">
-          <thead className="bg-gray-50 border-b border-gray-200">
+          <thead className="bg-deepseek-bg border-b border-deepseek-border">
             <tr>
-              <th className="px-4 py-3 text-left text-gray-600 font-medium">名称</th>
-              <th className="px-4 py-3 text-left text-gray-600 font-medium">价格</th>
-              <th className="px-4 py-3 text-left text-gray-600 font-medium">时长</th>
-              <th className="px-4 py-3 text-left text-gray-600 font-medium">美元额度</th>
-              <th className="px-4 py-3 text-left text-gray-600 font-medium">窗口/5h</th>
-              <th className="px-4 py-3 text-left text-gray-600 font-medium">周预算</th>
-              <th className="px-4 py-3 text-left text-gray-600 font-medium">存储</th>
-              <th className="px-4 py-3 text-left text-gray-600 font-medium">状态</th>
-              <th className="px-4 py-3 text-left text-gray-600 font-medium">操作</th>
+              <th className="px-4 py-3 text-left text-deepseek-textSecondary font-medium">{t('customize.name')}</th>
+              <th className="px-4 py-3 text-left text-deepseek-textSecondary font-medium">{t('adminPages.plans.price')}</th>
+              <th className="px-4 py-3 text-left text-deepseek-textSecondary font-medium">{t('trace.duration')}</th>
+              <th className="px-4 py-3 text-left text-deepseek-textSecondary font-medium">{t('adminPages.plans.quota')}</th>
+              <th className="px-4 py-3 text-left text-deepseek-textSecondary font-medium">{t('adminPages.plans.windowBudget')}</th>
+              <th className="px-4 py-3 text-left text-deepseek-textSecondary font-medium">{t('adminPages.plans.weeklyBudget')}</th>
+              <th className="px-4 py-3 text-left text-deepseek-textSecondary font-medium">{t('settings.storageLabel')}</th>
+              <th className="px-4 py-3 text-left text-deepseek-textSecondary font-medium">{t('trace.status')}</th>
+              <th className="px-4 py-3 text-left text-deepseek-textSecondary font-medium">{t('adminPages.announcements.actions')}</th>
             </tr>
           </thead>
           <tbody>
             {plans.length === 0 && (
-              <tr><td colSpan={9} className="px-4 py-8 text-center text-gray-400">暂无套餐</td></tr>
+              <tr><td colSpan={9} className="px-4 py-8 text-center text-deepseek-textSecondary">{t('adminPages.plans.empty')}</td></tr>
             )}
             {plans.map(p => (
-              <tr key={p.id} className={`border-b border-gray-100 ${!p.is_active ? 'opacity-50' : ''}`}>
+              <tr key={p.id} className={`border-b border-deepseek-border ${!p.is_active ? 'opacity-50' : ''}`}>
                 <td className="px-4 py-3">
                   <div className="font-medium text-gray-800">{p.name}</div>
                   {p.description && <div className="text-xs text-gray-400 mt-0.5">{p.description}</div>}
                 </td>
-                <td className="px-4 py-3 text-gray-600">¥{(p.price / 100).toFixed(2)}</td>
-                <td className="px-4 py-3 text-gray-600">{p.duration_days} 天</td>
-                <td className="px-4 py-3 text-gray-600">${(p.token_quota / 10000).toFixed(2)}</td>
-                <td className="px-4 py-3 text-gray-600">${(p.window_budget || 0).toFixed(1)}</td>
-                <td className="px-4 py-3 text-gray-600">{p.weekly_budget ? `$${p.weekly_budget.toFixed(1)}` : '-'}</td>
-                <td className="px-4 py-3 text-gray-600">{(p.storage_quota / 1024 / 1024).toFixed(0)}MB</td>
+                <td className="px-4 py-3 text-deepseek-textSecondary">{t('adminPages.dashboard.yuan', { amount: (p.price / 100).toFixed(2) })}</td>
+                <td className="px-4 py-3 text-deepseek-textSecondary">{t('adminPages.dashboard.days', { count: p.duration_days })}</td>
+                <td className="px-4 py-3 text-deepseek-textSecondary">{t('adminPages.dashboard.usd', { amount: (p.token_quota / 10000).toFixed(2) })}</td>
+                <td className="px-4 py-3 text-deepseek-textSecondary">{t('adminPages.dashboard.usd', { amount: (p.window_budget || 0).toFixed(1) })}</td>
+                <td className="px-4 py-3 text-deepseek-textSecondary">{p.weekly_budget ? t('adminPages.dashboard.usd', { amount: p.weekly_budget.toFixed(1) }) : t('adminPages.notSet')}</td>
+                <td className="px-4 py-3 text-deepseek-textSecondary">{t('adminPages.plans.megabytes', { value: (p.storage_quota / 1024 / 1024).toFixed(0) })}</td>
                 <td className="px-4 py-3">
-                  <span className={`text-xs px-2 py-0.5 rounded-full ${p.is_active ? 'bg-green-100 text-green-600' : 'bg-gray-100 text-gray-500'}`}>
-                    {p.is_active ? '上架' : '下架'}
+                  <span className={`text-xs px-2 py-0.5 rounded-full ${p.is_active ? 'bg-green-100 text-green-600' : 'bg-deepseek-bg text-deepseek-textSecondary'}`}>
+                    {p.is_active ? t('settings.activeLabel') : t('adminPages.plans.inactive')}
                   </span>
                 </td>
                 <td className="px-4 py-3">
                   <div className="flex items-center gap-1">
-                    <button onClick={() => startEdit(p)} className="p-1.5 text-gray-400 hover:text-blue-500 rounded" title="编辑"><Edit2 size={14} /></button>
-                    <button onClick={() => handleToggle(p.id)} className="p-1.5 text-gray-400 hover:text-yellow-500 rounded" title={p.is_active ? '下架' : '上架'}><Power size={14} /></button>
-                    <button onClick={() => handleDelete(p.id)} className="p-1.5 text-gray-400 hover:text-red-500 rounded" title="删除"><Trash2 size={14} /></button>
+                    <button onClick={() => startEdit(p)} className="btn btn-secondary p-1.5 hover:text-blue-500" title={t('sidebar.edit')}><Edit2 size={14} /></button>
+                    <button onClick={() => handleToggle(p.id)} className="btn btn-secondary p-1.5 hover:text-yellow-500" title={p.is_active ? t('adminPages.plans.deactivate') : t('adminPages.plans.activate')}><Power size={14} /></button>
+                    <button onClick={() => handleDelete(p.id)} className="btn btn-secondary p-1.5 hover:text-red-500" title={t('common.delete')}><Trash2 size={14} /></button>
                   </div>
                 </td>
               </tr>
