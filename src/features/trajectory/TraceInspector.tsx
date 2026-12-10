@@ -5,7 +5,7 @@ import CopyButton from './CopyButton';
 import ToolOutput from './ToolOutput';
 import AssistantResponse from './AssistantResponse';
 import RequestMetrics from './RequestMetrics';
-import { rawText, requestSystemPrompt, toolOutput, type TraceRecord } from './model';
+import { elapsedMs, rawText, requestSystemPrompt, toolOutput, type TraceRecord } from './model';
 import { useI18n } from '../../hooks/useI18n';
 
 type Tab = 'Summary' | 'Payload' | 'Result' | 'Schema' | 'Timing' | 'System Prompt' | 'Tools' | 'Request' | 'Preview' | 'Raw';
@@ -27,6 +27,7 @@ export default function TraceInspector({ record: r, onClose, onSelectRequest }: 
   const [chosen, setChosen] = useState<Tab>(tabs[0]);
   const tab = tabs.includes(chosen) ? chosen : tabs[0];
   const missing = t('trace.notRecorded');
+  const duration = elapsedMs(r);
   const result = r.role === 'tool' ? toolOutput({ name: r.title, result: r.result }) : r.result;
   const details = (label: string, value: unknown, copyLabel = t('trace.copyContent')) => <section className="mb-4">
     <div className="mb-2 flex items-center justify-between text-deepseek-textSecondary"><span>{label}</span>{value != null && <CopyButton text={rawText(value)} label={copyLabel} />}</div>
@@ -35,8 +36,8 @@ export default function TraceInspector({ record: r, onClose, onSelectRequest }: 
   const output = <section className="mb-4"><div className="mb-2 flex items-center justify-between text-deepseek-textSecondary"><span>{t('trace.tabResult')}</span>{r.result != null && <CopyButton text={rawText(result)} label={t('trace.copyOutput')} />}</div><ToolOutput name={r.title} result={r.result} empty={r.result == null ? missing : t('trace.noOutput')} /></section>;
   const timing = <dl className="mb-4 grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-xs">
     <dt>{t('trace.started')}</dt><dd>{r.startedAt != null ? new Date(r.startedAt).toLocaleString() : missing}</dd>
-    <dt>{t('trace.duration')}</dt><dd>{r.startedAt != null && r.endedAt != null ? `${r.endedAt - r.startedAt} ms` : missing}</dd>
-    <dt>{t('trace.source')}</dt><dd>{r.startedAt != null ? t(r.role === 'system' ? 'trace.engineTime' : 'trace.localTime') : missing}</dd>
+    <dt>{t('trace.duration')}</dt><dd>{duration != null ? `${duration} ms` : missing}</dd>
+    <dt>{t('trace.source')}</dt><dd>{r.durationMs != null ? t('trace.engineTime') : r.startedAt != null ? t(r.role === 'system' ? 'trace.engineTime' : 'trace.localTime') : missing}</dd>
   </dl>;
   const requestRef = r.request ? t('trace.requestRef', { n: r.request.number, model: r.request.model }) : null;
   const preview = r.blocks ? <AssistantResponse blocks={r.blocks} streaming={r.status === 'running'} /> : <div className="min-w-0 break-words"><MarkdownRenderer content={r.text || ''} isStreaming={r.status === 'running'} /></div>;

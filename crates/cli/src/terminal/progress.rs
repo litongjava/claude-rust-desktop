@@ -152,6 +152,7 @@ impl TurnProgress {
         self.set_activity(&label);
     }
 
+    #[cfg(test)]
     pub fn tool_finished(
         &mut self,
         id: &str,
@@ -159,6 +160,18 @@ impl TurnProgress {
         input: &Value,
         output: &str,
         failed: bool,
+    ) {
+        self.tool_finished_with_duration(id, name, input, output, failed, None);
+    }
+
+    pub fn tool_finished_with_duration(
+        &mut self,
+        id: &str,
+        name: &str,
+        input: &Value,
+        output: &str,
+        failed: bool,
+        body_duration: Option<Duration>,
     ) {
         // A mirrored/legacy completion may omit the input; use the start input
         // for both deduplication and the label so it never prints twice or bare.
@@ -181,7 +194,8 @@ impl TurnProgress {
             id.into(),
             (name.into(), effective_input.clone(), output.into(), failed),
         );
-        let elapsed = self.tools.remove(id).map(|start| start.elapsed());
+        let start = self.tools.remove(id);
+        let elapsed = body_duration.or_else(|| start.map(|start| start.elapsed()));
         let next = self.numbers.values().copied().max().unwrap_or(0) + 1;
         let number = format!("#{} ", self.numbers.entry(id.to_owned()).or_insert(next));
         let summary_prefix = if let Some(call) = super::tool_view::mcp_call(name, &effective_input)

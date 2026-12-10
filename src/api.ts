@@ -1253,7 +1253,7 @@ export function reconnectStream(
   onError: (err: string) => void,
   onThinking?: (thinking: string, full: string) => void,
   onSystem?: (event: string, message: string, data: any) => void,
-  onToolUse?: (event: { type: 'start' | 'input' | 'done'; tool_use_id: string; tool_name?: string; tool_input?: any; content?: string; is_error?: boolean; textBefore?: string; display_title?: string }) => void,
+  onToolUse?: (event: { type: 'start' | 'input' | 'done'; tool_use_id: string; tool_name?: string; tool_input?: any; content?: string; is_error?: boolean; duration_ms?: number; textBefore?: string; display_title?: string }) => void,
   signal?: AbortSignal
 ): void {
   let fullText = '';
@@ -1298,7 +1298,7 @@ export function reconnectStream(
               onToolUse({ type: 'input', tool_use_id: parsed.tool_use_id, tool_input: parsed.tool_input });
             }
             if (parsed.type === 'tool_use_done' && onToolUse) {
-              onToolUse({ type: 'done', tool_use_id: parsed.tool_use_id, tool_name: parsed.tool_name, tool_input: parsed.tool_input, content: parsed.content, is_error: parsed.is_error });
+              onToolUse({ type: 'done', tool_use_id: parsed.tool_use_id, tool_name: parsed.tool_name, tool_input: parsed.tool_input, content: parsed.content, duration_ms: parsed.duration_ms, is_error: parsed.is_error });
             }
             if (parsed.type === 'ask_user' && onSystem) {
               onSystem('ask_user', '', parsed);
@@ -1598,7 +1598,7 @@ async function sendMessageViaProxy(
   onError: (err: string) => void,
   onThinking?: (thinking: string, full: string) => void,
   onSystem?: (event: string, message: string, data: any) => void,
-  onToolUse?: (event: { type: 'start' | 'input' | 'done'; tool_use_id: string; tool_name?: string; tool_input?: any; content?: string; is_error?: boolean; textBefore?: string; display_title?: string }) => void,
+  onToolUse?: (event: { type: 'start' | 'input' | 'done'; tool_use_id: string; tool_name?: string; tool_input?: any; content?: string; is_error?: boolean; duration_ms?: number; textBefore?: string; display_title?: string }) => void,
 ): Promise<() => void> {
   const { apiProxy, resolveProviderForModel } = await import('./utils/apiProxy');
   const providers = await getProviders();
@@ -1802,7 +1802,7 @@ export async function sendMessageNative(
   onError: (err: string) => void,
   onThinking?: (thinking: string, full: string) => void,
   onSystem?: (event: string, message: string, data: any) => void,
-  onToolUse?: (event: { type: 'start' | 'input' | 'done'; tool_use_id: string; tool_name?: string; tool_input?: any; content?: string; is_error?: boolean; textBefore?: string; display_title?: string }) => void,
+  onToolUse?: (event: { type: 'start' | 'input' | 'done'; tool_use_id: string; tool_name?: string; tool_input?: any; content?: string; is_error?: boolean; duration_ms?: number; textBefore?: string; display_title?: string }) => void,
   reasoningMode?: string | null,
 ): Promise<() => void> {
   const token = getToken();
@@ -1937,7 +1937,7 @@ export async function sendMessageNative(
                 tool_input: event.tool_input || {},
                 display_title: event.display_title,
                 content: event.output || event.content || '',
-                is_error: event.is_error === true,
+                duration_ms: event.duration_ms, is_error: event.is_error === true,
               });
             } else if (event.type === 'tool_arg_delta') {
             } else if (event.type === 'turn_timing') {
@@ -2033,7 +2033,7 @@ export async function sendMessage(
   onDocument?: (document: { id: string; title: string; filename: string; url: string; content?: string; format?: 'markdown' | 'docx' | 'pptx'; slides?: Array<{ title: string; content: string; notes?: string }> }) => void,
   onDocumentDraft?: (draft: { draft_id: string; title?: string; format?: string; preview?: string; preview_available?: boolean; done?: boolean; document?: any }) => void,
   onCodeExecution?: (data: { type: string; executionId: string; code?: string; language?: string; files?: Array<{ id: string; name: string }>; stdout?: string; stderr?: string; images?: string[]; error?: string | null }) => void,
-  onToolUse?: (event: { type: 'start' | 'input' | 'done'; tool_use_id: string; tool_name?: string; tool_input?: any; content?: string; is_error?: boolean; textBefore?: string; display_title?: string }) => void,
+  onToolUse?: (event: { type: 'start' | 'input' | 'done'; tool_use_id: string; tool_name?: string; tool_input?: any; content?: string; is_error?: boolean; duration_ms?: number; textBefore?: string; display_title?: string }) => void,
   signal?: AbortSignal,
   model?: string,
   messages?: any[],
@@ -2505,7 +2505,7 @@ export async function sendMessage(
           if (parsed.type === 'tool_use_done' && onToolUse) {
             if (!activeInlineArtifact) processInlineArtifactText('', true);
             flushPending();
-            try { onToolUse({ type: 'done', tool_use_id: parsed.tool_use_id, tool_name: parsed.tool_name, tool_input: parsed.tool_input, content: parsed.content || parsed.output, is_error: parsed.is_error }); } catch (err) { console.error('[API] onToolUse done callback error:', err); }
+            try { onToolUse({ type: 'done', tool_use_id: parsed.tool_use_id, tool_name: parsed.tool_name, tool_input: parsed.tool_input, content: parsed.content || parsed.output, duration_ms: parsed.duration_ms, is_error: parsed.is_error }); } catch (err) { console.error('[API] onToolUse done callback error:', err); }
           }
 
           // Research mode events — forward as system events for MainContent to handle

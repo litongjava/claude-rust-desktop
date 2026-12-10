@@ -659,6 +659,7 @@ export function createStreamCallbacks(ctx: StreamContext) {
         tc.status = toolEvent.is_error ? 'error' : 'done';
         if (toolEvent.tool_input && Object.keys(toolEvent.tool_input).length) tc.input = toolEvent.tool_input;
         tc.endedAt = Date.now();
+        if (typeof toolEvent.duration_ms === 'number') tc.durationMs = toolEvent.duration_ms;
         recordTool(lastMsg, tc);
         const step = lastMsg.processSteps?.find((s: any) => s.toolId === tc.id);
         if (step) step.endedAt = tc.endedAt;

@@ -12,16 +12,25 @@ fn provider(base: &str, anthropic: bool) -> ResolvedProvider {
 }
 
 #[derive(Debug, Clone)]
-struct Observed {
-    name: String,
+pub(super) struct Observed {
+    pub(super) name: String,
     id: String,
     input: Value,
+    pub(super) duration_ms: Option<u64>,
 }
 
 async fn run_fixture(anthropic: bool, responses: Vec<Vec<Value>>) -> (Vec<Observed>, Vec<Value>) {
     let dir = tempfile::tempdir().unwrap();
-    let first = dir.path().join("first.txt");
-    let second = dir.path().join("second.txt");
+    run_fixture_in(dir.path(), anthropic, responses).await
+}
+
+pub(super) async fn run_fixture_in(
+    dir: &std::path::Path,
+    anthropic: bool,
+    responses: Vec<Vec<Value>>,
+) -> (Vec<Observed>, Vec<Value>) {
+    let first = dir.join("first.txt");
+    let second = dir.join("second.txt");
     std::fs::write(&first, "FIRST_RESULT\n").unwrap();
     std::fs::write(&second, "SECOND_RESULT\n").unwrap();
     let first = first.to_string_lossy().into_owned();
@@ -74,7 +83,15 @@ async fn run_fixture(anthropic: bool, responses: Vec<Vec<Value>>) -> (Vec<Observ
     let (tx, mut rx) = mpsc::channel(128);
     let drain = tokio::spawn(async move {
         let mut dones = Vec::<Observed>::new();
+        let mut durations = HashMap::new();
         while let Some(event) = rx.recv().await {
+            if let EngineEvent::ToolBodyDuration {
+                tool_use_id,
+                duration_ms,
+            } = &event
+            {
+                durations.insert(tool_use_id.clone(), *duration_ms);
+            }
             if let EngineEvent::ToolUseDone {
                 tool_use_id,
                 tool_name,
@@ -83,6 +100,7 @@ async fn run_fixture(anthropic: bool, responses: Vec<Vec<Value>>) -> (Vec<Observ
             } = event
             {
                 dones.push(Observed {
+                    duration_ms: durations.remove(&tool_use_id),
                     name: tool_name,
                     id: tool_use_id,
                     input: tool_input,
@@ -97,7 +115,7 @@ async fn run_fixture(anthropic: bool, responses: Vec<Vec<Value>>) -> (Vec<Observ
         None,
         256,
         tx,
-        dir.path().to_string_lossy().into_owned(),
+        dir.to_string_lossy().into_owned(),
         ReasoningMode::Standard,
     );
     let result = engine.execute().await.unwrap();
@@ -125,7 +143,7 @@ fn openai_tool_call(id: &str, name: &str, input: Value) -> Vec<Value> {
     ]
 }
 
-fn openai_two_tool_calls(calls: &[(&str, &str, Value)]) -> Vec<Value> {
+pub(super) fn openai_two_tool_calls(calls: &[(&str, &str, Value)]) -> Vec<Value> {
     let tool_calls: Vec<Value> = calls
         .iter()
         .enumerate()
@@ -139,7 +157,7 @@ fn openai_two_tool_calls(calls: &[(&str, &str, Value)]) -> Vec<Value> {
     ]
 }
 
-fn openai_text(text: &str) -> Vec<Value> {
+pub(super) fn openai_text(text: &str) -> Vec<Value> {
     vec![
         json!({"choices":[{"index":0,"delta":{"content":text},"finish_reason":null}]}),
         json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}),
@@ -154,7 +172,7 @@ fn anthropic_tool_use(id: &str, name: &str, input: Value) -> Vec<Value> {
     ]
 }
 
-fn anthropic_two_tool_uses(calls: &[(&str, &str, Value)]) -> Vec<Value> {
+pub(super) fn anthropic_two_tool_uses(calls: &[(&str, &str, Value)]) -> Vec<Value> {
     let mut events = Vec::new();
     for (index, (id, name, input)) in calls.iter().enumerate() {
         events.push(json!({"type":"content_block_start","index":index,"content_block":{"type":"tool_use","id":id,"name":name,"input":input}}));
@@ -164,7 +182,7 @@ fn anthropic_two_tool_uses(calls: &[(&str, &str, Value)]) -> Vec<Value> {
     events
 }
 
-fn anthropic_text(text: &str) -> Vec<Value> {
+pub(super) fn anthropic_text(text: &str) -> Vec<Value> {
     vec![
         json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
         json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":text}}),
@@ -201,7 +219,7 @@ fn tool_pairs(request: &Value, anthropic: bool, raw: &str) -> Vec<(String, Strin
     pairs
 }
 
-fn result_ids(request: &Value, anthropic: bool) -> Vec<String> {
+pub(super) fn result_ids(request: &Value, anthropic: bool) -> Vec<String> {
     if anthropic {
         request["messages"]
             .as_array()

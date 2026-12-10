@@ -88,17 +88,17 @@ describe.each([['desktop', sendDesktopMessage], ['modular', sendModularMessage]]
     const done = vi.fn();
     const push = (data: unknown) => controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(data)}\n\n`));
     const running = sendMessage('test', 'hello', null, (delta) => events.push(`text:${delta}`), done, error,
-      undefined, undefined, undefined, undefined, undefined, undefined, event => events.push(`tool:${event.type}`), undefined, 'test-model');
+      undefined, undefined, undefined, undefined, undefined, undefined, event => events.push(event.type === 'done' ? `done:${event.duration_ms}` : `tool:${event.type}`), undefined, 'test-model');
     push({ type: 'content_block_delta', delta: { type: 'text_delta', text: '我查一下。' } });
     await vi.waitFor(() => expect(events).toEqual(['text:我查一下。']));
     push({ type: 'tool_use_start', tool_use_id: 'search', tool_name: 'WebSearch', tool_input: { query: 'test' } });
-    push({ type: 'tool_use_done', tool_use_id: 'search', content: 'result' });
+    push({ type: 'tool_use_done', tool_use_id: 'search', content: 'result', duration_ms: 0 });
     push({ type: 'content_block_delta', delta: { type: 'text_delta', text: '结果如下。' } });
     push({ type: 'message_stop' });
     controller.close();
     await running;
     expect(error).not.toHaveBeenCalled();
-    expect(events).toEqual(['text:我查一下。', 'tool:start', 'tool:done', 'text:结果如下。']);
+    expect(events).toEqual(['text:我查一下。', 'tool:start', 'done:0', 'text:结果如下。']);
     expect(done).toHaveBeenCalledWith('我查一下。结果如下。');
   });
 

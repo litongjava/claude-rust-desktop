@@ -51,7 +51,7 @@ async function sendMessageViaProxy(
   onError: (err: string) => void,
   onThinking?: (thinking: string, full: string) => void,
   onSystem?: (event: string, message: string, data: any) => void,
-  onToolUse?: (event: { type: 'start' | 'input' | 'done'; tool_use_id: string; tool_name?: string; tool_input?: any; content?: string; is_error?: boolean; textBefore?: string }) => void,
+  onToolUse?: (event: { type: 'start' | 'input' | 'done'; tool_use_id: string; tool_name?: string; tool_input?: any; content?: string; is_error?: boolean; duration_ms?: number; textBefore?: string }) => void,
 ): Promise<() => void> {
   const t0 = performance.now();
   console.log('[Proxy] sendMessageViaProxy 开始', { conversationId, model, messageCount: messages.length });
@@ -315,7 +315,7 @@ export async function sendMessageNative(
   onError: (err: string) => void,
   onThinking?: (thinking: string, full: string) => void,
   onSystem?: (event: string, message: string, data: any) => void,
-  onToolUse?: (event: { type: 'start' | 'input' | 'done'; tool_use_id: string; tool_name?: string; tool_input?: any; content?: string; is_error?: boolean; textBefore?: string }) => void,
+  onToolUse?: (event: { type: 'start' | 'input' | 'done'; tool_use_id: string; tool_name?: string; tool_input?: any; content?: string; is_error?: boolean; duration_ms?: number; textBefore?: string }) => void,
   reasoningMode?: string | null,
 ): Promise<() => void> {
   if (!isTauriApp) {
@@ -434,7 +434,7 @@ export async function sendMessageNative(
             } else if (event.type === 'tool_use_start') {
               onToolUse?.({ type: 'start', tool_use_id: event.tool_use_id || '', tool_name: event.tool_name || '', tool_input: event.tool_input || {}, content: '', is_error: false });
             } else if (event.type === 'tool_use_done') {
-              onToolUse?.({ type: 'done', tool_use_id: event.tool_use_id || '', tool_name: event.tool_name || 'unknown', tool_input: event.tool_input || {}, content: event.output || event.content || '', is_error: event.is_error === true });
+              onToolUse?.({ type: 'done', tool_use_id: event.tool_use_id || '', tool_name: event.tool_name || 'unknown', tool_input: event.tool_input || {}, content: event.output || event.content || '', duration_ms: event.duration_ms, is_error: event.is_error === true });
             } else if (event.type === 'tool_arg_delta') {
             } else if (event.type === 'compaction_notice') {
               onSystem?.('compaction_notice', event.message || '', event);
@@ -535,7 +535,7 @@ export async function sendMessage(
   onDocument?: (document: { id: string; title: string; filename: string; url: string; content?: string; format?: 'markdown' | 'docx' | 'pptx'; slides?: Array<{ title: string; content: string; notes?: string }> }) => void,
   onDocumentDraft?: (draft: { draft_id: string; title?: string; format?: string; preview?: string; preview_available?: boolean; done?: boolean; document?: any }) => void,
   onCodeExecution?: (data: { type: string; executionId: string; code?: string; language?: string; files?: Array<{ id: string; name: string }>; stdout?: string; stderr?: string; images?: string[]; error?: string | null }) => void,
-  onToolUse?: (event: { type: 'start' | 'input' | 'done'; tool_use_id: string; tool_name?: string; tool_input?: any; content?: string; is_error?: boolean; textBefore?: string }) => void,
+  onToolUse?: (event: { type: 'start' | 'input' | 'done'; tool_use_id: string; tool_name?: string; tool_input?: any; content?: string; is_error?: boolean; duration_ms?: number; textBefore?: string }) => void,
   signal?: AbortSignal,
   model?: string,
   messages?: any[],
@@ -1033,7 +1033,7 @@ export async function sendMessage(
             if (parsed.type === 'tool_use_done' && onToolUse) {
               if (!activeInlineArtifact) processInlineArtifactText('', true);
               flushPending();
-              try { onToolUse({ type: 'done', tool_use_id: parsed.tool_use_id, content: parsed.content || parsed.output, is_error: parsed.is_error }); } catch (err) { console.error('[API] onToolUse done callback error:', err); }
+              try { onToolUse({ type: 'done', tool_use_id: parsed.tool_use_id, content: parsed.content || parsed.output, duration_ms: parsed.duration_ms, is_error: parsed.is_error }); } catch (err) { console.error('[API] onToolUse done callback error:', err); }
             }
 
             if (parsed.type && parsed.type.startsWith('research_') && onSystem) {

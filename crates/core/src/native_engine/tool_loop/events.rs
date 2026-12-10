@@ -58,6 +58,12 @@ pub enum EngineEvent {
         tool_use_id: String,
         delta: String,
     },
+    /// Execution time of a parallel builtin, before ordered result delivery.
+    /// Other calls keep the host's start-to-completion timing.
+    ToolBodyDuration {
+        tool_use_id: String,
+        duration_ms: u64,
+    },
     ToolUseDone {
         tool_use_id: String,
         tool_name: String,

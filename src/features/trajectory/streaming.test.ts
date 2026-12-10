@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { createStreamCallbacks } from '../streaming/createStreamCallbacks';
 import { useWorkspaceModeStore } from '../../stores/useWorkspaceModeStore';
 import { persistMessages } from '../../api/conversations';
-import { buildTrace, processMetadata, restoreProcessMetadata } from './model';
+import { buildTrace, elapsedMs, processMetadata, restoreProcessMetadata } from './model';
 vi.mock('../../api', () => ({ getConversation: vi.fn(), getContextSize: vi.fn(), getAttachmentUrl: vi.fn(), compactConversation: vi.fn() }));
 vi.mock('../../api/conversations', () => ({ persistMessages: vi.fn() }));
 vi.mock('../../pyodideRunner', () => ({ executeCode: vi.fn(), sendCodeResult: vi.fn() }));
@@ -22,6 +22,15 @@ function harness() {
   return { callbacks: createStreamCallbacks(ctx), context: ctx, message: () => messages[messages.length - 1] };
 }
 describe('stream process recording', () => {
+  it('prefers measured tool time, including zero, over time between notifications', () => {
+    const { callbacks: c, message } = harness();
+    c.onToolUse({ type: 'start', tool_use_id: 'fast', tool_name: 'Read' });
+    c.onToolUse({ type: 'done', tool_use_id: 'fast', duration_ms: 0, content: 'fast result' });
+    const tool = buildTrace([message()]).find(r => r.role === 'tool')!;
+    expect(tool.durationMs).toBe(0);
+    expect(elapsedMs({ ...tool, startedAt: 100, endedAt: 1200 })).toBe(0);
+    expect(elapsedMs({ startedAt: 100, endedAt: 1200 })).toBe(1100);
+  });
   it('routes native approvals to one session-scoped prompt', () => {
     const { callbacks, context } = harness();
     callbacks.onSystemEvents('tool_permission', '', { request_id: 'r', tool_use_id: 't', tool_name: 'Bash', input: { command: 'npm test' }, session_id: 'child', allow_session: true });

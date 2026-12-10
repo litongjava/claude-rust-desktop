@@ -1568,12 +1568,15 @@ fn render(display: &mut TurnDisplay, event: &Value) -> Result<()> {
             display.set_activity("Composing");
         }
         "tool_start" => display.tool_started_named(text("id"), text("name"), &event["input"], event["display_title"].as_str()),
-        "tool_result" => display.tool_finished(
+        "tool_result" => display.tool_finished_with_duration(
             text("id"),
             text("name"),
             &event["input"],
             text("output"),
             event["is_error"].as_bool().unwrap_or(false),
+            event["duration_ms"]
+                .as_u64()
+                .map(std::time::Duration::from_millis),
         ),
         "agent_progress" => display.agent_progress(
             serde_json::from_value(event["address"].clone()).ok(),

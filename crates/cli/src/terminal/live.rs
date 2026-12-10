@@ -6291,6 +6291,18 @@ impl TurnDisplay {
         output: &str,
         failed: bool,
     ) {
+        self.tool_finished_with_duration(id, name, input, output, failed, None);
+    }
+
+    pub fn tool_finished_with_duration(
+        &mut self,
+        id: &str,
+        name: &str,
+        input: &Value,
+        output: &str,
+        failed: bool,
+        body_duration: Option<Duration>,
+    ) {
         // A mirrored/legacy completion may omit the input; use the start input
         // for deduplication and the final label so it never prints twice or bare.
         let effective_input = if input.as_object().is_none_or(|fields| fields.is_empty()) {
@@ -6336,7 +6348,7 @@ impl TurnDisplay {
         }
         if let Some(live) = &self.live {
             let previous = self.tools.remove(id);
-            let elapsed = previous.as_ref().map(|(start, _)| start.elapsed());
+            let elapsed = body_duration.or_else(|| previous.map(|(start, _)| start.elapsed()));
             if super::presentation::current().compact || name == "SendMessage" {
                 self.compact_finished(live, id, name, &effective_input, output, failed, elapsed);
             } else {
@@ -6350,7 +6362,7 @@ impl TurnDisplay {
             live.activity("Working");
         } else {
             self.fallback
-                .tool_finished(id, name, &effective_input, output, failed);
+                .tool_finished_with_duration(id, name, &effective_input, output, failed, body_duration);
         }
     }
     pub(crate) fn has_pending_calls(&self) -> bool {

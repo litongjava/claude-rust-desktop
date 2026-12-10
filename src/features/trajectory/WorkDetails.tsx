@@ -18,7 +18,7 @@ const GROUP_TITLE_KEYS: Record<ToolGroupTitle, string> = {
 };
 import ToolOutput from './ToolOutput';
 import FileChangeView, { fileChangeOf, shortPath } from './FileChangeView';
-import { commandStreams, groupWorkSteps, messageSteps, recordId, toolCategory, toolCommand, toolInput, toolOutput, toolStatus, toolDisplayTitle, rawText, type ProcessStep, type ToolCallGroup, type ToolCallGroupItem, type ToolCallStatus } from './model';
+import { commandStreams, elapsedMs, groupWorkSteps, messageSteps, recordId, toolCategory, toolCommand, toolInput, toolOutput, toolStatus, toolDisplayTitle, rawText, type ProcessStep, type ToolCallGroup, type ToolCallGroupItem, type ToolCallStatus } from './model';
 
 export function InspectButton({ id, onInspect }: { id: string; onInspect?: (id: string) => void }) {
   if (!onInspect) return null;
@@ -43,6 +43,7 @@ function ToolBlock({ conversationId, messageId, tool, level, live, id, onInspect
   const open = expanded ?? level === 'verbose';
   const input = toolInput(tool);
   const status = toolStatus(tool);
+  const duration = elapsedMs(tool);
   const failed = status === 'error';
   const running = live && status === 'running';
   const command = toolCommand(tool);
@@ -82,7 +83,7 @@ function ToolBlock({ conversationId, messageId, tool, level, live, id, onInspect
       </div>
       {!isFileEdit && toolCategory(tool.name) !== 'Ran commands' && shouldUseDiffView(tool.name, input) && <ToolDiffView toolName={tool.name} input={input} result={tool.result} />}
       </>}
-      {level === 'verbose' && <div className={`border-t border-deepseek-border p-3 ${failed ? 'text-red-500' : 'text-deepseek-textSecondary'}`}>{status} · {tool.startedAt && tool.endedAt ? `${tool.endedAt - tool.startedAt} ms` : t('toolPanel.noTiming')}</div>}
+      {level === 'verbose' && <div className={`border-t border-deepseek-border p-3 ${failed ? 'text-red-500' : 'text-deepseek-textSecondary'}`}>{status} · {duration != null ? `${duration} ms` : t('toolPanel.noTiming')}</div>}
     </div>
     {status === 'done' && <InspectButton id={id} onInspect={onInspect} />}
     </GridDisclosure>

@@ -141,6 +141,7 @@ pub fn enriched_messages(
                             "name": tc.name,
                             "input": input,
                             "result": tc.output,
+                            "durationMs": super::message_repo::tool_duration(conn, &tc.id)?,
                             "mcp_result": mcp_result,
                             "status": if tc.is_error { "error" } else if tc.output.is_none() { "running" } else { "done" },
                         }))

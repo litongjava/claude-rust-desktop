@@ -118,6 +118,58 @@ fn only_reading_calls_are_concurrency_safe() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn parallel_tool_durations_measure_each_body() {
+    use super::occurrence_identity_tests::*;
+    use std::process::Command;
+
+    for anthropic in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        assert!(Command::new("mkfifo")
+            .arg(temp.path().join("slow"))
+            .status()
+            .unwrap()
+            .success());
+        // The writer's open waits for cat, so the sleep is inside the slow call.
+        let mut writer = tokio::process::Command::new("sh")
+            .current_dir(temp.path())
+            .args(["-c", "{ sleep 1; echo slow; } > slow"])
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let calls = [
+            (
+                "slow",
+                "Bash",
+                json!({"command":"cat slow", "shell":"bash", "timeout":5000}),
+            ),
+            ("fast", "Read", json!({"file_path":"first.txt"})),
+        ];
+        let responses = if anthropic {
+            vec![anthropic_two_tool_uses(&calls), anthropic_text("DONE")]
+        } else {
+            vec![openai_two_tool_calls(&calls), openai_text("DONE")]
+        };
+        let (done, requests) = run_fixture_in(temp.path(), anthropic, responses).await;
+        assert_eq!(result_ids(&requests[1], anthropic), ["slow", "fast"]);
+        assert_eq!(done.len(), 2);
+        assert_eq!((&*done[0].name, &*done[1].name), ("Bash", "Read"));
+        let (slow, fast) = (done[0].duration_ms.unwrap(), done[1].duration_ms.unwrap());
+        assert!(
+            slow > 900 && fast < 300,
+            "anthropic={anthropic}: slow={slow} ms, fast={fast} ms"
+        );
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), writer.wait())
+                .await
+                .unwrap()
+                .unwrap()
+                .success()
+        );
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn a_batch_runs_together_with_hooks_and_ordered_results() {
     crate::config::OrchestrationConfig::init_global().unwrap();
     let temp = tempfile::tempdir().unwrap();

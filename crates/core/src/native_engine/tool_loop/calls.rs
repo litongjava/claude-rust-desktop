@@ -149,19 +149,19 @@ impl ToolLoopExecutor {
                 .await,
             );
         }
-        let cwd = self.get_workspace_cwd().to_owned();
-        let mut pending: Vec<
-            std::pin::Pin<Box<dyn std::future::Future<Output = Option<Result<Value>>> + Send + '_>>,
-        > = Vec::new();
+        let cwd = self.get_workspace_cwd();
+        let mut pending = Vec::with_capacity(calls.len());
+        let executor = &*self;
         for (call, prepared) in calls.iter().zip(&prepared) {
-            pending.push(match &prepared.step {
-                CallStep::Builtin(input, approved) => Box::pin(async {
-                    Some(
-                        self.run_builtin(&call.name, input, &call.id, &cwd, *approved)
-                            .await,
-                    )
-                }),
-                CallStep::Finished(_) => Box::pin(async { None }),
+            pending.push(async move {
+                let CallStep::Builtin(input, approved) = &prepared.step else {
+                    return None;
+                };
+                let start = std::time::Instant::now();
+                let result = executor
+                    .run_builtin(&call.name, input, &call.id, cwd, *approved)
+                    .await;
+                Some((result, start.elapsed()))
             });
         }
         let runs: Vec<_> = futures::stream::iter(pending)
@@ -172,7 +172,14 @@ impl ToolLoopExecutor {
         for ((call, prepared), run) in calls.iter().zip(prepared).zip(runs) {
             let ran = match (prepared.step, run) {
                 (CallStep::Finished(result), _) => result,
-                (CallStep::Builtin(input, _), Some(result)) => {
+                (CallStep::Builtin(input, _), Some((result, elapsed))) => {
+                    let _ = self
+                        .event_tx
+                        .send(EngineEvent::ToolBodyDuration {
+                            tool_use_id: call.id.clone(),
+                            duration_ms: elapsed.as_millis() as u64,
+                        })
+                        .await;
                     let (output, failed) =
                         self.finish_builtin(&call.name, &input, &call.id, result);
                     (input, output, failed)

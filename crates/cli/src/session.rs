@@ -3586,7 +3586,12 @@ impl Session {
                 if cli.output_format == OutputFormat::StreamJson {
                     if let EngineEvent::CompactionCompleted(report) = &event {
                         crate::compaction::emit_completion(cli.output_format, report)?;
-                    } else if let Some(value) = event_json_with(&event, self.sdk_overrides.agent_progress_summaries) { emit_json(&value)?; }
+                    } else if let Some(mut value) = event_json_with(&event, self.sdk_overrides.agent_progress_summaries) {
+                        if let EngineEvent::ToolUseDone { tool_use_id, .. } = &event {
+                            if let Some(ms) = tool_durations.get(tool_use_id) { value["duration_ms"] = json!(ms); }
+                        }
+                        emit_json(&value)?;
+                    }
                 }
                 if let Some(translator) = sdk_messages.as_mut() { translator.observe(&assistant_id, &event)?; }
                 match &event {
@@ -3990,6 +3995,9 @@ impl Session {
                         if let Some(index) = pending_inputs.iter().position(|pending| *pending == text) { pending_inputs.remove(index); }
                         progress.queued_delivered(&text);
                     },
+                    EngineEvent::ToolBodyDuration { tool_use_id, duration_ms } => {
+                        tool_durations.insert(tool_use_id, duration_ms);
+                    },
                     EngineEvent::ToolUseStart { tool_use_id, tool_name, tool_input, display_title, .. } => {
                         tool_started.entry(tool_use_id.clone()).or_insert_with(std::time::Instant::now);
                         separate_text = true;
@@ -4015,8 +4023,9 @@ impl Session {
                         if matches!(tool_name.as_str(), "EnterPlanMode" | "ExitPlanMode") {
                             progress.set_permission_mode(self.permission_mode());
                         }
-                        if let Some(start) = tool_started.remove(&tool_use_id) { tool_durations.entry(tool_use_id.clone()).or_insert(start.elapsed().as_millis().min(u64::MAX as u128) as u64); }
-                        progress.tool_finished(&tool_use_id, &tool_name, &tool_input, &output, is_error);
+                        let body_duration = tool_durations.get(&tool_use_id).copied().map(std::time::Duration::from_millis);
+                        if let Some(start) = tool_started.remove(&tool_use_id) { tool_durations.entry(tool_use_id.clone()).or_insert_with(|| start.elapsed().as_millis().min(u64::MAX as u128) as u64); }
+                        progress.tool_finished_with_duration(&tool_use_id, &tool_name, &tool_input, &output, is_error, body_duration);
                         if let Some((plan_tool, mode)) = plan_mode_after.take() {
                             if plan_tool == tool_use_id && !is_error {
                                 match self.set_permission_mode(mode).await {
