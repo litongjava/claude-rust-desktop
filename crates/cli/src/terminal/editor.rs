@@ -905,13 +905,14 @@ impl Screen {
                 frame.extend_from_slice(b"\r\n");
             }
         } else if self.height > height || first || self.invalidated {
-            // The frame shrank: erase the rows it no longer covers.
+            // The frame shrank: erase the rows above it that it no longer
+            // covers. Its own rows, down to the bottom, are overwritten below
+            // with their tails erased, never blanked first, so a slow link
+            // that splits this write never shows the input box missing.
             let clear_from = if first { top } else { anchor.min(top) };
-            queue!(
-                frame,
-                MoveTo(0, clear_from as u16),
-                Clear(ClearType::FromCursorDown)
-            )?;
+            for row in clear_from..top {
+                queue!(frame, MoveTo(0, row as u16), ResetColor, Clear(ClearType::UntilNewLine))?;
+            }
         }
         for (offset, (text, style)) in lines.iter().enumerate() {
             if !repaint && self.previous.get(offset) == Some(&(text.clone(), *style)) {
@@ -1247,15 +1248,19 @@ impl Screen {
         }
         let scroll = (transcript_end + written_rows).saturating_sub(box_top);
         let write_start = if scroll > 0 {
-            // Clear the old bottom composer before scrolling so it never enters scrollback.
-            queue!(
-                frame,
-                MoveTo(0, old_top.min(rows - 1) as u16),
-                Clear(ClearType::FromCursorDown),
-                MoveTo(0, (rows - 1) as u16)
-            )?;
+            // The old composer stays on screen while the transcript scrolls:
+            // it sits below the transcript, so it moves up by fewer rows than
+            // separate it from the top and never enters scrollback. Blanking
+            // it first would show the box missing over a slow link.
+            // Each scroll puts the box straight back on its rows, bottom row
+            // first; the rows it moved through are overwritten below.
             for _ in 0..scroll {
+                queue!(frame, MoveTo(0, (rows - 1) as u16))?;
                 frame.extend_from_slice(b"\r\n");
+                for (offset, (line, style)) in box_lines.iter().enumerate().rev() {
+                    queue!(frame, MoveTo(0, (box_top + offset) as u16))?;
+                    write_display_line(&mut frame, line, *style)?;
+                }
             }
             transcript_end.saturating_sub(scroll)
         } else {
@@ -4962,6 +4967,88 @@ mod tests {
         );
     }
 
+    /// Feeds `output` one byte at a time, as a slow link may deliver it, and
+    /// fails if the input box or the footer is ever missing from the bottom.
+    fn assert_box_never_missing(terminal: &mut vt100::Parser, output: &[u8], footer: &str) {
+        let (rows, cols) = terminal.screen().size();
+        for (index, byte) in output.iter().enumerate() {
+            terminal.process(&[*byte]);
+            let shown: Vec<_> = terminal.screen().rows(0, cols).collect();
+            let bottom = &shown[(rows as usize).saturating_sub(6)..];
+            assert!(
+                bottom.iter().any(|row| row.starts_with('\u{276f}'))
+                    && bottom.iter().any(|row| row == footer),
+                "input box or footer missing after byte {index}: {shown:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_idle_prompt_takes_over_a_finished_turns_box_without_blanking_it() {
+        let mut terminal = vt100::Parser::new(24, 80, 100);
+        let rule = "\u{2500}".repeat(79);
+        terminal.process("WELCOME\r\n\u{25cf} answer\r\n".as_bytes());
+        terminal.process(
+            format!("\x1b[21;1H{rule}\x1b[22;1H\u{276f} \x1b[23;1H{rule}\x1b[24;1HAsk").as_bytes(),
+        );
+        let lines = vec![
+            (String::new(), TextStyle::Plain),
+            (rule.clone(), TextStyle::Border),
+            ("\u{276f} ".to_owned(), TextStyle::Plain),
+            (rule.clone(), TextStyle::Border),
+            ("Ask".to_owned(), TextStyle::Muted),
+        ];
+        let mut screen = Screen::pinned();
+        // The row the finished turn handed off, as `take_handoff` returns it.
+        screen.top = Some(19);
+        let mut out = Vec::new();
+        screen.draw_pinned_to(&mut out, &lines, 2, 2, 24, 0).unwrap();
+        assert!(!String::from_utf8_lossy(&out).contains("\x1b[J"));
+        assert_box_never_missing(&mut terminal, &out, "Ask");
+        let after: Vec<_> = terminal.screen().rows(0, 80).collect();
+        assert_eq!(after[1], "\u{25cf} answer");
+        assert_eq!(after[23], "Ask");
+    }
+
+    #[test]
+    fn a_submit_that_scrolls_keeps_the_box_on_screen_throughout() {
+        let mut terminal = vt100::Parser::new(12, 60, 100);
+        for index in 0..8 {
+            terminal.process(format!("history {index}\r\n").as_bytes());
+        }
+        let mut history = crate::terminal::scrollback::Scrollback::default();
+        let rule = "\u{2500}".repeat(59);
+        let footer = ("Ask".to_owned(), TextStyle::Muted);
+        let idle_lines = vec![
+            (rule.clone(), TextStyle::Border),
+            ("\u{276f} a longer question".to_owned(), TextStyle::Plain),
+            (rule.clone(), TextStyle::Border),
+            footer.clone(),
+        ];
+        let mut screen = Screen::pinned();
+        let mut draw_out = Vec::new();
+        screen.draw_pinned_to(&mut draw_out, &idle_lines, 1, 10, 12, 8).unwrap();
+        terminal.process(&draw_out);
+        let mut finish_out = Vec::new();
+        screen
+            .finish_handoff_to(
+                &mut finish_out,
+                "a longer question\nover two lines",
+                "\u{276f} ",
+                std::slice::from_ref(&footer),
+                59,
+                60,
+                12,
+                &mut history,
+            )
+            .unwrap();
+        assert!(!String::from_utf8_lossy(&finish_out).contains("\x1b[J"));
+        assert_box_never_missing(&mut terminal, &finish_out, "Ask");
+        let after: Vec<_> = terminal.screen().rows(0, 60).collect();
+        assert!(after.iter().any(|row| row.contains("over two lines")), "{after:?}");
+        assert_eq!(after[11], "Ask");
+    }
+
     #[test]
     fn idle_tip_above_input_keeps_bottom_composer_aligned_with_plain_layout() {
         let mut plain_term = vt100::Parser::new(24, 60, 100);
@@ -5194,22 +5281,30 @@ mod tests {
     #[test]
     fn shrinking_pinned_prompt_erases_the_rows_it_leaves() {
         let mut screen = Screen::pinned();
+        let mut terminal = vt100::Parser::new(10, 40, 0);
         let mut lines = frame_lines();
-        screen
-            .draw_pinned_to(&mut Vec::new(), &lines, 1, 3, 10, 9)
-            .unwrap();
+        let mut first = Vec::new();
+        screen.draw_pinned_to(&mut first, &lines, 1, 3, 10, 9).unwrap();
+        terminal.process(&first);
+        let before: Vec<String> = terminal.screen().rows(0, 40).collect();
         lines.pop();
         let mut output = Vec::new();
         screen
             .draw_pinned_to(&mut output, &lines, 1, 3, 10, 9)
             .unwrap();
+        terminal.process(&output);
         let output = String::from_utf8(output).unwrap();
-        assert!(
-            output.starts_with("\x1b[7;1H\x1b[J"),
-            "shrinking clears the old frame without moving the transcript"
+        // Rows are cleared one at a time: an erase to the end of the screen
+        // would show the box missing until the new frame arrives.
+        assert!(!output.contains("\x1b[J"), "{output:?}");
+        assert!(!output.contains("\r\n"), "the transcript does not move");
+        let after: Vec<String> = terminal.screen().rows(0, 40).collect();
+        assert_eq!(after[..6], before[..6], "the transcript stays");
+        assert_eq!(after[6], "", "the row the frame left is erased");
+        assert_eq!(
+            after[7..].iter().map(|row| row.trim_end()).collect::<Vec<_>>(),
+            lines.iter().map(|(text, _)| text.trim_end()).collect::<Vec<_>>()
         );
-        assert_eq!(output.matches("\x1b[K").count(), 3);
-        assert!(!output.contains("\r\n"));
         assert_eq!(screen.top, Some(7));
     }
 

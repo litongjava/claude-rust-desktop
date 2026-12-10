@@ -1809,6 +1809,18 @@ fn finish_answer(state: &mut State, screen: &mut Frame) {
     state.block_start = true;
 }
 
+/// Puts the status line and input box (`anchored`) back on the bottom rows
+/// after a scroll moved them up, bottom row first, so each row is overwritten
+/// only after its replacement below is already on screen. Only rows below
+/// `transcript_end` are touched: the transcript stays.
+fn paint_anchored(out: &mut String, anchored: &[String], rows: usize, transcript_end: usize) {
+    let room = rows.saturating_sub(transcript_end);
+    let tail = &anchored[anchored.len().saturating_sub(room)..];
+    for (index, line) in tail.iter().enumerate().rev() {
+        out.push_str(&format!("\x1b[{};1H{line}\x1b[K", rows - tail.len() + index + 1));
+    }
+}
+
 #[derive(Default)]
 struct Frame {
     pinned: super::pinned_prompt::PinnedPrompt,
@@ -2074,21 +2086,33 @@ impl Frame {
         Ok(handled)
     }
 
-    /// Writes the queued transcript lines from the frame's first row, after
-    /// clearing the old frame, and moves the frame below them.
-    fn write_logs(&mut self, out: &mut String, rows: usize) {
+    /// Writes the queued transcript lines from the frame's first row over
+    /// the old frame and moves the frame below them. Each row is overwritten
+    /// and its tail erased, never blanked first: a slow link that splits the
+    /// write must not show the input box and status line missing. Every
+    /// caller rewrites the rows below, down to the bottom, after this.
+    /// Writes the queued log lines into the transcript, leaving `reserve`
+    /// rows below for the frame. When a line has no room, the screen scrolls
+    /// first and `anchored`, the status line and input box, is put straight
+    /// back on the bottom rows, so a log line never overwrites the box.
+    fn write_logs(&mut self, out: &mut String, rows: usize, anchored: &[String], reserve: usize) {
         let Some(top) = self.top else { return; };
         if self.logs.is_empty() {
             return;
         }
-        out.push_str(&format!("\x1b[{};1H\x1b[J", top + 1));
+        let box_top = rows.saturating_sub(reserve.max(anchored.len()));
         let mut row = top as usize;
         for (text, height) in self.logs.drain(..) {
-            out.push_str(&text);
-            out.push_str("\r\n");
+            while row > 0 && row + height > box_top {
+                out.push_str(&format!("\x1b[{rows};1H\r\n"));
+                row -= 1;
+                paint_anchored(out, anchored, rows, row);
+            }
+            out.push_str(&format!("\x1b[{};1H", row + 1));
+            out.push_str(&text.replace("\r\n", "\x1b[K\r\n"));
+            out.push_str("\x1b[K");
             row += height;
         }
-        // Lines written past the bottom row scrolled the screen.
         self.top = Some(row.min(rows.saturating_sub(1)) as u16);
         self.lines.clear();
     }
@@ -2100,7 +2124,7 @@ impl Frame {
         if self.top.is_none() && !self.logs.is_empty() {
             self.top = Some(crate::terminal::cursor_position().map_or(0, |(_, row)| row));
         }
-        self.write_logs(&mut out, rows);
+        self.write_logs(&mut out, rows, &[], 0);
         if let (Some(top), false) = (self.top, self.lines.is_empty()) {
             out.push_str(&format!("\x1b[{};1H\x1b[J", top + 1));
         }
@@ -2140,23 +2164,20 @@ impl Frame {
         }
         let input_box = self.lines[self.lines.len() - box_height..].to_vec();
         let mut out = std::mem::take(&mut self.pending);
-        self.write_logs(&mut out, rows);
-        let mut top = self.top.unwrap_or(0) as usize;
         // The prompt writes a separator row only when the transcript does not
         // already end with a blank row, plus its own reserved blank row above the box.
         let height = usize::from(self.scrollback.needs_separator()) + 1 + input_box.len();
-        if top + height > rows {
-            out.push_str(&format!("\x1b[{rows};1H"));
-            for _ in 0..top + height - rows {
-                out.push_str("\r\n");
-            }
-            top = rows - height;
+        self.write_logs(&mut out, rows, &input_box, height);
+        let mut top = self.top.unwrap_or(0) as usize;
+        let scrolls = (top + height).saturating_sub(rows);
+        for step in 0..scrolls {
+            out.push_str(&format!("\x1b[{rows};1H\r\n"));
+            paint_anchored(&mut out, &input_box, rows, top - step - 1);
         }
+        top -= scrolls;
+        paint_anchored(&mut out, &input_box, rows, top);
         for row in top..rows - input_box.len() {
             out.push_str(&format!("\x1b[{};1H\x1b[K", row + 1));
-        }
-        for (index, line) in input_box.iter().enumerate() {
-            out.push_str(&format!("\x1b[{};1H{line}\x1b[K", rows - input_box.len() + index + 1));
         }
         out.push_str(&format!("\x1b[{};1H\x1b[?25h", top + 1));
         self.lines.clear();
@@ -2293,7 +2314,6 @@ impl Frame {
                     return block;
                 }
                 self.logs.clear();
-                self.pending = format!("\x1b[{};1H\x1b[J", start + 1);
                 self.lines.clear();
                 self.top = Some(start);
                 self.logs.extend(lines);
@@ -2309,7 +2329,6 @@ impl Frame {
             return false;
         };
         self.logs.clear();
-        self.pending = format!("\x1b[{};1H\x1b[J", start + 1);
         self.lines.clear();
         self.top = Some(start);
         for line in lines {
@@ -2343,13 +2362,10 @@ impl Frame {
             }
             if handed_off && self.size == (0, 0) {
                 let top = self.top.unwrap_or(0).min(rows.saturating_sub(1) as u16) as usize;
-                let log_rows: usize = self.logs.iter().map(|(_, height)| height).sum();
-                let lift = (top + log_rows + lines.len()).saturating_sub(rows).min(top);
-                // Clear the retained idle box only before scrolling up so it
-                // never enters scrollback; otherwise overwrite in place.
-                if lift > 0 {
-                    out.push_str(&format!("\x1b[{};1H\x1b[J", top + 1));
-                }
+                // The retained idle box is overwritten in place, never blanked
+                // first: scrolling up keeps it on screen (the scroll below
+                // repaints it on the bottom rows), and the rows above `top`
+                // that scroll out are transcript.
                 self.top = Some(top as u16);
                 self.lines.clear();
             } else {
@@ -2365,33 +2381,37 @@ impl Frame {
         // right before each scroll, so the first scroll comes before any
         // change and every later one after putting the status line and input
         // box back on their final rows: no flush shows them moved or missing.
-        let log_rows: usize = self.logs.iter().map(|(_, height)| height).sum();
-        if let Some(top) = self.top.map(usize::from) {
-            let lift = (top + log_rows + lines.len()).saturating_sub(rows).min(top);
+        let anchored: Vec<String> = {
             let anchored = &lines[content_rows.min(lines.len())..];
-            let anchored = &anchored[anchored.len().saturating_sub(rows)..];
+            anchored[anchored.len().saturating_sub(rows)..].to_vec()
+        };
+        self.write_logs(&mut out, rows, &anchored, lines.len());
+        if let Some(top) = self.top.map(usize::from) {
+            let lift = (top + lines.len()).saturating_sub(rows).min(top);
             for step in 0..lift {
-                // Only over rows the transcript has already scrolled out of.
-                if step > 0 && rows - anchored.len() >= top - step {
-                    for (index, line) in anchored.iter().enumerate() {
-                        out.push_str(&format!("\x1b[{};1H{line}\x1b[K", rows - anchored.len() + index + 1));
-                    }
+                // The first scroll also follows a frame already on the bottom
+                // rows (a handed-off idle box), which must not leave them.
+                if step > 0 || handed_off {
+                    paint_anchored(&mut out, &anchored, rows, top - step);
                 }
                 out.push_str(&format!("\x1b[{rows};1H\r\n"));
             }
             if lift > 0 {
+                // Put the status line and input box straight back on the
+                // bottom rows before the transcript lines are written.
+                paint_anchored(&mut out, &anchored, rows, top - lift);
                 self.top = Some((top - lift) as u16);
                 self.lines.clear();
             }
         }
-        self.write_logs(&mut out, rows);
         let mut top = self.top.unwrap_or(0) as usize;
         let mut repaint = self.lines.is_empty();
         if top + lines.len() > rows {
-            // The frame grew past the bottom: the transcript scrolls up.
-            out.push_str(&format!("\x1b[{rows};1H"));
-            for _ in 0..top + lines.len() - rows {
-                out.push_str("\r\n");
+            // The frame grew past the bottom: the transcript scrolls up, and
+            // the input box returns to the bottom rows after each line.
+            for step in 0..top + lines.len() - rows {
+                out.push_str(&format!("\x1b[{rows};1H\r\n"));
+                paint_anchored(&mut out, &anchored, rows, top.saturating_sub(step + 1));
             }
             top = rows.saturating_sub(lines.len());
             repaint = true;
@@ -2412,7 +2432,10 @@ impl Frame {
         input_row += padding;
         self.content_bottom =
             (padding > 0).then_some((top + content_rows + padding - 1) as u16);
-        for (index, line) in lines.iter().enumerate() {
+        // Bottom row first: the input box is drawn before any row above it
+        // changes, so a terminal that shows a frame half-written never shows
+        // the box missing.
+        for (index, line) in lines.iter().enumerate().rev() {
             if !repaint && self.lines.get(index) == Some(line) {
                 continue;
             }
@@ -4917,6 +4940,98 @@ mod tests {
             !after[..6].iter().any(|row| row.contains("OLD_FOOTER")),
             "old handoff footer must not leak into transcript: {after:?}"
         );
+    }
+
+    /// Feeds `output` one byte at a time, as a slow link may deliver it,
+    /// and fails if any intermediate screen lacks the input box or the
+    /// status line on the bottom rows.
+    fn assert_box_never_missing(terminal: &mut vt100::Parser, output: &str) {
+        let rows = terminal.screen().size().0 as usize;
+        for (index, byte) in output.as_bytes().iter().enumerate() {
+            terminal.process(&[*byte]);
+            let shown = screen(terminal);
+            let bottom = &shown[rows.saturating_sub(6)..];
+            assert!(
+                bottom.iter().any(|row| row.contains("> draft"))
+                    && bottom.iter().any(|row| row.contains("footer")),
+                "input box or status line missing after byte {index} of {output:?}: {shown:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn logged_lines_never_blank_the_input_box() {
+        let mut terminal = vt100::Parser::new(20, 80, 200);
+        let mut frame = Frame::default();
+        place(&mut frame, &mut terminal, &["", "live"], "working", 0);
+        // A short screen, then one that scrolls the transcript.
+        for count in [1, 3, 25] {
+            for index in 0..count {
+                frame.log_rendered(&format!("line {count}-{index}"));
+            }
+            let mut lines = vec![String::new(), "live".to_owned()];
+            lines.extend(composer("working"));
+            let input_row = lines.len() - 3;
+            let output = frame.place(lines, 2, input_row, 2, (80, 20), &mut || 0).unwrap();
+            assert!(!output.contains("\x1b[J"), "{output:?}");
+            assert_box_never_missing(&mut terminal, &output);
+        }
+        assert!(screen(&terminal).iter().any(|row| row == "line 25-24"));
+    }
+
+    #[test]
+    fn a_finished_turn_hands_off_without_blanking_the_input_box() {
+        let rows = 20usize;
+        let mut terminal = vt100::Parser::new(rows as u16, 80, 200);
+        let mut frame = Frame::default();
+        place(&mut frame, &mut terminal, &["", "streaming reply"], "working", 0);
+        frame.log_rendered("\u{25cf} The final reply");
+        frame.log_rendered("");
+        frame.log_rendered("\u{273b} Worked for 2s");
+        frame.input_box = true;
+        let (output, _) = frame.hand_off_output(rows).unwrap();
+        assert!(!output.contains("\x1b[J"), "{output:?}");
+        assert_box_never_missing(&mut terminal, &output);
+        assert!(screen(&terminal).iter().any(|row| row == "\u{273b} Worked for 2s"));
+    }
+
+    #[test]
+    fn a_replaced_tool_result_redraws_without_blanking_the_input_box() {
+        let mut terminal = vt100::Parser::new(20, 80, 200);
+        let mut frame = Frame::default();
+        place(&mut frame, &mut terminal, &[], "working", 0);
+        let header = change_view::muted("Read(a.rs)");
+        let block = frame.log_block(vec![header.clone()], vec![header.clone()]);
+        frame.tool_blocks.insert("call".into(), block);
+        place(&mut frame, &mut terminal, &[], "working", 0);
+        let done = change_view::muted("Read 3 lines");
+        frame.finish_tool_block("call", vec![done.clone()], vec![done]);
+        let lines = composer("working");
+        let input_row = lines.len() - 3;
+        let output = frame.place(lines, 0, input_row, 2, (80, 20), &mut || 0).unwrap();
+        assert!(!output.contains("\x1b[J"), "{output:?}");
+        assert_box_never_missing(&mut terminal, &output);
+    }
+
+    #[test]
+    fn a_full_screen_takeover_scrolls_without_blanking_the_input_box() {
+        let mut terminal = vt100::Parser::new(14, 80, 200);
+        for index in 0..10 {
+            terminal.process(format!("transcript {index}\r\n").as_bytes());
+        }
+        // The idle prompt left its box on the bottom rows.
+        terminal.process(b"\x1b[11;1Hrule\x1b[12;1H> draft\x1b[13;1Hrule\x1b[14;1Hfooter");
+        let mut frame = Frame { top: Some(10), handed_off: true, aligned: true, ..Frame::default() };
+        let lines = composer("working");
+        let input_row = lines.len() - 3;
+        let output = frame
+            .place(lines, 0, input_row, 2, (80, 14), &mut || panic!("no cursor query on takeover"))
+            .unwrap();
+        assert!(!output.contains("\x1b[J"), "{output:?}");
+        assert_box_never_missing(&mut terminal, &output);
+        let after = screen(&terminal);
+        assert_eq!(after[5], "transcript 9");
+        assert_eq!(after[13], "footer");
     }
 
     #[test]

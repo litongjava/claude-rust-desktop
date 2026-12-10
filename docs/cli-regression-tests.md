@@ -237,6 +237,7 @@ cargo test --locked -p deepseek-code-cli --test worker_sessions prompt_submit_st
 2. 首轮按 `Enter` 提交后（模型响应门控延迟期间），不擦除底部输入框，不产生一行下移；工作态状态行直接出现在输入框上方，且带有初始模型标签。
 3. 首轮流式回复完成并交棒回空闲态、以及第二轮提交并在请求门控期按 `Esc` 取消期间，底部输入框边框与 footer 始终停留在同一组屏幕行，且请求期 `Esc` 可正常中断并返回空闲态。
 4. 满屏状态下提交与接管不会把旧输入框/旧 footer 滚进 transcript。
+5. 网络很差、终端又不支持同步输出（DEC 2026，例如 Xshell、FinalShell、macOS Terminal）时，SSH 会把一帧拆成多个包，终端会显示半写的帧。因此空闲输入框和运行中的帧都不能先擦除再重画：原地覆盖；滚屏后立刻把输入框和状态栏从底行往上画回；日志行只写在输入框上方。`terminal::live` 与 `terminal::input::editor` 中名称含 `without_blanking` / `never_blank` / `keeps_the_box_on_screen` 的用例把输出逐字节送入 vt100，每个字节后都检查输入框和状态栏仍在底部。真实进程验收：用慢速 mock（响应头延迟 3 秒，块间隔 0.4 秒）跑三轮，strace 记录 dcl 的全部写入，再用 pyte 逐字节回放并忽略 `?2026h/l`，输入框或状态栏缺失的写入应为 0。2026-12-10 Linux 结果为 0（修复前回合开始、回合结束、空闲接管与空闲重绘都有缺失）；脚本在开发目录 `runs/live-flicker/`（`slow_mock.py`、`record.py`、`dcl-strace.sh`、`replay.py --no-sync`）。macOS 与 Windows ConPTY 未运行。
 
 **普通可写回合的 Todos**：运行中先用 `TodoWrite` 写入一项进行中和一项待办，再把两项都标为完成。不按键时，计数标题和 `[~]` / `[ ]` / `[x]` 编号行须紧挨活动进度行上方；`Ctrl+T` 可临时收起运行中的预览。只要有一项未完成，清单就保留已完成项。最后一项完成后，无需再写 `[]`：活动行和本回合结束页脚上方均不再显示清单，`TodoRead` 返回空数组。`--resume` 后清单仍为空，历史 `Update Todos` 调用保留原记录。恢复旧版保存的全完成清单也应得到相同结果：旧页脚不显示清单，`TodoRead` 返回空数组，不需要重新写入。
 
