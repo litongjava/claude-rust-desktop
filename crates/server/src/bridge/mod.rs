@@ -66,6 +66,16 @@ pub fn local_endpoint() -> Option<(u16, String)> {
     LOCAL_ENDPOINT.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
+/// A confined account's workspace, used when a request names no directory so
+/// that commands do not start in the server's own directory.
+fn confined_cwd() -> Option<String> {
+    deepseek_code_core::runtime::confined_workspace().map(|dir| dir.to_string_lossy().into_owned())
+}
+
+fn request_cwd(cwd: Option<String>) -> String {
+    cwd.or_else(confined_cwd).unwrap_or_else(|| ".".to_string())
+}
+
 pub fn set_sse_content_type(response: &mut axum::response::Response) {
     if let Ok(header_value) = SSE_CONTENT_TYPE.parse::<axum::http::HeaderValue>() {
         response.headers_mut().insert(CONTENT_TYPE, header_value);
@@ -401,7 +411,8 @@ impl BridgeServer {
             analytics_store: self.analytics_store.clone(),
             context_manager: self.context_manager.clone(),
             git_integration: Arc::new(GitIntegration::new(
-                std::env::current_dir().unwrap_or_default(),
+                deepseek_code_core::runtime::confined_workspace()
+                    .unwrap_or_else(|| std::env::current_dir().unwrap_or_default()),
             )),
             permission_manager: self.permission_manager.clone(),
             generation_runs: Arc::default(),
@@ -693,7 +704,7 @@ struct WorkspaceConfig {
 }
 
 async fn workspace_config_get() -> Json<WorkspaceConfig> {
-    let default_dir = dirs::home_dir()
+    let default_dir = deepseek_code_core::runtime::default_project_dir()
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|| ".".to_string());
     Json(WorkspaceConfig { default_dir })
@@ -907,7 +918,7 @@ async fn costs_usage_handler(State(state): State<AppState>) -> impl IntoResponse
 async fn tools_handler(
     Json(req): Json<ToolRequest>,
 ) -> Result<Json<serde_json::Value>, StatusCode> {
-    let cwd = req.cwd.clone().unwrap_or_else(|| ".".to_string());
+    let cwd = request_cwd(req.cwd.clone());
     let name = req.name.clone();
     let input = req.input.clone();
 
@@ -928,7 +939,7 @@ async fn tool_execute_handler(
     crate::metrics::TOOL_CALLS_TOTAL.inc();
     let _tool_timer = crate::metrics::TOOL_CALL_DURATION.start_timer();
 
-    let cwd = req.cwd.clone().unwrap_or_else(|| ".".to_string());
+    let cwd = request_cwd(req.cwd.clone());
     let name = req.name.clone();
     let name_log = name.clone();
     let input_log = serde_json::to_string(&req.input).unwrap_or_default();
@@ -1598,7 +1609,7 @@ pub struct SpawnRequest {
 async fn engine_spawn_handler(State(state): State<AppState>, Json(req): Json<SpawnRequest>) -> Result<Json<serde_json::Value>, StatusCode> {
     let pool = state.engine_pool.clone();
     let mut pool_guard: tokio::sync::MutexGuard<'_, EnginePool> = pool.lock().await;
-    match pool_guard.spawn_engine(&req.conv_id, &req.model, req.cwd).await {
+    match pool_guard.spawn_engine(&req.conv_id, &req.model, req.cwd.or_else(confined_cwd)).await {
         Ok(handle) => Ok(Json(serde_json::json!({
             "ok": true,
             "conv_id": handle.conv_id,
@@ -1762,7 +1773,7 @@ async fn terminal_create(State(state): State<AppState>, Json(req): Json<Terminal
         Ok(root) => root,
         Err(error) => return terminal_error(anyhow::anyhow!(error)),
     };
-    match manager.create_configured_session(req.cwd, req.shell, &root).await {
+    match manager.create_configured_session(req.cwd.or_else(confined_cwd), req.shell, &root).await {
         Ok(session) => (StatusCode::OK, Json(serde_json::to_value(session).unwrap_or_default())),
         Err(error) => terminal_error(error),
     }
@@ -1856,7 +1867,7 @@ async fn process_spawn(State(state): State<AppState>, Json(req): Json<ProcessSpa
     // Bug #12 fix: ProcessManager is internally thread-safe (Arc<Mutex<HashMap>>),
     // so we don't need to hold the outer MutexGuard during the async spawn.
     let manager = process_manager.lock().await;
-    match manager.spawn(&req.command, req.cwd.as_deref(), req.env_vars).await {
+    match manager.spawn(&req.command, req.cwd.or_else(confined_cwd).as_deref(), req.env_vars).await {
         Ok(info) => Json(serde_json::to_value(info).unwrap_or_default()),
         Err(e) => Json(serde_json::json!({ "error": format!("{}", e) })),
     }
@@ -2749,7 +2760,7 @@ fn build_tree(dir_path: &str, max_depth: u32, visited: &mut Vec<String>) -> Resu
 /// the blocking pool so a deep listing does not stall other requests.
 async fn fs_tree(Query(query): Query<FsPathQuery>) -> Result<Json<serde_json::Value>, StatusCode> {
     let path = query.path.unwrap_or_else(|| {
-        dirs::home_dir()
+        deepseek_code_core::runtime::default_project_dir()
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_else(|| ".".to_string())
     });

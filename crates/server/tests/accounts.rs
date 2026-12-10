@@ -260,3 +260,68 @@ async fn key_login_can_be_hidden_without_locking_out_api_clients() {
     let (status, _) = call(&app, "GET", "/api/conversations", Some(KEY), None).await;
     assert_eq!(status, StatusCode::OK);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn accounts_stay_in_their_workspace_but_the_owner_does_not() {
+    let root = tempfile::tempdir().unwrap();
+    let app = server(root.path(), true);
+    let (bob, bob_user) = register(&app, "bob").await;
+    let workspace = root
+        .path()
+        .join("users")
+        .join(bob_user["id"].as_str().unwrap())
+        .join("workspace");
+
+    for path in ["/etc", "~/.ssh", "../../..", "%2Fetc"] {
+        let (status, body) = call(
+            &app,
+            "GET",
+            &format!("/api/filesystem/tree?path={path}"),
+            Some(&bob),
+            None,
+        )
+        .await;
+        let expected = if path == "%2Fetc" { "/etc" } else { path };
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {body}");
+        assert_eq!(body["code"], "outside_workspace");
+        assert!(body["error"].as_str().unwrap().starts_with(expected));
+    }
+    // Paths in JSON bodies are checked too, at any depth.
+    let (status, body) = call(
+        &app,
+        "POST",
+        "/api/terminal/create",
+        Some(&bob),
+        Some(json!({"cwd": "/tmp"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    std::fs::write(workspace.join("notes.md"), "hi").unwrap();
+    let (status, body) = call(&app, "GET", "/api/filesystem/tree", Some(&bob), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        body.to_string().contains("notes.md"),
+        "the default listing is the workspace: {body}"
+    );
+    let inside = workspace.join("notes.md");
+    let (status, _) = call(
+        &app,
+        "GET",
+        &format!(
+            "/api/filesystem/tree?path={}",
+            inside.parent().unwrap().display()
+        ),
+        Some(&bob),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let elsewhere = tempfile::tempdir().unwrap();
+    let query = format!("/api/filesystem/tree?path={}", elsewhere.path().display());
+    let (status, _) = call(&app, "GET", &query, Some(&bob), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = call(&app, "GET", &query, Some(KEY), None).await;
+    assert_eq!(status, StatusCode::OK, "the owner is not confined");
+}

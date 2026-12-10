@@ -44,7 +44,7 @@ pub struct AccountsOptions {
 
 /// The Bridge API of one account.
 struct Tenant {
-    data_dir: PathBuf,
+    scope: deepseek_code_core::runtime::AccountScope,
     runtime: tokio::runtime::Handle,
     router: Router,
 }
@@ -132,10 +132,18 @@ impl AccountsHost {
         None
     }
 
-    fn data_dir(&self, identity: &Identity) -> PathBuf {
+    /// The owner keeps the server's data and is not confined; an account
+    /// gets its own directory and stays in its workspace.
+    fn scope(&self, identity: &Identity) -> deepseek_code_core::runtime::AccountScope {
         match identity {
-            Identity::Owner => self.options.root.clone(),
-            Identity::User(user) => self.users.user_dir(&user.id),
+            Identity::Owner => deepseek_code_core::runtime::AccountScope {
+                data_dir: self.options.root.clone(),
+                confined: false,
+            },
+            Identity::User(user) => deepseek_code_core::runtime::AccountScope {
+                data_dir: self.users.user_dir(&user.id),
+                confined: true,
+            },
         }
     }
 
@@ -147,7 +155,7 @@ impl AccountsHost {
         }
         let tenant = Arc::new(
             build_tenant(
-                self.data_dir(identity),
+                self.scope(identity),
                 self.options.https,
                 self.options.permissions,
             )
@@ -162,23 +170,24 @@ impl AccountsHost {
 /// server: the runtime is leaked because dropping one inside another runtime
 /// panics, and accounts are few.
 async fn build_tenant(
-    data_dir: PathBuf,
+    scope: deepseek_code_core::runtime::AccountScope,
     https: bool,
     permissions: crate::launch_permissions::LaunchPermissions,
 ) -> anyhow::Result<Tenant> {
-    std::fs::create_dir_all(&data_dir)?;
-    let bound = data_dir.clone();
+    std::fs::create_dir_all(&scope.data_dir)?;
+    std::fs::create_dir_all(scope.workspace())?;
+    let bound = scope.clone();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .worker_threads(4)
         .thread_stack_size(crate::WORKER_STACK_SIZE)
         .thread_name("dc-account")
         .on_thread_start(move || {
-            deepseek_code_core::runtime::bind_thread_data_dir(Some(bound.clone()))
+            deepseek_code_core::runtime::bind_thread_account_scope(Some(bound.clone()))
         })
         .build()?;
     let runtime: &'static tokio::runtime::Runtime = Box::leak(Box::new(runtime));
-    let dir = data_dir.clone();
+    let dir = scope.data_dir.clone();
     let router = runtime
         .spawn(async move {
             let paths = deepseek_code_core::runtime::RuntimePaths::new(dir.clone())?;
@@ -197,7 +206,7 @@ async fn build_tenant(
         })
         .await??;
     Ok(Tenant {
-        data_dir,
+        scope,
         runtime: runtime.handle().clone(),
         router,
     })
@@ -260,9 +269,17 @@ async fn dispatch(State(host): State<Host>, request: Request) -> Response {
             );
         }
     };
+    let request = if tenant.scope.confined {
+        match confine(&tenant.scope, request).await {
+            Ok(request) => request,
+            Err(response) => return response,
+        }
+    } else {
+        request
+    };
     let router = tenant.router.clone();
-    let scope = tenant.data_dir.clone();
-    let run = deepseek_code_core::runtime::with_data_dir(scope, async move {
+    let scope = tenant.scope.clone();
+    let run = deepseek_code_core::runtime::with_account_scope(scope, async move {
         router.oneshot(request).await.into_response()
     });
     match tenant.runtime.spawn(run).await {
@@ -272,6 +289,165 @@ async fn dispatch(State(host): State<Host>, request: Request) -> Response {
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
     }
+}
+
+/// Request fields that name a file or directory on the server.
+const PATH_FIELDS: &[&str] = &[
+    "path",
+    "paths",
+    "cwd",
+    "dir",
+    "directory",
+    "root",
+    "workspace",
+    "workspace_path",
+    "workspacePath",
+    "working_dir",
+    "workingDir",
+    "project_path",
+    "projectPath",
+    "repo_path",
+    "repoPath",
+    "file_path",
+    "filePath",
+    "file",
+    "files",
+    "target",
+    "destination",
+    "dest",
+    "source",
+    "folder",
+    "base",
+    "location",
+];
+
+/// JSON bodies larger than this are not inspected; none of the requests that
+/// carry paths come close.
+const MAX_INSPECTED_BODY: usize = 32 * 1024 * 1024;
+
+/// Refuses a confined account's request when a path it names leaves the
+/// account's workspace and data directory.
+async fn confine(
+    scope: &deepseek_code_core::runtime::AccountScope,
+    request: Request,
+) -> Result<Request, Response> {
+    let outside = |value: &str| -> Option<String> {
+        let path = path_value(value, &scope.workspace())?;
+        let allowed = deepseek_code_core::runtime::with_scope_sync(scope.clone(), || {
+            deepseek_code_core::runtime::account_allows(&path)
+        });
+        (!allowed).then(|| value.to_owned())
+    };
+    let refuse = |value: String| {
+        failure(
+            StatusCode::FORBIDDEN,
+            "outside_workspace",
+            &format!(
+                "{value} is outside your workspace; on this server your projects live in {}",
+                scope.workspace().display()
+            ),
+        )
+    };
+    if let Some(query) = request.uri().query() {
+        for (key, value) in form_urlencoded_pairs(query) {
+            if PATH_FIELDS.contains(&key.as_str()) {
+                if let Some(value) = outside(&value) {
+                    return Err(refuse(value));
+                }
+            }
+        }
+    }
+    let is_json = request
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| value.starts_with("application/json"));
+    if !is_json {
+        return Ok(request);
+    }
+    let (parts, body) = request.into_parts();
+    let bytes = axum::body::to_bytes(body, MAX_INSPECTED_BODY)
+        .await
+        .map_err(|_| {
+            failure(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "body_too_large",
+                "Request body is too large",
+            )
+        })?;
+    if let Ok(json) = serde_json::from_slice::<Value>(&bytes) {
+        let mut found = None;
+        find_paths(&json, &mut |value| {
+            if found.is_none() {
+                found = outside(value);
+            }
+        });
+        if let Some(value) = found {
+            return Err(refuse(value));
+        }
+    }
+    Ok(Request::from_parts(parts, Body::from(bytes)))
+}
+
+/// Calls `visit` with every string under a path field, at any depth.
+fn find_paths(value: &Value, visit: &mut impl FnMut(&str)) {
+    match value {
+        Value::Object(map) => {
+            for (key, value) in map {
+                if PATH_FIELDS.contains(&key.as_str()) {
+                    match value {
+                        Value::String(text) => visit(text),
+                        Value::Array(items) => {
+                            items.iter().filter_map(Value::as_str).for_each(&mut *visit)
+                        }
+                        _ => {}
+                    }
+                }
+                find_paths(value, visit);
+            }
+        }
+        Value::Array(items) => items.iter().for_each(|item| find_paths(item, visit)),
+        _ => {}
+    }
+}
+
+/// The filesystem path a request value names, if it names one that could
+/// leave the workspace: absolute, home-relative or climbing with `..`.
+fn path_value(value: &str, workspace: &Path) -> Option<PathBuf> {
+    let value = value.trim();
+    if value.is_empty() || value.contains("://") {
+        return None;
+    }
+    if let Some(rest) = value.strip_prefix('~') {
+        let home = dirs::home_dir()?;
+        return Some(home.join(rest.trim_start_matches(['/', '\\'])));
+    }
+    let path = Path::new(value);
+    if path.is_absolute()
+        || value.starts_with('\\')
+        || value.get(1..3).is_some_and(|s| s.starts_with(":"))
+    {
+        return Some(path.to_path_buf());
+    }
+    path.components()
+        .any(|part| matches!(part, std::path::Component::ParentDir))
+        .then(|| workspace.join(path))
+}
+
+fn form_urlencoded_pairs(query: &str) -> Vec<(String, String)> {
+    query
+        .split('&')
+        .map(|pair| {
+            let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+            let decode = |text: &str| {
+                let text = text.replace('+', " ");
+                urlencoding::decode(&text)
+                    .map(|decoded| decoded.into_owned())
+                    .unwrap_or(text)
+            };
+            (decode(key), decode(value))
+        })
+        .collect()
 }
 
 async fn serve_static(static_dir: &Path, request: Request) -> Response {

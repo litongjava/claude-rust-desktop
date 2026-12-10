@@ -34,39 +34,127 @@ pub const DATA_DIR_NAME: &str = ".deepseek-code";
 /// Explicit data directory override.
 pub const DATA_DIR_ENV: &str = "DEEPSEEK_CODE_DATA_DIR";
 
-tokio::task_local! {
-    /// The data directory of the account a request or engine runs for. A
-    /// multi-user server serves each account from its own directory, so code
-    /// that looks the directory up instead of receiving it must see that
-    /// account's directory, never the server's.
-    static SCOPED_DATA_DIR: PathBuf;
+/// The account a request or engine runs for on a multi-user server. Each
+/// account is served from its own data directory, so code that looks the
+/// directory up instead of receiving it must see that account's directory,
+/// never the server's.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountScope {
+    pub data_dir: PathBuf,
+    /// Files may only be read or written inside the account's workspace
+    /// ([`AccountScope::workspace`]) and data directory.
+    pub confined: bool,
 }
 
-/// Runs `future` with [`resolve_default_data_dir`] answering `data_dir`.
-pub async fn with_data_dir<F: std::future::Future>(data_dir: PathBuf, future: F) -> F::Output {
-    SCOPED_DATA_DIR.scope(data_dir, future).await
+impl AccountScope {
+    /// Where the account's projects live.
+    pub fn workspace(&self) -> PathBuf {
+        self.data_dir.join("workspace")
+    }
+}
+
+tokio::task_local! {
+    static SCOPE: AccountScope;
 }
 
 std::thread_local! {
-    static THREAD_DATA_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+    static THREAD_SCOPE: std::cell::RefCell<Option<AccountScope>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Binds this thread to an account's data directory. A multi-user server
-/// gives each account its own runtime and binds every thread of it, so tasks
-/// spawned from a request keep that account's directory.
-pub fn bind_thread_data_dir(data_dir: Option<PathBuf>) {
-    THREAD_DATA_DIR.with(|slot| *slot.borrow_mut() = data_dir);
+/// Runs `future` inside `scope`.
+pub async fn with_account_scope<F: std::future::Future>(scope: AccountScope, future: F) -> F::Output {
+    SCOPE.scope(scope, future).await
+}
+
+/// Runs `work` on this thread as `scope`, restoring the previous binding.
+pub fn with_scope_sync<T>(scope: AccountScope, work: impl FnOnce() -> T) -> T {
+    let previous = THREAD_SCOPE.with(|slot| slot.replace(Some(scope)));
+    let result = work();
+    THREAD_SCOPE.with(|slot| *slot.borrow_mut() = previous);
+    result
+}
+
+/// Where a session starts when the client names no directory: a confined
+/// account's workspace, else the home directory.
+pub fn default_project_dir() -> Option<PathBuf> {
+    confined_workspace().or_else(dirs::home_dir)
+}
+
+/// Binds this thread to an account. A multi-user server gives each account
+/// its own runtime and binds every thread of it, so tasks spawned from a
+/// request stay in that account.
+pub fn bind_thread_account_scope(scope: Option<AccountScope>) {
+    THREAD_SCOPE.with(|slot| *slot.borrow_mut() = scope);
+}
+
+/// The account the current code runs for, if any.
+pub fn account_scope() -> Option<AccountScope> {
+    SCOPE
+        .try_with(Clone::clone)
+        .ok()
+        .or_else(|| THREAD_SCOPE.with(|slot| slot.borrow().clone()))
 }
 
 /// The data directory of the current account scope, if any.
 pub fn scoped_data_dir() -> Option<PathBuf> {
-    SCOPED_DATA_DIR
-        .try_with(Clone::clone)
-        .ok()
-        .or_else(|| THREAD_DATA_DIR.with(|slot| slot.borrow().clone()))
+    account_scope().map(|scope| scope.data_dir)
 }
 
-/// The data directory: the current account scope ([`with_data_dir`]), else
+/// The directory a confined account must stay in, if the current one is.
+pub fn confined_workspace() -> Option<PathBuf> {
+    account_scope().filter(|scope| scope.confined).map(|scope| scope.workspace())
+}
+
+/// Resolves `path` (following symlinks, also for parts that do not exist yet).
+pub fn canonical_path(path: &std::path::Path) -> Option<PathBuf> {
+    if let Ok(found) = path.canonicalize() {
+        return Some(found);
+    }
+    let mut current = path.to_path_buf();
+    let mut suffix = PathBuf::new();
+    loop {
+        if let Ok(found) = current.canonicalize() {
+            return Some(found.join(suffix));
+        }
+        let name = current.file_name()?.to_owned();
+        if name == ".." {
+            return None;
+        }
+        suffix = PathBuf::from(name).join(suffix);
+        current = current.parent()?.to_path_buf();
+    }
+}
+
+/// Whether the current account may use `path`: always outside a confined
+/// account; inside one, only its workspace and data directory.
+pub fn account_allows(path: &std::path::Path) -> bool {
+    let Some(scope) = account_scope().filter(|scope| scope.confined) else {
+        return true;
+    };
+    let Some(path) = canonical_path(path) else {
+        return false;
+    };
+    [scope.workspace(), scope.data_dir.clone()]
+        .iter()
+        .filter_map(|root| {
+            let _ = std::fs::create_dir_all(root);
+            root.canonicalize().ok()
+        })
+        .any(|root| path.starts_with(root))
+}
+
+/// Fails with a message the user can act on when [`account_allows`] refuses.
+pub fn ensure_account_allows(path: &std::path::Path) -> Result<()> {
+    ensure!(
+        account_allows(path),
+        "{} is outside your workspace; on this server your projects live in {}",
+        path.display(),
+        confined_workspace().unwrap_or_default().display()
+    );
+    Ok(())
+}
+
+/// The data directory: the current account scope ([`AccountScope`]), else
 /// `DEEPSEEK_CODE_DATA_DIR` when set, else `~/.deepseek-code`.
 pub fn resolve_default_data_dir() -> Result<PathBuf> {
     if let Some(scoped) = scoped_data_dir() {
@@ -2158,5 +2246,38 @@ mod model_history_step_replay_tests {
             contents,
             vec!["first ask", "first reply", "deferred steer", "second reply"]
         );
+    }
+}
+
+#[cfg(test)]
+mod account_scope_tests {
+    use super::*;
+
+    #[test]
+    fn a_confined_account_reaches_only_its_workspace_and_data() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let scope = AccountScope {
+            data_dir: root.path().join("users").join("bob"),
+            confined: true,
+        };
+        std::fs::create_dir_all(scope.workspace()).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(outside.path(), scope.workspace().join("escape")).unwrap();
+        with_scope_sync(scope.clone(), || {
+            assert_eq!(resolve_default_data_dir().unwrap(), scope.data_dir);
+            assert!(account_allows(&scope.workspace().join("new/file.rs")));
+            assert!(account_allows(&scope.data_dir.join("config/config.json")));
+            assert!(!account_allows(outside.path()));
+            assert!(!account_allows(&scope.workspace().join("../../alice")));
+            #[cfg(unix)]
+            assert!(!account_allows(&scope.workspace().join("escape/secret")));
+            let error = crate::tools::resolve_path("/etc/hostname", &scope.workspace().to_string_lossy())
+                .unwrap_err();
+            assert!(error.to_string().contains("outside allowed directories"));
+        });
+        let owner = AccountScope { confined: false, ..scope };
+        with_scope_sync(owner, || assert!(account_allows(outside.path())));
+        assert!(account_scope().is_none(), "the binding ends with the closure");
     }
 }

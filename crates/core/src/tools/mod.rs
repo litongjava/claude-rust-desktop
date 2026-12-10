@@ -804,6 +804,11 @@ fn is_path_allowed(resolved_path: &Path, cwd: &str) -> bool {
             }
         }
     };
+    // A confined account (multi-user server) reaches only its own workspace
+    // and data, whatever the session's directory or added directories say.
+    if crate::runtime::confined_workspace().is_some() {
+        return crate::runtime::account_allows(&canonical);
+    }
     if path_scope::allows(&canonical) {
         return true;
     }
