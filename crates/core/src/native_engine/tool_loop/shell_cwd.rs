@@ -914,17 +914,12 @@ impl Drop for TurnShellCwdGuard {
 #[cfg(test)]
 mod shell_state_input_tests {
     use super::{
-        count_foreground_bash_calls, is_bash_coaching_note, read_shell_cwd_snapshot,
-        shell_state_input, try_claim_bash_hint, update_consecutive_single_bash_turns,
-        update_redundant_cd_cooldown, BashHintClaim, PendingToolCall, TurnShellCwdBatch,
-        TurnShellCwdGuard, BASH_HINT_CLAIMED, REDUNDANT_CD_HINT_COOLDOWN_CALLS,
+        count_foreground_bash_calls, read_shell_cwd_snapshot, shell_state_input, PendingToolCall,
+        TurnShellCwdBatch, TurnShellCwdGuard,
     };
     use crate::permissions::PermissionMode;
     use serde_json::json;
-    use std::sync::{
-        atomic::{AtomicUsize, Ordering},
-        Arc, Mutex,
-    };
+    use std::sync::{Arc, Mutex};
 
     #[test]
     fn shell_cwd_batch_snapshot_isolates_mid_turn_cd_and_commits_last_success() {
@@ -1074,102 +1069,6 @@ mod shell_state_input_tests {
     }
 
     #[test]
-    fn redundant_cd_cooldown_rate_limits_hints() {
-        let cooldown = AtomicUsize::new(0);
-        // Normal calls at 0 stay at 0 without underflowing.
-        update_redundant_cd_cooldown(&cooldown, false);
-        assert_eq!(cooldown.load(Ordering::Acquire), 0);
-
-        // Emitting a hint arms the cooldown.
-        update_redundant_cd_cooldown(&cooldown, true);
-        assert_eq!(
-            cooldown.load(Ordering::Acquire),
-            REDUNDANT_CD_HINT_COOLDOWN_CALLS
-        );
-
-        // Each subsequent unhinted call ticks the cooldown down until 0.
-        for expected in (0..REDUNDANT_CD_HINT_COOLDOWN_CALLS).rev() {
-            update_redundant_cd_cooldown(&cooldown, false);
-            assert_eq!(cooldown.load(Ordering::Acquire), expected);
-        }
-        update_redundant_cd_cooldown(&cooldown, false);
-        assert_eq!(cooldown.load(Ordering::Acquire), 0);
-    }
-
-    #[test]
-    fn combined_coaching_notes_trigger_cooldown_detection() {
-        let redundant_cd = format!(
-            "{}/repo; omit redundant leading 'cd'.",
-            crate::tools::REDUNDANT_CD_NOTE_PREFIX
-        );
-        let read_search = format!(
-            "{} tools in parallel instead of Bash cat/sed/grep.",
-            crate::tools::SHELL_READ_SEARCH_NOTE_PREFIX
-        );
-        let batch_bash = format!(
-            "{}; chain related shell commands with && or ; in one Bash call, or use parallel Read/Grep/Glob.",
-            crate::tools::BASH_BATCH_NOTE_PREFIX
-        );
-        let combined_cd_read = format!("{redundant_cd} {read_search}");
-        let combined_cd_batch = format!("{redundant_cd} {batch_bash}");
-
-        assert!(is_bash_coaching_note(&redundant_cd));
-        assert!(is_bash_coaching_note(&read_search));
-        assert!(is_bash_coaching_note(&batch_bash));
-        assert!(is_bash_coaching_note(&combined_cd_read));
-        assert!(is_bash_coaching_note(&combined_cd_batch));
-        assert!(!is_bash_coaching_note("Shell cwd was reset to /repo"));
-    }
-
-    #[test]
-    fn bash_hint_claim_is_atomic_for_parallel_batches() {
-        let cooldown = AtomicUsize::new(0);
-
-        // Only the first concurrent caller claims the slot; peers cannot stamp duplicate notes.
-        let first = BashHintClaim::try_acquire(&cooldown);
-        let second = BashHintClaim::try_acquire(&cooldown);
-        assert!(first.is_claimed());
-        assert!(!second.is_claimed());
-        assert_eq!(cooldown.load(Ordering::Acquire), BASH_HINT_CLAIMED);
-
-        // An unhinted peer finishing while the first is in flight must not corrupt the sentinel.
-        second.finish(false);
-        assert_eq!(cooldown.load(Ordering::Acquire), BASH_HINT_CLAIMED);
-
-        // Finishing without emitting a note releases the slot back to 0.
-        first.finish(false);
-        assert_eq!(cooldown.load(Ordering::Acquire), 0);
-
-        // Dropping an unfinished claim (error/cancel) also releases the slot back to 0.
-        {
-            let dropped = BashHintClaim::try_acquire(&cooldown);
-            assert!(dropped.is_claimed());
-            assert!(!try_claim_bash_hint(&cooldown));
-        }
-        assert_eq!(cooldown.load(Ordering::Acquire), 0);
-
-        // Finishing with a coaching note arms cooldown and blocks new claims until expired.
-        let hinted = BashHintClaim::try_acquire(&cooldown);
-        assert!(hinted.is_claimed());
-        hinted.finish(true);
-        assert_eq!(
-            cooldown.load(Ordering::Acquire),
-            REDUNDANT_CD_HINT_COOLDOWN_CALLS
-        );
-        assert!(!try_claim_bash_hint(&cooldown));
-
-        for _ in 0..REDUNDANT_CD_HINT_COOLDOWN_CALLS {
-            let peer = BashHintClaim::try_acquire(&cooldown);
-            assert!(!peer.is_claimed());
-            peer.finish(false);
-        }
-        assert_eq!(cooldown.load(Ordering::Acquire), 0);
-        let next = BashHintClaim::try_acquire(&cooldown);
-        assert!(next.is_claimed());
-        next.finish(false);
-    }
-
-    #[test]
     fn foreground_bash_batch_counter_excludes_background_and_other_tools() {
         let call = |name: &str, input: serde_json::Value| PendingToolCall {
             provider_id: "p".into(),
@@ -1190,44 +1089,6 @@ mod shell_state_input_tests {
         ];
         assert_eq!(count_foreground_bash_calls(&calls), 2);
         assert_eq!(count_foreground_bash_calls(&calls[..2]), 1);
-    }
-
-    #[test]
-    fn consecutive_single_bash_turns_arm_serial_hint_and_reset_on_other_turns() {
-        let call = |name: &str, input: serde_json::Value| PendingToolCall {
-            provider_id: "p".into(),
-            id: "i".into(),
-            name: name.into(),
-            input,
-            concurrent: true,
-        };
-        let counter = AtomicUsize::new(0);
-        let one_bash = vec![call("Bash", json!({"command": "cargo test"}))];
-        let one_read = vec![call("Read", json!({"file_path": "a.rs"}))];
-        let one_bg = vec![call(
-            "Bash",
-            json!({"command": "sleep 5", "run_in_background": true}),
-        )];
-        let two_tools = vec![
-            call("Bash", json!({"command": "git status"})),
-            call("Read", json!({"file_path": "a.rs"})),
-        ];
-
-        assert!(!update_consecutive_single_bash_turns(&counter, &one_bash));
-        assert!(update_consecutive_single_bash_turns(&counter, &one_bash));
-        assert!(update_consecutive_single_bash_turns(&counter, &one_bash));
-
-        // Any batched turn or non-foreground-Bash turn resets the streak.
-        assert!(!update_consecutive_single_bash_turns(&counter, &two_tools));
-        assert!(!update_consecutive_single_bash_turns(&counter, &one_bash));
-        assert!(!update_consecutive_single_bash_turns(&counter, &one_read));
-        assert!(!update_consecutive_single_bash_turns(&counter, &one_bash));
-        assert!(!update_consecutive_single_bash_turns(&counter, &one_bg));
-        assert!(!update_consecutive_single_bash_turns(&counter, &one_bash));
-        assert!(update_consecutive_single_bash_turns(&counter, &one_bash));
-        assert!(is_bash_coaching_note(
-            "Avoid serial single-Bash turns; chain related shell commands."
-        ));
     }
 
     #[test]

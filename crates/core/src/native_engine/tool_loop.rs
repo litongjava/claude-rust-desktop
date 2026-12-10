@@ -18,6 +18,9 @@ mod http_fetch;
 #[cfg(test)]
 #[path = "tests/permission_denied_tests.rs"]
 mod permission_denied_tests;
+#[cfg(test)]
+#[path = "tests/bash_coaching_reminder_tests.rs"]
+mod bash_coaching_reminder_tests;
 #[path = "pinned_shell.rs"]
 mod pinned_shell;
 #[path = "plan_tool.rs"]
@@ -222,25 +225,15 @@ pub struct ToolLoopExecutor {
     /// and again after compaction, so the model never loses track of it while
     /// unchanged subsequent calls stay free of repeated `cwd` lines.
     shell_cwd_needs_report: Arc<std::sync::atomic::AtomicBool>,
-    /// Cooldown (in foreground `Bash` calls) before emitting another redundant
-    /// leading-`cd` coaching note. Resets to 0 on compaction.
-    shell_redundant_cd_cooldown: Arc<std::sync::atomic::AtomicUsize>,
+    /// Shell directory of a foreground `Bash` call in the current turn that
+    /// began with a redundant `cd`; taken when the turn's reminder is built.
+    shell_redundant_cd: Arc<std::sync::Mutex<Option<String>>>,
     /// Per-category turn cooldowns for ephemeral `<system-reminder>` Bash
     /// coaching messages injected after tool results. Resets on compaction.
     bash_coaching: BashCoachingState,
     /// Tracks tool-calling turns since the last `TodoWrite` so an ephemeral
     /// `<system-reminder>` can prompt the model when saved todos go stale.
     todo_reminder: TodoReminderState,
-    /// True while executing a turn/batch containing 2+ foreground `Bash` calls
-    /// so the single call that claims the coaching-hint slot attaches the
-    /// multi-Bash batching hint.
-    shell_batch_bash_hint: Arc<std::sync::atomic::AtomicBool>,
-    /// Number of consecutive turns that emitted only a single foreground `Bash`
-    /// call. Reset on compaction or any other turn shape.
-    shell_consecutive_single_bash: Arc<std::sync::atomic::AtomicUsize>,
-    /// True while executing the 2nd+ consecutive single-`Bash` turn so the
-    /// coaching hint asks the model to chain related shell commands.
-    shell_serial_bash_hint: Arc<std::sync::atomic::AtomicBool>,
     /// Frozen starting shell `cwd` and deferred commit outcomes for a turn
     /// containing 2+ foreground `Bash` calls, preventing mid-turn `cd` writes
     /// from leaking into sibling calls emitted in the same assistant turn.

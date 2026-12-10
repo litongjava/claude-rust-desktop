@@ -883,22 +883,11 @@ fn same_directory(a: &str, b: &str) -> bool {
     }
 }
 
-/// Prefix of the one-line coaching note added to a foreground `Bash` result
-/// when the command starts with a redundant `cd` into the already-active cwd.
-pub(crate) const REDUNDANT_CD_NOTE_PREFIX: &str = "Bash already runs in ";
-
-/// Prefix of the one-line coaching note added to a foreground `Bash` result
-/// when the command only reads or searches files via shell utilities instead
-/// of using parallel `Read`/`Grep`/`Glob` tool calls.
-pub(crate) const SHELL_READ_SEARCH_NOTE_PREFIX: &str = "Use dedicated Read/Grep/Glob";
-
-/// Prefix of the one-line coaching note added to a foreground `Bash` result
-/// when a single turn splits work across multiple foreground `Bash` tool calls.
-pub(crate) const BASH_BATCH_NOTE_PREFIX: &str = "Avoid splitting multiple Bash calls in one turn";
-
-/// Prefix of the one-line coaching note added to a foreground `Bash` result
-/// when consecutive turns emit one foreground `Bash` call at a time.
-pub(crate) const SERIAL_BASH_NOTE_PREFIX: &str = "Avoid serial single-Bash turns";
+/// Internal field on an engine-run foreground `Bash` result naming the shell
+/// directory when the command began with a redundant `cd` into it. The tool
+/// loop removes it before the result is stored or shown and turns it into a
+/// separate `<system-reminder>`.
+pub(crate) const REDUNDANT_CD_FIELD: &str = "__redundant_cd";
 
 /// Returns true when `command` only uses shell read/search utilities (`cat`,
 /// `sed -n`, `head`, `tail`, `grep`, `rg`, `find`, `ls`, `wc`) — optionally
@@ -1170,7 +1159,7 @@ fn redundant_leading_cd_windows_and_git_bash_variants() {
 
 #[cfg(test)]
 #[tokio::test]
-async fn bash_subrepo_redundant_cd_emits_note_even_without_hint_flag() {
+async fn bash_marks_redundant_cd_without_a_note() {
     crate::config::OrchestrationConfig::init_global().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let workspace = dir.path().to_path_buf();
@@ -1180,7 +1169,17 @@ async fn bash_subrepo_redundant_cd_emits_note_even_without_hint_flag() {
     let subrepo_str = subrepo.to_str().unwrap();
     let state = workspace.join("cwd-state");
 
-    // At workspace root without __hint_redundant_cd, redundant cd stays quiet.
+    // Outside the engine (no cwd state) nothing is marked.
+    let direct = tool_bash_async(
+        serde_json::json!({"command": "cd . && echo ok", "shell": "bash"}),
+        workspace_str,
+    )
+    .await
+    .unwrap();
+    assert!(direct.get(REDUNDANT_CD_FIELD).is_none(), "{direct}");
+
+    // At the workspace root the redundant `cd .` is marked for the tool loop,
+    // and the result itself carries no coaching note.
     let at_root = tool_bash_async(
         serde_json::json!({
             "command": "cd . && echo ok",
@@ -1191,6 +1190,7 @@ async fn bash_subrepo_redundant_cd_emits_note_even_without_hint_flag() {
     )
     .await
     .unwrap();
+    assert!(at_root[REDUNDANT_CD_FIELD].is_string(), "{at_root}");
     assert!(at_root.get("note").is_none(), "{at_root}");
 
     // Move into sub-repo `HuLa` so persisted shell-cwd != workspace_root.
@@ -1205,13 +1205,13 @@ async fn bash_subrepo_redundant_cd_emits_note_even_without_hint_flag() {
     .await
     .unwrap();
     assert_eq!(moved["success"], true, "{moved}");
+    assert!(moved.get(REDUNDANT_CD_FIELD).is_none(), "{moved}");
     assert!(
         same_directory(moved["cwd"].as_str().unwrap_or_default(), subrepo_str),
         "expected cwd in subrepo, got: {moved}"
     );
 
-    // Inside sub-repo (shell-cwd != workspace_root), a redundant leading cd
-    // emits the explicit hint even without __hint_redundant_cd.
+    // Inside the sub-repo a redundant leading cd is detected against it.
     let subrepo_bash_path = if cfg!(windows) {
         let stripped = subrepo_str.strip_prefix(r"\\?\").unwrap_or(subrepo_str);
         let bytes = stripped.as_bytes();
@@ -1234,11 +1234,12 @@ async fn bash_subrepo_redundant_cd_emits_note_even_without_hint_flag() {
     )
     .await
     .unwrap();
-    let note = redundant["note"].as_str().unwrap_or_default();
+    let marked = redundant[REDUNDANT_CD_FIELD].as_str().unwrap_or_default();
     assert!(
-        note.starts_with(REDUNDANT_CD_NOTE_PREFIX) && note.contains("HuLa"),
-        "expected explicit redundant-cd hint for sub-repo shell-cwd, got: {redundant}"
+        same_directory(marked, subrepo_str),
+        "expected the sub-repo marked as redundant cd, got: {redundant}"
     );
+    assert!(redundant.get("note").is_none(), "{redundant}");
 }
 
 #[cfg(test)]
@@ -1326,189 +1327,6 @@ fn pure_shell_read_or_search_detection_cases() {
     assert!(!is_pure_shell_read_or_search("codegraph explore foo | head -20"));
     assert!(!is_pure_shell_read_or_search("codegraph explore foo"));
     assert!(!is_pure_shell_read_or_search("git status --short"));
-}
-
-#[cfg(all(test, unix))]
-#[tokio::test]
-async fn bash_adds_redundant_cd_note_only_when_requested_for_same_cwd() {
-    crate::config::OrchestrationConfig::init_global().unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let project = dir.path().canonicalize().unwrap();
-    let sub = project.join("sub");
-    std::fs::create_dir_all(&sub).unwrap();
-    let cwd = project.to_str().unwrap();
-    let sub_str = sub.to_str().unwrap();
-    let state = project.join("cwd-state");
-
-    // Without __hint_redundant_cd, no coaching note is attached.
-    let quiet = tool_bash_async(
-        serde_json::json!({
-            "command": format!("cd {cwd} && pwd -P"),
-            "__cwd_state": state.to_string_lossy()
-        }),
-        cwd,
-    )
-    .await
-    .unwrap();
-    assert!(quiet.get("note").is_none(), "{quiet}");
-
-    // With __hint_redundant_cd, redundant leading cd gets a concise note.
-    let hinted = tool_bash_async(
-        serde_json::json!({
-            "command": format!("cd {cwd} && pwd -P"),
-            "__cwd_state": state.to_string_lossy(),
-            "__hint_redundant_cd": true
-        }),
-        cwd,
-    )
-    .await
-    .unwrap();
-    let note = hinted["note"].as_str().unwrap_or_default();
-    assert!(
-        note.starts_with(REDUNDANT_CD_NOTE_PREFIX) && note.contains(cwd),
-        "expected redundant-cd note, got: {hinted}"
-    );
-
-    // Moving into a different directory never triggers the redundant-cd note.
-    let moved = tool_bash_async(
-        serde_json::json!({
-            "command": format!("cd {sub_str} && pwd -P"),
-            "__cwd_state": state.to_string_lossy(),
-            "__hint_redundant_cd": true
-        }),
-        cwd,
-    )
-    .await
-    .unwrap();
-    assert!(moved.get("note").is_none(), "{moved}");
-
-    // Once persisted cwd is `sub`, a redundant `cd sub_str` is detected against `sub`.
-    let hinted_sub = tool_bash_async(
-        serde_json::json!({
-            "command": format!("cd {sub_str} && pwd -P"),
-            "__cwd_state": state.to_string_lossy(),
-            "__hint_redundant_cd": true
-        }),
-        cwd,
-    )
-    .await
-    .unwrap();
-    let sub_note = hinted_sub["note"].as_str().unwrap_or_default();
-    assert!(
-        sub_note.starts_with(REDUNDANT_CD_NOTE_PREFIX) && sub_note.contains(sub_str),
-        "expected redundant-cd note for persisted sub cwd, got: {hinted_sub}"
-    );
-}
-
-#[cfg(all(test, unix))]
-#[tokio::test]
-async fn bash_adds_redundant_cd_and_read_search_combined_note() {
-    crate::config::OrchestrationConfig::init_global().unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let project = dir.path().canonicalize().unwrap();
-    std::fs::write(project.join("a.rs"), "fn foo() {}\n").unwrap();
-    let cwd = project.to_str().unwrap();
-    let state = project.join("cwd-state");
-
-    let combined = tool_bash_async(
-        serde_json::json!({
-            "command": format!("cd {cwd} && grep -n foo a.rs"),
-            "__cwd_state": state.to_string_lossy(),
-            "__hint_redundant_cd": true
-        }),
-        cwd,
-    )
-    .await
-    .unwrap();
-    let note = combined["note"].as_str().unwrap_or_default();
-    assert!(
-        note.contains(REDUNDANT_CD_NOTE_PREFIX) && note.contains(SHELL_READ_SEARCH_NOTE_PREFIX),
-        "expected combined redundant-cd + read/search note, got: {combined}"
-    );
-    assert_eq!(
-        note,
-        format!(
-            "{REDUNDANT_CD_NOTE_PREFIX}{cwd}; omit redundant leading 'cd'. {SHELL_READ_SEARCH_NOTE_PREFIX} tools in parallel instead of Bash cat/sed/grep."
-        )
-    );
-}
-
-#[cfg(all(test, unix))]
-#[tokio::test]
-async fn bash_adds_redundant_cd_batch_hint_note() {
-    crate::config::OrchestrationConfig::init_global().unwrap();
-    let dir = tempfile::tempdir().unwrap();
-    let project = dir.path().canonicalize().unwrap();
-    let cwd = project.to_str().unwrap();
-    let state = project.join("cwd-state");
-
-    let batched = tool_bash_async(
-        serde_json::json!({
-            "command": "pwd -P",
-            "__cwd_state": state.to_string_lossy(),
-            "__hint_batch_bash": true
-        }),
-        cwd,
-    )
-    .await
-    .unwrap();
-    let note = batched["note"].as_str().unwrap_or_default();
-    assert!(
-        note.starts_with(BASH_BATCH_NOTE_PREFIX),
-        "expected batch-bash note, got: {batched}"
-    );
-
-    let combined = tool_bash_async(
-        serde_json::json!({
-            "command": format!("cd {cwd} && pwd -P"),
-            "__cwd_state": state.to_string_lossy(),
-            "__hint_redundant_cd": true,
-            "__hint_batch_bash": true
-        }),
-        cwd,
-    )
-    .await
-    .unwrap();
-    let combined_note = combined["note"].as_str().unwrap_or_default();
-    assert!(
-        combined_note.contains(REDUNDANT_CD_NOTE_PREFIX)
-            && combined_note.contains(BASH_BATCH_NOTE_PREFIX),
-        "expected combined redundant-cd + batch-bash note, got: {combined}"
-    );
-
-    let serial = tool_bash_async(
-        serde_json::json!({
-            "command": "pwd -P",
-            "__cwd_state": state.to_string_lossy(),
-            "__hint_serial_bash": true
-        }),
-        cwd,
-    )
-    .await
-    .unwrap();
-    let serial_note = serial["note"].as_str().unwrap_or_default();
-    assert!(
-        serial_note.starts_with(SERIAL_BASH_NOTE_PREFIX),
-        "expected serial-bash note, got: {serial}"
-    );
-
-    let combined_serial = tool_bash_async(
-        serde_json::json!({
-            "command": format!("cd {cwd} && pwd -P"),
-            "__cwd_state": state.to_string_lossy(),
-            "__hint_redundant_cd": true,
-            "__hint_serial_bash": true
-        }),
-        cwd,
-    )
-    .await
-    .unwrap();
-    let combined_serial_note = combined_serial["note"].as_str().unwrap_or_default();
-    assert!(
-        combined_serial_note.contains(REDUNDANT_CD_NOTE_PREFIX)
-            && combined_serial_note.contains(SERIAL_BASH_NOTE_PREFIX),
-        "expected combined redundant-cd + serial-bash note, got: {combined_serial}"
-    );
 }
 
 #[cfg(all(test, unix))]
@@ -2369,14 +2187,7 @@ pub(crate) async fn tool_bash_async(
             }
         }
         }
-        append_bash_coaching_notes(
-            &input,
-            command,
-            &safe_cwd,
-            cwd,
-            cwd_state.is_some(),
-            &mut result,
-        );
+        mark_redundant_cd(command, &safe_cwd, cwd_state.is_some(), &mut result);
         return Ok(result);
     }
     if resolved.wsl.is_some()
@@ -2894,59 +2705,22 @@ pub(crate) async fn tool_bash_async(
                 }
             }
         }
-        append_bash_coaching_notes(
-            &input,
-            &raw_command,
-            &safe_cwd,
-            cwd,
-            cwd_state.is_some(),
-            &mut result,
-        );
+        mark_redundant_cd(&raw_command, &safe_cwd, cwd_state.is_some(), &mut result);
         Ok(result)
     }
 }
 
-fn append_bash_coaching_notes(
-    input: &serde_json::Value,
+/// Marks an engine-run result whose command began with `cd` into the shell's
+/// current directory; see [`REDUNDANT_CD_FIELD`].
+fn mark_redundant_cd(
     raw_command: &str,
     safe_cwd: &str,
-    workspace_cwd: &str,
     has_cwd_state: bool,
     result: &mut serde_json::Value,
 ) {
-    let hint_redundant_cd = input["__hint_redundant_cd"].as_bool().unwrap_or(false);
-    let hint_batch_bash = input["__hint_batch_bash"].as_bool().unwrap_or(false);
-    let hint_serial_bash = input["__hint_serial_bash"].as_bool().unwrap_or(false);
-    let non_root_shell_cwd = has_cwd_state && !same_directory(safe_cwd, workspace_cwd);
-    let redundant_leading_cd = (hint_redundant_cd || non_root_shell_cwd)
-        && has_redundant_leading_cd(raw_command, safe_cwd);
-    if redundant_leading_cd || hint_redundant_cd || hint_batch_bash || hint_serial_bash {
-        let mut notes = Vec::new();
-        if redundant_leading_cd {
-            notes.push(format!(
-                "{REDUNDANT_CD_NOTE_PREFIX}{safe_cwd}; omit redundant leading 'cd'."
-            ));
-        }
-        if hint_redundant_cd && is_pure_shell_read_or_search(raw_command) {
-            notes.push(format!(
-                "{SHELL_READ_SEARCH_NOTE_PREFIX} tools in parallel instead of Bash cat/sed/grep."
-            ));
-        }
-        if hint_batch_bash {
-            notes.push(format!(
-                "{BASH_BATCH_NOTE_PREFIX}; chain related shell commands with && or ; in one Bash call, or use parallel Read/Grep/Glob."
-            ));
-        } else if hint_serial_bash {
-            notes.push(format!(
-                "{SERIAL_BASH_NOTE_PREFIX}; chain related shell commands in one Bash call with && or ; (or use parallel Read/Grep/Glob)."
-            ));
-        }
-        if !notes.is_empty() {
-            if let Some(object) = result.as_object_mut() {
-                object
-                    .entry("note".to_owned())
-                    .or_insert_with(|| serde_json::json!(notes.join(" ")));
-            }
+    if has_cwd_state && has_redundant_leading_cd(raw_command, safe_cwd) {
+        if let Some(object) = result.as_object_mut() {
+            object.insert(REDUNDANT_CD_FIELD.to_owned(), serde_json::json!(safe_cwd));
         }
     }
 }

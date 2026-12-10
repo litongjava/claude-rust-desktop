@@ -812,6 +812,16 @@ impl ToolLoopExecutor {
         self.tool_available_or_loadable("Grep")
     }
 
+    /// Which file read/search alternatives the shell coaching notices may name.
+    pub(super) fn read_alternatives(&self) -> ReadAlternatives {
+        ReadAlternatives {
+            tools: ["Read", "Grep", "Glob"]
+                .iter()
+                .all(|name| self.tool_available_or_loadable(name)),
+            shell: crate::tools::brush_shell::internal_role_enabled(),
+        }
+    }
+
     /// Whether `TodoWrite` is currently enabled or loadable via `ToolLoad`.
     pub(super) fn todo_write_available_or_loadable(&self) -> bool {
         if !self.builtin_names().contains("TodoWrite") || !self.tool_is_allowed("TodoWrite") {

@@ -49,12 +49,9 @@ impl ToolLoopExecutor {
             context_boundary_id: None,
             applied_compaction: false,
             shell_cwd_needs_report: Arc::new(std::sync::atomic::AtomicBool::new(true)),
-            shell_redundant_cd_cooldown: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            shell_redundant_cd: Arc::default(),
             bash_coaching: BashCoachingState::default(),
             todo_reminder: TodoReminderState::default(),
-            shell_batch_bash_hint: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            shell_consecutive_single_bash: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            shell_serial_bash_hint: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             shell_cwd_batch: Arc::new(std::sync::Mutex::new(None)),
             system_prompt,
             max_tokens,
@@ -202,12 +199,8 @@ impl ToolLoopExecutor {
         if applied {
             self.shell_cwd_needs_report
                 .store(true, std::sync::atomic::Ordering::Release);
-            self.shell_redundant_cd_cooldown
-                .store(0, std::sync::atomic::Ordering::Release);
             self.bash_coaching.reset();
             self.todo_reminder.reset();
-            self.shell_consecutive_single_bash
-                .store(0, std::sync::atomic::Ordering::Release);
         }
         self
     }

@@ -472,22 +472,6 @@ impl ToolLoopExecutor {
         {
             input["__report_cwd"] = json!(true);
         }
-        let hint_claim =
-            foreground_bash.then(|| BashHintClaim::try_acquire(&self.shell_redundant_cd_cooldown));
-        if hint_claim.as_ref().is_some_and(BashHintClaim::is_claimed) {
-            input["__hint_redundant_cd"] = json!(true);
-            if self
-                .shell_batch_bash_hint
-                .load(std::sync::atomic::Ordering::Acquire)
-            {
-                input["__hint_batch_bash"] = json!(true);
-            } else if self
-                .shell_serial_bash_hint
-                .load(std::sync::atomic::Ordering::Acquire)
-            {
-                input["__hint_serial_bash"] = json!(true);
-            }
-        }
         let asker = input
             .get("__sandbox")
             .filter(|_| tool_input["dangerouslyDisableSandbox"] != true)
@@ -566,6 +550,14 @@ impl ToolLoopExecutor {
                     }
                 }
             }
+            if let Some(Value::String(cwd)) = value
+                .as_object_mut()
+                .and_then(|object| object.remove(crate::tools::REDUNDANT_CD_FIELD))
+            {
+                if let Ok(mut slot) = self.shell_redundant_cd.lock() {
+                    *slot = Some(cwd);
+                }
+            }
             if let Some(commit) = value
                 .as_object_mut()
                 .and_then(|object| object.remove("__cwd_commit"))
@@ -579,16 +571,9 @@ impl ToolLoopExecutor {
                 }
             }
         }
-        if let Some(claim) = hint_claim {
-            if result.is_ok() {
-                self.shell_cwd_needs_report
-                    .store(false, std::sync::atomic::Ordering::Release);
-                let hinted = result
-                    .as_ref()
-                    .ok()
-                    .is_some_and(|value| value["note"].as_str().is_some_and(is_bash_coaching_note));
-                claim.finish(hinted);
-            }
+        if foreground_bash && result.is_ok() {
+            self.shell_cwd_needs_report
+                .store(false, std::sync::atomic::Ordering::Release);
         }
         result
     }

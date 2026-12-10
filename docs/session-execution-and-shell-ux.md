@@ -30,9 +30,14 @@
 - 在前台 `Bash`（`brush` 与子进程两条路径）发生目录变化或越界重置时标记 `"cwd_changed": true`。
 - 模型视图渲染调整为：
   - 目录变化时输出 `cwd changed to: <path>`（未变化但需汇报时仍为 `cwd: <path>`）；
-  - 提取 `duration_ms` 为独立行 `duration_ms: <ms>`，正常情况下不再产生 `Metadata: {...}`；
+  - 不再输出 `duration_ms`（宿主耗时对下一步没有帮助；长输出摘要在 10 秒以上仍附 `Elapsed:`），`note` 作为单独一行文字输出，正常情况下不产生 `Metadata: {...}`；
   - 将 `Output:` 统一为 `stdout:`（同时在 `project_alias` 中向后兼容历史 `Output:\n`）。
 - 仅对 `deepseek-v4.1*` 模型且前台 `cwd` 实际变化时，在当前 tool result 之后追加一条 `user` role `<system-reminder>` 提醒当前目录已生效且后台任务仍从 workspace 根启动。只在目录变化时追加在尾部，不修改历史前缀，**不破坏 Prompt Cache**。
+
+**Bash 纠偏提示（2026-12-09）**（`crates/core/src/native_engine/tool_loop/coaching.rs`）
+- 冗余前置 `cd`、只读 Shell 命令、同轮多个前台 Bash、连续只读单 Bash 四类提示不再写进工具结果的 `note`（旧做法会被格式化成 `Metadata: {"note":...}`），而是并入本轮工具结果之后的 `<system-reminder>`，与其他纠偏共用每类 4 轮冷却。工具只在结果里留内部字段 `__redundant_cd`，执行器在保存和展示前取走。
+- 连续单 Bash 只在连续 3 轮、每轮唯一调用都是只读命令时提示。旧规则数“连续两轮各一次前台 Bash”，会把“先确认用法、再执行”这类依赖前一步输出的正常步骤也判成错误。
+- 提示只提可用的替代：`Read`/`Grep`/`Glob` 可用时提并行调用，`dc-read`/`dc-grep`/`dc-glob` 可用时提在一个 Bash 调用里串联。
 
 ## 4. `TaskStop` 主动取消不唤醒新 Turn
 

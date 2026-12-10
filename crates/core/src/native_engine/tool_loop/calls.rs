@@ -118,8 +118,6 @@ impl ToolLoopExecutor {
         &mut self,
         calls: &[PendingToolCall],
     ) -> Vec<(Value, String, bool)> {
-        let _batch_bash_guard = (count_foreground_bash_calls(calls) >= 2)
-            .then(|| BatchBashHintGuard::set(&self.shell_batch_bash_hint, true));
         let turn_cwd_guard = self.begin_turn_shell_cwd_batch(calls);
         if calls.len() < 2 || calls.iter().any(|call| call.name == "CrpRunTest") {
             let mut results = Vec::new();

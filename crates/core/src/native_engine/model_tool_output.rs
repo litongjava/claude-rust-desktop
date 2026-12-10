@@ -596,9 +596,9 @@ fn render_with_spans(
                 parts.push(format!("cwd: {cwd}"));
             }
         }
-        if let Some(duration_ms) = fields.remove("duration_ms").and_then(|v| v.as_u64()) {
-            parts.push(format!("duration_ms: {duration_ms}"));
-        }
+        // The host's timing is not news to the model; long runs still get a
+        // duration in the output summary.
+        fields.remove("duration_ms");
         for (key, label) in [
             ("timed_out", "Command timed out"),
             ("is_error", "Tool reported an error"),
@@ -628,6 +628,11 @@ fn render_with_spans(
                     parts.push(format!("Shell: {path} (requested {requested})"));
                 }
             }
+        }
+        // A note from the shell itself (e.g. its directory was reset) is a
+        // sentence for the model, not metadata.
+        if let Some(Value::String(note)) = fields.remove("note") {
+            parts.push(note);
         }
         if let Some(error) = fields.remove("error") {
             parts.push(format!(
@@ -1912,7 +1917,7 @@ mod tests {
         let rendered = render("Bash", &switched, None);
         assert_eq!(
             rendered,
-            "cwd changed to: /repo/HuLa\nduration_ms: 19\nstdout:\na\n"
+            "cwd changed to: /repo/HuLa\nstdout:\na\n"
         );
         assert!(!rendered.contains("Metadata:"), "{rendered}");
     }
@@ -2451,10 +2456,14 @@ mod tests {
 
     #[test]
     fn model_tool_output_keeps_unknown_fields_in_metadata() {
-        let raw = json!({"stdout":"ok\n","stderr":"","exit_code":0,"success":true,"shell":"bash","shell_path":"/bin/bash","task_id":"task-1","note":"kept"}).to_string();
+        let raw = json!({"stdout":"ok\n","stderr":"","exit_code":0,"success":true,"shell":"bash","shell_path":"/bin/bash","task_id":"task-1","note":"Shell cwd was reset to /repo","duration_ms":1459}).to_string();
         let rendered = render("Bash", &raw, None);
-        assert!(rendered.starts_with("Metadata: {"), "{rendered}");
-        assert!(rendered.contains("\"note\":\"kept\""), "{rendered}");
+        assert!(
+            rendered.starts_with("Shell cwd was reset to /repo\nMetadata: {"),
+            "{rendered}"
+        );
+        assert!(!rendered.contains("\"note\""), "{rendered}");
+        assert!(!rendered.contains("duration_ms"), "{rendered}");
         assert!(rendered.contains("\"task_id\":\"task-1\""), "{rendered}");
         assert!(rendered.ends_with("stdout:\nok\n"), "{rendered}");
         assert!(!rendered.contains("shell_path"), "{rendered}");

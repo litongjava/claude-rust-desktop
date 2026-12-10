@@ -685,7 +685,6 @@ impl ToolLoopExecutor {
             }
             if has_tool_use && !pending_tool_calls.is_empty() {
                 let mut tool_results: Vec<ContentBlock> = Vec::new();
-                let mut redundant_cd_cwd: Option<String> = None;
                 let mut switched_cwd: Option<String> = None;
                 let mut foreground_sleep_detected = false;
                 let mut inline_python_calls = 0usize;
@@ -704,17 +703,10 @@ impl ToolLoopExecutor {
                     }
                 }
 
-                let _batch_bash_guard = BatchBashHintGuard::set(
-                    &self.shell_batch_bash_hint,
-                    count_foreground_bash_calls(&pending_tool_calls) >= 2,
-                );
-                let _serial_bash_guard = BatchBashHintGuard::set(
-                    &self.shell_serial_bash_hint,
-                    update_consecutive_single_bash_turns(
-                        &self.shell_consecutive_single_bash,
-                        &pending_tool_calls,
-                    ),
-                );
+                let shell_turn = ShellTurn::of(&pending_tool_calls, || self.read_alternatives());
+                if let Ok(mut slot) = self.shell_redundant_cd.lock() {
+                    *slot = None;
+                }
                 let turn_cwd_guard = self.begin_turn_shell_cwd_batch(&pending_tool_calls);
                 for batch in tool_batches(&pending_tool_calls) {
                     let results = self.execute_tool_batch(batch).await;
@@ -765,9 +757,6 @@ impl ToolLoopExecutor {
                             single_hunk_edit_targets.push(target);
                         }
                         if is_foreground_bash_call(&tc.name, &actual_input) {
-                            if let Some(cwd) = extract_redundant_cd_cwd(&output_str) {
-                                redundant_cd_cwd = Some(cwd);
-                            }
                             if !is_error {
                                 if let Some(cwd) = extract_switched_cwd(&output_str) {
                                     switched_cwd = Some(cwd);
@@ -830,6 +819,12 @@ impl ToolLoopExecutor {
                     standalone_grep_calls > 0 && self.grep_tool_available_or_loadable();
                 let db_cli_tool =
                     db_cli_tool.filter(|tool| self.tool_available_or_loadable(tool));
+                let redundant_cd_cwd = self
+                    .shell_redundant_cd
+                    .lock()
+                    .ok()
+                    .and_then(|mut slot| slot.take());
+                self.bash_coaching.observe_shell_turn(shell_turn);
                 if let Some(reminder) = self.bash_coaching.build_turn_reminder(
                     redundant_cd_cwd.as_deref(),
                     foreground_sleep_detected,
