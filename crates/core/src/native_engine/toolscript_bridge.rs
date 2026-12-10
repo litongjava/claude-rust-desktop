@@ -924,7 +924,7 @@ mod abandoned_body_tests {
         let (tx, mut rx) = mpsc::channel(8);
         let drain = tokio::spawn(async move { while rx.recv().await.is_some() {} });
         let executor = executor(root, tx);
-        let input = json!({"command":"echo $$ > root.pid; sleep 2; touch late.txt"});
+        let input = json!({"command":"echo $$ > root.pid; sleep 2; touch late.txt", "shell":"bash"});
         let (reply, _reply_rx) = oneshot::channel();
         let (alive_tx, alive_rx) = oneshot::channel();
         let mut slots = vec![Slot {

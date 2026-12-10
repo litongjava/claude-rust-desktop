@@ -22,6 +22,32 @@ const GIT_LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
 const DISCOVERY_CONTROLS: [&str; 2] =
     ["GIT_CEILING_DIRECTORIES", "GIT_DISCOVERY_ACROSS_FILESYSTEM"];
 
+/// Variables that steer editors, credentials, authorship, display or tracing
+/// but never which repository Git finds. People set these routinely, so they
+/// must not block messaging; they are also left out of the lookup child.
+/// Any other `GIT_*` variable still blocks, including ones Git adds later.
+const IDENTITY_NEUTRAL: &[&str] = &[
+    "GIT_ASKPASS",
+    "GIT_AUTHOR_DATE",
+    "GIT_AUTHOR_EMAIL",
+    "GIT_AUTHOR_NAME",
+    "GIT_COMMITTER_DATE",
+    "GIT_COMMITTER_EMAIL",
+    "GIT_COMMITTER_NAME",
+    "GIT_EDITOR",
+    "GIT_MERGE_AUTOEDIT",
+    "GIT_PAGER",
+    "GIT_SEQUENCE_EDITOR",
+    "GIT_SSH",
+    "GIT_SSH_COMMAND",
+    "GIT_SSH_VARIANT",
+    "GIT_TERMINAL_PROMPT",
+];
+
+fn identity_neutral(key: &str) -> bool {
+    IDENTITY_NEUTRAL.contains(&key) || key == "GIT_TRACE" || key.starts_with("GIT_TRACE_")
+}
+
 pub(crate) const GIT_OVERRIDE_REASON: &str =
     "Git directory override in effect: peer identity cannot be verified";
 
@@ -43,8 +69,8 @@ fn git_environment(mut child: Option<&mut Command>) -> Result<[Option<OsString>;
         if key.starts_with("GIT_") {
             if let Some(i) = DISCOVERY_CONTROLS.iter().position(|&k| k == key) {
                 discovery[i] = Some(value.clone());
-            } else if matches!(key.as_ref(), "GIT_TRACE" | "GIT_PAGER") {
-                // Harmless for admission, but keep display/trace out of the lookup.
+            } else if identity_neutral(&key) {
+                // Harmless for admission, but keep them out of the lookup.
                 continue;
             } else {
                 return Err(GitDirectoryOverride.into());

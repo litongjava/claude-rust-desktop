@@ -1004,6 +1004,14 @@ fn file_edit_model_content(output: &str) -> Option<String> {
     } else if let Some(success) = fields.get("success").and_then(Value::as_bool) {
         // A result with only a status still drops its diff payload.
         lines.push(if success { "Succeeded" } else { "Failed" }.to_owned());
+    } else if fields.contains_key("file_change") {
+        // Any other shape keeps its remaining fields, never the diff.
+        let rest: serde_json::Map<String, Value> = fields
+            .iter()
+            .filter(|(key, _)| key.as_str() != "file_change")
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        lines.push(Value::Object(rest).to_string());
     } else {
         return None;
     }

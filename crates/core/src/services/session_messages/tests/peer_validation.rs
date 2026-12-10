@@ -647,6 +647,18 @@ fn session_git_trace_allows_delivery_without_tracing_the_identity_child() -> Res
 }
 
 #[test]
+fn everyday_git_variables_allow_delivery() -> Result<()> {
+    check_discovery_environment(false, |_, cmd| {
+        run_environment_child(
+            cmd.env("GIT_EDITOR", "vim")
+                .env("GIT_SSH_COMMAND", "ssh -i key")
+                .env("GIT_AUTHOR_NAME", "Someone")
+                .env("GIT_TRACE_PACKET", "1"),
+        )
+    })
+}
+
+#[test]
 fn one_preparation_budget_bounds_eight_candidates_and_retries_the_rest_once() -> Result<()> {
     use std::collections::HashSet;
     let (_temp, ctx, store, first, recipient) = fixture();

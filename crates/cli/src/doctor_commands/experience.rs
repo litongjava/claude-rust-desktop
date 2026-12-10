@@ -306,7 +306,7 @@ mod tests {
     }
 
     #[test]
-    fn experience_doctor_does_not_charge_an_omitted_index_line() {
+    fn an_index_over_the_limit_lists_and_charges_no_entry() {
         let entries = (0..=experience::MAX_ENTRIES)
             .map(|n| experience::Entry {
                 name: n.to_string(),
@@ -328,16 +328,16 @@ mod tests {
         );
         let limit = experience::MAX_ENTRIES;
         let joined = text.join("\n");
-        assert!(joined.contains(&format!("{limit}/{} entries listed", limit + 1)));
-        // Only the entry past the limit has no listing cost.
-        let last = text
-            .iter()
-            .find(|row| row.trim_start().starts_with(&format!("{limit} ")))
-            .unwrap();
-        assert_eq!(last.split_whitespace().nth(2), Some("-"), "{last}");
-        assert!(
-            joined.contains(&format!("{limit} entries listed but never read.")),
-            "{joined}"
-        );
+        // Past the limit the index is one line pointing at Grep, not an
+        // arbitrary first part of the list, so no entry costs context.
+        assert!(joined.contains(&format!("0/{} entries listed", limit + 1)), "{joined}");
+        for n in [0, limit] {
+            let row = text
+                .iter()
+                .find(|row| row.trim_start().starts_with(&format!("{n} ")))
+                .unwrap();
+            assert_eq!(row.split_whitespace().nth(2), Some("-"), "{row}");
+        }
+        assert!(!joined.contains("entries listed but never read"), "{joined}");
     }
 }

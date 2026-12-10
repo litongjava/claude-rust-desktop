@@ -588,7 +588,7 @@ async fn cancellation_during_bash_terminates_the_exact_owned_processes() {
         }
     };
     let run = h.executor.run_toolscript(
-        r#"return await tools.call("Bash", { command: "echo $$ > root.pid; sleep 2 & echo $! > child.pid; wait; touch late.txt" });"#,
+        r#"return await tools.call("Bash", { command: "echo $$ > root.pid; sleep 2 & echo $! > child.pid; wait; touch late.txt", shell: "bash" });"#,
         &json!(null),
         "parent-cancel",
         &cancellation,

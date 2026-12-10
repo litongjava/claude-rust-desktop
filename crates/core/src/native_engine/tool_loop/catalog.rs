@@ -98,7 +98,21 @@ pub(super) fn agent_type_listing(
 /// Every built-in tool as the Code profile presents it, for the tool settings.
 pub fn builtin_tool_catalog() -> Vec<crate::tools::ToolDefinition> {
     let mut tools = get_tool_definitions();
-    tools.extend(crate::mcp::McpToolRegistry::resource_definitions().into_iter().map(crate::tools::ToolDefinition::from));
+    tools.extend(
+        crate::mcp::McpToolRegistry::resource_definitions()
+            .into_iter()
+            .map(crate::tools::ToolDefinition::from)
+            .map(|mut tool| {
+                tool.summary = Some(
+                    match tool.name.as_str() {
+                        "ListMcpResources" => "List an MCP server's resources",
+                        _ => "Read an MCP resource",
+                    }
+                    .to_owned(),
+                );
+                tool
+            }),
+    );
     tools.extend(delegation::definitions());
     tools.push(script_workflow::definition());
     tools = adapt_tools(tools, crate::prompt::PromptProfile::Code);

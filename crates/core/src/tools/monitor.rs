@@ -92,6 +92,7 @@ enum MonitorRunner {
     Brush {
         job: Option<std::sync::Arc<super::brush_shell::BrushJob>>,
         exit_rx: tokio::sync::oneshot::Receiver<i32>,
+        cancel: Option<tokio::sync::oneshot::Sender<()>>,
     },
 }
 
@@ -123,7 +124,12 @@ impl MonitorRunner {
                 }
                 drop(tree.take());
             }
-            Self::Brush { job, .. } => {
+            Self::Brush { job, cancel, .. } => {
+                // Stop the script first so its loop cannot start new
+                // processes, then end the ones it left.
+                if let Some(cancel) = cancel.take() {
+                    let _ = cancel.send(());
+                }
                 if let Some(job) = job.take() {
                     if !already_exited {
                         job.terminate();
@@ -296,6 +302,7 @@ fn start_source_with_runtime_limit(
                 MonitorRunner::Brush {
                     job: mon.job,
                     exit_rx: mon.exit_rx,
+                    cancel: Some(mon.cancel),
                 },
                 out_reader,
                 err_reader,

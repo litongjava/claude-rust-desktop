@@ -35,6 +35,8 @@ async fn post_mcp_output_reaches_both_providers_display_storage_and_resume() {
                 ("mcp__first__echo", json!({"value":"RAW_PRIVATE"})),
                 ("mcp__native__stdio_echo", json!({"value":"CALLED_ONCE"})),
                 ("Read", json!({"file_path":"fixture.txt"})),
+                // MCP resource tools load on demand.
+                ("ToolLoad", json!({"names":["ReadMcpResource"]})),
                 (
                     "ReadMcpResource",
                     json!({"server_id":"sdk:first","uri":"fixture:first"}),
@@ -109,7 +111,8 @@ async fn post_mcp_output_reaches_both_providers_display_storage_and_resume() {
             .iter()
             .filter(|f| f["type"] == "tool_result")
             .collect();
-        assert_eq!(completed.len(), 4, "{completed:?}");
+        // SDK tool, stdio tool, Read, ToolLoad and ReadMcpResource.
+        assert_eq!(completed.len(), 5, "{completed:?}");
         let sdk = completed
             .iter()
             .find(|f| f["name"] == "mcp__first__echo")

@@ -215,7 +215,8 @@ fn computer_use_screenshot_attaches_image_without_requiring_read() {
         "error": null,
         "duration_ms": 0
     });
-    let expected_text = serde_json::to_string_pretty(&value).unwrap();
+    // The model sees the plain-text summary; the image rides alongside it.
+    let expected_text = "Screenshot completed\n[screenshot attached]";
     let (text, content) = take_read_image("computer_use", &mut value).unwrap().unwrap();
     assert_eq!(text, expected_text);
     assert_eq!(content.openai_text(), expected_text);

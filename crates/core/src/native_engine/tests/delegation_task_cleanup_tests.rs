@@ -306,7 +306,7 @@ fn process_finished(pid: u32) -> bool {
 async fn a_subagent_background_task_is_stopped_when_the_subagent_ends() {
     let temp = tempfile::tempdir().unwrap();
     let pid_file = temp.path().join("subagent-shell.pid");
-    let command = format!("echo $$ > {}; exec sleep 30", pid_file.display());
+    let command = format!("sh -c 'echo $$ > {}; exec sleep 30'", pid_file.display());
     let fixture = fixture(json!({
         "command": command,
         "run_in_background": true,
@@ -361,7 +361,7 @@ async fn a_finished_subagent_task_is_left_alone() {
 async fn a_failed_subagent_still_reports_the_stopped_tasks() {
     let temp = tempfile::tempdir().unwrap();
     let pid_file = temp.path().join("failed-subagent-shell.pid");
-    let command = format!("echo $$ > {}; exec sleep 30", pid_file.display());
+    let command = format!("sh -c 'echo $$ > {}; exec sleep 30'", pid_file.display());
     let fixture = fixture(
         json!({
             "command": command,
@@ -430,7 +430,7 @@ async fn a_scan_error_is_reported_to_the_parent() {
 async fn aborting_the_owner_stops_a_task_created_late() {
     let temp = tempfile::tempdir().unwrap();
     let pid_file = temp.path().join("aborted-subagent-shell.pid");
-    let command = format!("echo $$ > {}; exec sleep 30", pid_file.display());
+    let command = format!("sh -c 'echo $$ > {}; exec sleep 30'", pid_file.display());
     let fixture = fixture_with_model(MockModel {
         index: Arc::new(AtomicUsize::new(0)),
         background: json!({

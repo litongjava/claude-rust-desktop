@@ -1944,8 +1944,16 @@ pub(crate) async fn tool_bash_async(
     // Built-in brush serves plain commands. A PTY needs a real shell as its
     // session leader and a pinned test command a real process tree to
     // observe, so when brush is only the default those use Bash.
+    // Detached and sandboxed brush runs as `<exe> brush`; a host that does
+    // not register that role (an embedding library, a test binary) uses Bash.
+    let brush_role_missing = !brush_shell::internal_role_enabled()
+        && (detach || input.get("__sandbox").is_some_and(|policy| policy.is_object()));
     let shell = match input["shell"].as_str() {
-        None if settings.tool_default == "brush" && (pinned || pty_size.is_some()) => Some("bash"),
+        None if settings.tool_default == "brush"
+            && (pinned || pty_size.is_some() || brush_role_missing) =>
+        {
+            Some("bash")
+        }
         shell => shell,
     };
     let resolved = if pinned && matches!(shell.unwrap_or(&settings.tool_default), "bash" | "sh") {

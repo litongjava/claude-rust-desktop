@@ -349,10 +349,11 @@ impl Default for JobProcessLauncher {
 /// spawning `adb fork-server server` on TCP 5037 without `CREATE_BREAKAWAY_FROM_JOB`).
 /// Leaving them out of the kill-on-close `BrushJob` keeps the daemon alive across calls.
 fn is_persistent_daemon_client(program: &Path) -> bool {
-    program
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .is_some_and(|stem| stem.eq_ignore_ascii_case("adb"))
+    // Split on both separators: a Windows path is one component on Unix.
+    let name = program.to_string_lossy();
+    let name = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
+    stem.eq_ignore_ascii_case("adb")
 }
 
 impl ProcessLauncher for JobProcessLauncher {
@@ -1348,6 +1349,10 @@ pub(crate) struct MonitorBrush {
     pub(crate) stdout: std::io::PipeReader,
     pub(crate) stderr: std::io::PipeReader,
     pub(crate) exit_rx: tokio::sync::oneshot::Receiver<i32>,
+    /// Ends the script itself: killing its processes alone leaves a shell
+    /// loop such as `while true; do sleep 1; done` running in the thread.
+    /// Dropping it cancels too.
+    pub(crate) cancel: tokio::sync::oneshot::Sender<()>,
 }
 
 /// Spawn a dedicated internal OS thread running `brush-core` with its own Job Object,
@@ -1368,6 +1373,7 @@ pub(crate) fn spawn_monitor_thread(
     let mcp_ctx = super::brush_mcp::current();
     let permissions = super::path_scope::permission_manager();
     let (exit_tx, exit_rx) = tokio::sync::oneshot::channel();
+    let (cancel, cancelled) = tokio::sync::oneshot::channel::<()>();
     let script = match env_script {
         Some(env_script) => format!(
             "{{\n{env_script}\n}} && eval '{}'",
@@ -1402,7 +1408,12 @@ pub(crate) fn spawn_monitor_thread(
                         (OpenFiles::STDERR_FD, OpenFile::from(stderr_writer)),
                     ];
                     shell.open_files_mut().update_from(files.into_iter());
-                    match shell.run_dash_c_command(script).await {
+                    let result = tokio::select! {
+                        result = shell.run_dash_c_command(script) => result,
+                        // 128 + SIGTERM, as a stopped external shell reports.
+                        _ = cancelled => return 143,
+                    };
+                    match result {
                         Ok(res) => u8::from(res.exit_code) as i32,
                         Err(err) => {
                             if let Some(mut err_out) = shell.open_files().try_stderr().cloned() {
@@ -1428,6 +1439,7 @@ pub(crate) fn spawn_monitor_thread(
         stdout: stdout_reader,
         stderr: stderr_reader,
         exit_rx,
+        cancel,
     })
 }
 
@@ -1484,7 +1496,14 @@ async fn execute_inner(
             .unwrap_or(None),
         None => Some(shell.run_dash_c_command(script).await),
     };
-    let working_dir = shell.working_dir().to_path_buf();
+    // `exit` (or `exec`) ends the shell before an external shell's trailing
+    // `pwd` would run, so the caller keeps the directory it started in.
+    let exited = matches!(&run_result, Some(Ok(result)) if result.is_exit());
+    let working_dir = if exited {
+        cwd.to_path_buf()
+    } else {
+        shell.working_dir().to_path_buf()
+    };
 
     let (exit_code, timed_out) = match run_result {
         Some(Ok(exec_res)) => (u8::from(exec_res.exit_code) as i32, false),
@@ -1578,6 +1597,39 @@ mod tests {
 
         assert_eq!(out.exit_code, 7);
         assert!(out.stderr.contains("err_msg"), "stderr={}", out.stderr);
+    }
+
+    // The shell lives in the host process: a real execve would replace the
+    // whole process (dcl, or the test binary) and exit it silently.
+    #[tokio::test]
+    async fn exec_in_a_script_runs_its_command_and_ends_only_the_shell() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = |script: &'static str| {
+            let cwd = dir.path().to_path_buf();
+            async move {
+                execute(script, &cwd, Duration::from_secs(10), None)
+                    .await
+                    .unwrap()
+            }
+        };
+        let out = run("echo before; exec sh -c 'echo inside; exit 3'; echo after").await;
+        assert_eq!(out.exit_code, 3);
+        assert!(
+            out.stdout.contains("before\ninside"),
+            "stdout={}",
+            out.stdout
+        );
+        assert!(!out.stdout.contains("after"), "stdout={}", out.stdout);
+
+        let out = run("exec -- echo dashed").await;
+        assert_eq!((out.exit_code, out.stdout.trim()), (0, "dashed"));
+
+        let out = run("exec 2>&1; echo redirected >&2; echo kept").await;
+        assert!(out.stdout.contains("redirected"), "stdout={}", out.stdout);
+        assert!(out.stdout.contains("kept"), "stdout={}", out.stdout);
+
+        let out = run("(exec echo sub); echo parent").await;
+        assert!(out.stdout.contains("sub\nparent"), "stdout={}", out.stdout);
     }
 
     #[tokio::test]

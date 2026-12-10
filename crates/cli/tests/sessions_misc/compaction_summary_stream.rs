@@ -662,7 +662,9 @@ async fn manual_fallback_replays_the_same_twelve_read_results_as_native() {
                 .rev()
                 .find(|r| r.role == "assistant")
                 .unwrap();
-            update_message_content(db, &assistant.id, &"a".repeat(103_500))?;
+            // Large, but leaves the whole summary request room under the
+            // window next to the reminders every request carries.
+            update_message_content(db, &assistant.id, &"a".repeat(100_000))?;
             for index in 0..12 {
                 let output = if index == 0 {
                     format!("REVIEW_OLD_TOOL {}", "x".repeat(1100))
