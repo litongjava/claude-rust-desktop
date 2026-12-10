@@ -426,6 +426,15 @@ impl TurnCompletion<'_> {
 }
 
 /// Fill the same SDK contract for completed attempts and setup/recovery errors.
+/// The reply after the latest tool call, or the whole text when the turn
+/// ended without one.
+fn final_reply(text: &str, start: usize) -> &str {
+    match text.get(start..).map(str::trim_start) {
+        Some(reply) if !reply.trim().is_empty() => reply,
+        _ => text,
+    }
+}
+
 fn complete_sdk_result(payload: Option<Value>, cost: f64) -> Value {
     let mut result = json!({"type":"result", "result":"", "usage":{}, "num_turns":0,
         "permission_denials":[], "structured_output":null, "stop_reason":null,
@@ -3420,6 +3429,9 @@ impl Session {
         let mut text = String::new();
         // Set when a tool runs, so text from the next model round starts on its own paragraph.
         let mut separate_text = false;
+        // Where the text after the latest tool call begins. The result
+        // reports that final reply, not the narration before earlier tools.
+        let mut reply_start = 0;
         let mut separate_thinking = false;
         let mut thinking_text = String::new();
         let mut error = None;
@@ -3685,6 +3697,7 @@ impl Session {
                         })?;
                         assistant_id = turn.resume_reset_segment(reserved)?;
                         text.clear();
+                        reply_start = 0;
                         thinking_text.clear();
                         tools.clear();
                         snapshots.clear();
@@ -3712,9 +3725,10 @@ impl Session {
                     EngineEvent::Error(message) => { progress.clear(); error = Some(message); },
                     EngineEvent::MessageStop { full_text, stop_reason } => {
                         stop = stop_reason.clone();
-                        if structured_output { text = full_text.clone(); }
+                        if structured_output { text = full_text.clone(); reply_start = 0; }
                         if text.is_empty() && !full_text.is_empty() {
                             text = full_text;
+                            reply_start = 0;
                             if publish && cli.output_format == OutputFormat::Text {
                                 progress.before_text(&text);
                                 if !progress.is_live() {
@@ -3979,6 +3993,7 @@ impl Session {
                     EngineEvent::ToolUseStart { tool_use_id, tool_name, tool_input, display_title, .. } => {
                         tool_started.entry(tool_use_id.clone()).or_insert_with(std::time::Instant::now);
                         separate_text = true;
+                        reply_start = text.len();
                         separate_thinking = true;
                         progress.clear();
                         if cli.verbose && !progress.is_live() { eprintln!("\n[{tool_name}]"); }
@@ -4103,10 +4118,12 @@ impl Session {
                     EngineEvent::ToolUseStart { .. } => {
                         separate_text = true;
                         separate_thinking = true;
+                        reply_start = text.len();
                     }
                     EngineEvent::MessageStop { full_text, .. } => {
                         if structured_output || text.is_empty() {
                             text = full_text;
+                            reply_start = 0;
                         }
                     }
                     EngineEvent::ContextReset {
@@ -4123,6 +4140,7 @@ impl Session {
                         })?;
                         assistant_id = turn.resume_reset_segment(reserved)?;
                         text.clear();
+                        reply_start = 0;
                         thinking_text.clear();
                         tools.clear();
                         snapshots.clear();
@@ -4154,6 +4172,7 @@ impl Session {
                         })?;
                         assistant_id = turn.resume_reset_segment(reserved)?;
                         text.clear();
+                        reply_start = 0;
                         thinking_text.clear();
                         tools.clear();
                         snapshots.clear();
@@ -4219,6 +4238,7 @@ impl Session {
                         })?;
                 assistant_id = turn.new_segment()?;
                 text.clear();
+                reply_start = 0;
                 thinking_text.clear();
                 tools.clear();
                 snapshots.clear();
@@ -4322,7 +4342,7 @@ impl Session {
                     .map(|cost| cost["known_subtotal_usd"].as_f64().unwrap_or(0.0))
                     .unwrap_or(0.0);
                     completion.sdk_result = Some(
-                        json!({"type":"result","subtype":crate::sdk_messages::result_subtype(error.as_deref()),"session_id":self.id,"result":text,"is_error":error.is_some(),"error":error,"usage":{},
+                        json!({"type":"result","subtype":crate::sdk_messages::result_subtype(error.as_deref()),"session_id":self.id,"result":final_reply(&text, reply_start),"is_error":error.is_some(),"error":error,"usage":{},
                             "num_turns":sdk_messages.as_ref().map_or(model_rounds, |t| t.turns),"total_cost_usd":cost,
                             "stop_reason":stop,"permission_denials":sdk_messages.as_ref().map_or_else(|| denials.clone(), |t| t.denials.clone()),"uuid":uuid::Uuid::new_v4().to_string(),
                             "structured_output":if error.is_none() && structured_output {serde_json::from_str::<Value>(&text).ok()} else {None}}),
@@ -7361,6 +7381,15 @@ mod compaction_cancellation_tests {
 #[cfg(test)]
 mod recovery_result_tests {
     use super::*;
+    #[test]
+    fn final_reply_skips_narration_before_the_last_tool_call() {
+        let text = "I'll look first.\n\nThe answer.";
+        assert_eq!(final_reply(text, "I'll look first.".len()), "The answer.");
+        // A turn that ends right after a tool keeps the whole text.
+        assert_eq!(final_reply(text, text.len()), text);
+        assert_eq!(final_reply("", 0), "");
+    }
+
     #[test]
     fn recovery_result_keeps_reported_statistics_and_denials_without_summing_session_cost() {
         let previous = json!({"usage":{"input_tokens":17,"output_tokens":3,"details":{"cached_tokens":4}},

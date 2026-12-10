@@ -307,6 +307,12 @@ impl SdkUsageFormat {
     }
 }
 
+/// Usage members that break one request down by its input items. Their keys
+/// are item ids, so a turn-wide sum would only collect every id of every
+/// request: one subagent turn reached 0.5 MB this way and its result event no
+/// longer fit the background report window.
+const PER_ITEM_BREAKDOWNS: [&str; 1] = ["attribution"];
+
 // Merge accumulated physical requests, distinct from patching one cumulative stream report.
 pub fn add_provider_report(sum: &mut Value, report: Value) {
     match report {
@@ -315,6 +321,9 @@ pub fn add_provider_report(sum: &mut Value, report: Value) {
                 *sum = json!({});
             }
             for (key, value) in fields {
+                if PER_ITEM_BREAKDOWNS.contains(&key.as_str()) {
+                    continue;
+                }
                 add_provider_report(&mut sum[key], value);
             }
         }
@@ -548,6 +557,18 @@ mod tests {
             result,
             json!({"vendor":{"n":2,"label":"last","values":[4,"new"]},"cost":0.75})
         );
+    }
+
+    #[test]
+    fn per_item_breakdowns_are_not_summed_across_requests() {
+        let mut raw = json!({});
+        for item in ["fc_1", "fc_2"] {
+            add_provider_report(
+                &mut raw,
+                json!({"input_tokens":10,"attribution":{"items":{item:{"input_tokens":10}}}}),
+            );
+        }
+        assert_eq!(raw, json!({"input_tokens":20}));
     }
 
     #[test]
