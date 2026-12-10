@@ -829,6 +829,7 @@ fn typed_session_settings_resume_in_their_own_shard() -> Result<()> {
         autocompact_percent: Some(80.try_into()?),
         autocompact_off: false,
         compact_reminder_percent: Some(65.try_into()?),
+        compact_min_percent: Some(30.try_into()?),
         goal: Some(CliGoal {
             text: "test".into(),
             completed: false,

@@ -478,6 +478,7 @@ async fn a_missing_pdfium_is_reported_without_breaking_image_ocr() {
                 "0000",
                 page,
                 150,
+                None,
                 OcrOptions::default(),
                 &mut |_progress| {},
             )
@@ -548,6 +549,7 @@ async fn real_pdfium_reads_mixed_scanned_and_text_pdf_with_cache() {
             &manifest.sha256,
             first_scanned,
             150,
+            None,
             OcrOptions::default(),
             &mut |p| stages.push(p.stage),
         )
@@ -574,6 +576,7 @@ async fn real_pdfium_reads_mixed_scanned_and_text_pdf_with_cache() {
                 &manifest.sha256,
                 wide_page,
                 150,
+                None,
                 OcrOptions::default(),
                 &mut |_| {},
             )
