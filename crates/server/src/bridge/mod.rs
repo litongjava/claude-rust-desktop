@@ -433,13 +433,19 @@ impl BridgeServer {
     /// The API of one account on a multi-user server. The caller authenticates
     /// requests, applies CORS and serves the web UI, so this router has none of
     /// those layers and no login routes of its own.
-    pub async fn tenant_router(&self, https: bool) -> axum::Router {
+    pub async fn tenant_router(
+        &self,
+        https: bool,
+        mcp: Option<Arc<routes::mcp_endpoint::McpEndpoint>>,
+    ) -> axum::Router {
         if let Err(e) = self.mcp_server_manager.initialize().await {
             tracing::error!(module = "Bridge", "Failed to initialize MCP server manager: {}", e);
         }
-        routes::build_all_routes()
-            .merge(routes::github::routes(https))
-            .layer(axum::extract::Extension(MetricsEndpoint { enabled: false }))
+        let mut app = routes::build_all_routes().merge(routes::github::routes(https));
+        if let Some(endpoint) = mcp {
+            app = app.merge(routes::mcp_endpoint::routes(endpoint));
+        }
+        app.layer(axum::extract::Extension(MetricsEndpoint { enabled: false }))
             .with_state(self.app_state())
     }
 

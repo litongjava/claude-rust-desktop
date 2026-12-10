@@ -25,6 +25,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
+use super::routes::mcp_endpoint::{self, McpEndpoint, VerifiedAccount};
 use super::server_mode::{self, AccessPolicy};
 
 /// Settings of a multi-user server.
@@ -41,6 +42,10 @@ pub struct AccountsOptions {
     pub policy: AccessPolicy,
     /// Launch flags such as `--dangerously-skip-permissions`, for every account.
     pub permissions: crate::launch_permissions::LaunchPermissions,
+    /// The remote MCP endpoint (`--enable-mcp-server`): each account approves
+    /// its own clients and their tools run in that account.
+    pub mcp_server: bool,
+    pub mcp_public_url: Option<String>,
 }
 
 /// The Bridge API of one account.
@@ -76,6 +81,9 @@ impl Identity {
 
 pub struct AccountsHost {
     users: Arc<UserStore>,
+    /// One OAuth client and grant store for the server; each grant names the
+    /// account that approved it.
+    mcp: Option<Arc<McpEndpoint>>,
     tenants: tokio::sync::Mutex<HashMap<String, Arc<Tenant>>>,
     options: AccountsOptions,
 }
@@ -86,7 +94,22 @@ impl AccountsHost {
     pub fn open(options: AccountsOptions) -> anyhow::Result<Host> {
         let users = UserStore::open(&options.root.join("accounts"))
             .map_err(|error| anyhow::anyhow!("{error}"))?;
+        // Accounts sign in through the host, which marks verified requests;
+        // the endpoint's own policy accepts no keys.
+        let mcp = options.mcp_server.then(|| {
+            Arc::new(McpEndpoint::new(
+                &options.root,
+                options.mcp_public_url.clone(),
+                Arc::new(AccessPolicy {
+                    keys: Vec::new(),
+                    server_mode: true,
+                    allowed_origins: options.policy.allowed_origins.clone(),
+                    mcp_server: true,
+                }),
+            ))
+        });
         Ok(Arc::new(Self {
+            mcp,
             users: Arc::new(users),
             tenants: Default::default(),
             options,
@@ -116,6 +139,15 @@ impl AccountsHost {
     /// Opens the owner's data, starting its scheduler.
     pub async fn start_owner(&self) -> anyhow::Result<()> {
         self.tenant(&Identity::Owner).await.map(|_| ())
+    }
+
+    /// Ends the MCP clients an account approved.
+    fn revoke_mcp(&self, account: &str) {
+        if let Some(endpoint) = &self.mcp {
+            if let Err(error) = endpoint.oauth.revoke_account(account) {
+                tracing::error!(module = "Accounts", "Revoking MCP grants failed: {error:#}");
+            }
+        }
     }
 
     fn identify(&self, headers: &HeaderMap) -> Option<Identity> {
@@ -157,6 +189,7 @@ impl AccountsHost {
                 self.scope(identity),
                 self.options.https,
                 self.options.permissions,
+                self.mcp.clone(),
             )
             .await?,
         );
@@ -172,6 +205,7 @@ async fn build_tenant(
     scope: deepseek_code_core::runtime::AccountScope,
     https: bool,
     permissions: crate::launch_permissions::LaunchPermissions,
+    mcp: Option<Arc<McpEndpoint>>,
 ) -> anyhow::Result<Tenant> {
     std::fs::create_dir_all(&scope.data_dir)?;
     if scope.confined {
@@ -203,7 +237,7 @@ async fn build_tenant(
                     .await;
             });
             let bridge = super::BridgeServer::new(dir, db).with_launch_permissions(permissions);
-            anyhow::Ok(bridge.tenant_router(https).await)
+            anyhow::Ok(bridge.tenant_router(https, mcp).await)
         })
         .await??;
     Ok(Tenant {
@@ -263,6 +297,11 @@ async fn dispatch(State(host): State<Host>, request: Request) -> Response {
             None => StatusCode::NOT_FOUND.into_response(),
         };
     }
+    if let Some(endpoint) = host.mcp.clone() {
+        if mcp_endpoint::is_public(&path) {
+            return dispatch_mcp(&host, &endpoint, request).await;
+        }
+    }
     let Some(identity) = host.identify(request.headers()) else {
         return failure(
             StatusCode::UNAUTHORIZED,
@@ -270,7 +309,12 @@ async fn dispatch(State(host): State<Host>, request: Request) -> Response {
             "Sign in to continue",
         );
     };
-    let tenant = match host.tenant(&identity).await {
+    run_as(&host, &identity, request).await
+}
+
+/// Runs a request in an account's Bridge, inside that account's workspace.
+async fn run_as(host: &AccountsHost, identity: &Identity, request: Request) -> Response {
+    let tenant = match host.tenant(identity).await {
         Ok(tenant) => tenant,
         Err(error) => {
             tracing::error!(
@@ -304,6 +348,187 @@ async fn dispatch(State(host): State<Host>, request: Request) -> Response {
             StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
     }
+}
+
+impl Identity {
+    fn verified(&self) -> VerifiedAccount {
+        match self {
+            Identity::Owner => VerifiedAccount {
+                account: None,
+                name: "the server owner".into(),
+            },
+            Identity::User(user) => VerifiedAccount {
+                account: Some(user.id.clone()),
+                name: user.username.clone(),
+            },
+        }
+    }
+}
+
+/// The remote MCP endpoint's public paths. A tool request runs in the account
+/// whose grant its bearer token carries; the consent page signs the account
+/// in first; metadata and the token endpoint need no account and are answered
+/// by the owner's Bridge.
+async fn dispatch_mcp(host: &Host, endpoint: &McpEndpoint, mut request: Request) -> Response {
+    let path = request.uri().path().to_owned();
+    if path == "/api/mcp/oauth/authorize" {
+        return mcp_authorize(host, request).await;
+    }
+    if path.starts_with("/api/mcp/") && path != "/api/mcp/oauth/token" {
+        let grant = server_mode::request_credentials(request.headers())
+            .into_iter()
+            .find_map(|token| endpoint.oauth.validate_access(token.trim()));
+        if let Some(grant) = grant {
+            let identity = match grant.account {
+                None => Identity::Owner,
+                Some(id) => match host.users.get(&id) {
+                    Ok(user) if !user.disabled => Identity::User(user),
+                    // Disabling revokes grants; this covers a store that was not reachable.
+                    _ => {
+                        return (
+                            StatusCode::UNAUTHORIZED,
+                            Json(json!({"error": "invalid_token"})),
+                        )
+                            .into_response()
+                    }
+                },
+            };
+            request.extensions_mut().insert(identity.verified());
+            return run_as(host, &identity, request).await;
+        }
+        // The owner's endpoint answers an unknown token with the OAuth challenge.
+    }
+    run_as(host, &Identity::Owner, request).await
+}
+
+/// Largest consent form accepted.
+const MAX_FORM: usize = 64 * 1024;
+
+async fn mcp_authorize(host: &Host, request: Request) -> Response {
+    let identity = host.identify(request.headers());
+    if request.method() == Method::GET {
+        let query = request.uri().query().unwrap_or_default().to_owned();
+        return match identity {
+            Some(identity) => {
+                let mut request = request;
+                request.extensions_mut().insert(identity.verified());
+                run_as(host, &identity, request).await
+            }
+            None => mcp_sign_in_page(host, &query, None, StatusCode::OK),
+        };
+    }
+    let (parts, body) = request.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, MAX_FORM).await else {
+        return mcp_endpoint::bad_request("The form is too large");
+    };
+    let form: HashMap<String, String> =
+        form_urlencoded_pairs(std::str::from_utf8(&bytes).unwrap_or_default())
+            .into_iter()
+            .collect();
+    let field = |name: &str| form.get(name).map(String::as_str).unwrap_or_default();
+    if field("decision") == "signin" {
+        return mcp_sign_in(host, &form).await;
+    }
+    let Some(identity) = identity else {
+        return mcp_sign_in_page(
+            host,
+            "",
+            Some("Your sign-in ended. Start connecting from the MCP client again."),
+            StatusCode::UNAUTHORIZED,
+        );
+    };
+    let mut request = Request::from_parts(parts, Body::from(bytes));
+    request.extensions_mut().insert(identity.verified());
+    run_as(host, &identity, request).await
+}
+
+/// Signs the browser in for the consent page, then returns to it.
+async fn mcp_sign_in(host: &Host, form: &HashMap<String, String>) -> Response {
+    let field = |name: &str| {
+        form.get(name)
+            .map(|v| v.trim().to_owned())
+            .unwrap_or_default()
+    };
+    let query = field("query");
+    let key = field("access_token");
+    let token = if !key.is_empty() && host.options.key_login {
+        host.options.policy.accepts(&key).then_some(key)
+    } else {
+        let users = host.users.clone();
+        let (username, password) = (
+            field("username"),
+            form.get("password").cloned().unwrap_or_default(),
+        );
+        match blocking(move || users.login(&username, &password)).await {
+            Ok(login) => Some(login.token),
+            Err(UserError::Disabled) => {
+                return mcp_sign_in_page(
+                    host,
+                    &query,
+                    Some("This account is disabled. Ask an administrator to enable it."),
+                    StatusCode::FORBIDDEN,
+                )
+            }
+            Err(_) => None,
+        }
+    };
+    let Some(token) = token else {
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        return mcp_sign_in_page(
+            host,
+            &query,
+            Some("Wrong username or password."),
+            StatusCode::UNAUTHORIZED,
+        );
+    };
+    let location = format!("/api/mcp/oauth/authorize?{query}");
+    (
+        StatusCode::SEE_OTHER,
+        [
+            (header::LOCATION, location),
+            (
+                header::SET_COOKIE,
+                server_mode::session_cookie(&token, host.options.https),
+            ),
+        ],
+    )
+        .into_response()
+}
+
+fn mcp_sign_in_page(
+    host: &AccountsHost,
+    query: &str,
+    error: Option<&str>,
+    status: StatusCode,
+) -> Response {
+    use mcp_endpoint::escape;
+    let error = error
+        .map(|message| format!("<p role=\"alert\"><strong>{}</strong></p>", escape(message)))
+        .unwrap_or_default();
+    let key = if host.options.key_login {
+        "<details><summary>Use the server access token</summary>\
+         <label for=\"t\">Access token</label><input id=\"t\" name=\"access_token\" type=\"password\" autocomplete=\"off\"></details>"
+    } else {
+        ""
+    };
+    let body = format!(
+        "<p>Sign in with your account on this server to connect an MCP client. Its tools will run in your account.</p>{error}\
+         <form method=\"post\"><input type=\"hidden\" name=\"query\" value=\"{query}\">\
+         <label for=\"u\">Username</label><input id=\"u\" name=\"username\" autocomplete=\"username\">\
+         <label for=\"p\">Password</label><input id=\"p\" name=\"password\" type=\"password\" autocomplete=\"current-password\">\
+         {key}<div class=\"row\"><button name=\"decision\" value=\"signin\">Sign in</button></div></form>",
+        query = escape(query),
+    );
+    let mut response = (
+        status,
+        axum::response::Html(mcp_endpoint::page("Sign in to DeepSeek Code", &body)),
+    )
+        .into_response();
+    response.headers_mut().insert(
+        header::X_FRAME_OPTIONS,
+        axum::http::HeaderValue::from_static("DENY"),
+    );
+    response
 }
 
 /// Request fields that name a file or directory on the server.
@@ -643,11 +868,15 @@ async fn change_password(
     };
     let users = host.users.clone();
     let username = user.username.clone();
+    let account = user.id.clone();
     let result = blocking(move || {
         users.change_password(&user.id, &body.current, &body.new)?;
         users.login(&username, &body.new)
     })
     .await;
+    if result.is_ok() {
+        host.revoke_mcp(&account);
+    }
     match result {
         // Changing the password ends every login, so sign this browser in again.
         Ok(login) => signed_in(
@@ -730,6 +959,8 @@ async fn update_user(
         return response;
     }
     let users = host.users.clone();
+    let ends_access = body.password.is_some() || body.disabled == Some(true);
+    let account = id.clone();
     let result = blocking(move || {
         if let Some(password) = body.password.as_deref() {
             users.set_password(&id, password)?;
@@ -743,6 +974,9 @@ async fn update_user(
         users.get(&id)
     })
     .await;
+    if ends_access && result.is_ok() {
+        host.revoke_mcp(&account);
+    }
     match result {
         Ok(user) => Json(json!({"user": user})).into_response(),
         Err(error) => user_failure(error),

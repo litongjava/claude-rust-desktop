@@ -67,6 +67,9 @@ pub struct AuthorizationRequest {
     pub mode: String,
     /// Initial workspace path chosen on the consent page.
     pub workspace: Option<String>,
+    /// The account that approved the grant on a multi-user server; `None` is
+    /// the server owner.
+    pub account: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -83,6 +86,7 @@ pub struct Grant {
     pub mode: String,
     pub workspace: Option<String>,
     pub client_id: String,
+    pub account: Option<String>,
 }
 
 #[derive(Debug)]
@@ -99,6 +103,7 @@ struct PendingCode {
     code_challenge: String,
     mode: String,
     workspace: Option<String>,
+    account: Option<String>,
     expires_at: i64,
 }
 
@@ -113,6 +118,8 @@ struct StoredGrant {
     access_expires_at: i64,
     refresh_hash: String,
     refresh_expires_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    account: Option<String>,
 }
 
 impl OAuthStore {
@@ -146,6 +153,7 @@ impl OAuthStore {
             code_challenge: request.code_challenge,
             mode: request.mode,
             workspace: request.workspace,
+            account: request.account,
             expires_at: current + AUTHORIZATION_CODE_TTL_SECONDS,
         };
         let mut codes = self.codes.lock().unwrap_or_else(|error| error.into_inner());
@@ -210,6 +218,7 @@ impl OAuthStore {
             access_expires_at: current + ACCESS_TOKEN_TTL_SECONDS,
             refresh_hash: hash_token(&refresh_token),
             refresh_expires_at: current + REFRESH_TOKEN_TTL_SECONDS,
+            account: pending.account,
         })?;
         Ok(TokenResponse {
             access_token,
@@ -289,6 +298,7 @@ impl OAuthStore {
                 mode: grant.mode,
                 workspace: grant.workspace,
                 client_id: grant.client_id,
+                account: grant.account,
             })
     }
 
@@ -303,6 +313,22 @@ impl OAuthStore {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         write_grants(&self.data_dir, &[])
+    }
+
+    /// Removes every grant an account approved, and its pending codes, so a
+    /// disabled account or one whose password changed loses MCP access.
+    pub fn revoke_account(&self, account: &str) -> Result<()> {
+        self.codes
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .retain(|_, pending| pending.account.as_deref() != Some(account));
+        let _guard = self
+            .grants
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let mut grants = read_grants(&self.data_dir)?;
+        grants.retain(|grant| grant.account.as_deref() != Some(account));
+        write_grants(&self.data_dir, &grants)
     }
 
     fn store_grant(&self, grant: StoredGrant) -> Result<()> {
@@ -473,6 +499,7 @@ mod tests {
             code_challenge_method: "S256".to_string(),
             mode: MODE.to_string(),
             workspace: Some(WORKSPACE.to_string()),
+            account: None,
         }
     }
 
@@ -709,6 +736,45 @@ mod tests {
         assert_eq!(error.to_string(), "invalid_grant");
         let text = std::fs::read_to_string(dir.path().join("mcp/server/grants.json")).unwrap();
         assert_eq!(text.trim(), "[]");
+    }
+
+    #[test]
+    fn grants_remember_their_account_and_revoke_per_account() {
+        let (_dir, store, credentials) = setup();
+        let approve = |account: Option<&str>| {
+            let mut request = authorization_request(&credentials, REDIRECT_URI);
+            request.account = account.map(str::to_owned);
+            let code = store.issue_code(request).unwrap();
+            exchange(&store, &credentials, &code, REDIRECT_URI, VERIFIER).unwrap()
+        };
+        let alice = approve(Some("alice-id"));
+        let bob = approve(Some("bob-id"));
+        let owner = approve(None);
+        let account = |tokens: &TokenResponse| {
+            store
+                .validate_access(&tokens.access_token)
+                .map(|g| g.account)
+        };
+        assert_eq!(account(&alice), Some(Some("alice-id".into())));
+        assert_eq!(account(&owner), Some(None));
+
+        // A pending code of the revoked account is gone too.
+        let mut request = authorization_request(&credentials, REDIRECT_URI);
+        request.account = Some("alice-id".into());
+        let pending = store.issue_code(request).unwrap();
+        store.revoke_account("alice-id").unwrap();
+
+        assert_eq!(account(&alice), None);
+        assert!(store
+            .refresh(
+                &credentials.client_id,
+                &credentials.client_secret,
+                &alice.refresh_token
+            )
+            .is_err());
+        assert!(exchange(&store, &credentials, &pending, REDIRECT_URI, VERIFIER).is_err());
+        assert_eq!(account(&bob), Some(Some("bob-id".into())));
+        assert_eq!(account(&owner), Some(None));
     }
 
     #[test]

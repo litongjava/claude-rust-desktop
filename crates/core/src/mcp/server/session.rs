@@ -61,6 +61,11 @@ impl ServerConfig {
     }
 
     pub fn roots(&self) -> Vec<PathBuf> {
+        // An account on a multi-user server works only in its own workspace,
+        // whatever its configuration file lists.
+        if let Some(workspace) = crate::runtime::confined_workspace() {
+            return vec![workspace];
+        }
         if !self.workspace_roots.is_empty() {
             return self.workspace_roots.clone();
         }

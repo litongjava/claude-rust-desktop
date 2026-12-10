@@ -205,9 +205,6 @@ fn run(mut args: Args) -> anyhow::Result<()> {
         }
     }
     args.options.validate()?;
-    if args.accounts && args.options.enable_mcp_server {
-        anyhow::bail!("--enable-mcp-server does not support user accounts yet; add --no-accounts");
-    }
     let permissions = LaunchPermissions::parse(args.permissions.clone())?;
 
     tracing_subscriber::fmt()
@@ -325,7 +322,12 @@ async fn serve_accounts(
             mcp_server: false,
         },
         permissions,
+        mcp_server: options.enable_mcp_server,
+        mcp_public_url: options.mcp_public_url.clone(),
     })?;
+    if options.enable_mcp_server {
+        tracing::info!(module = "Bridge", "Remote MCP endpoint enabled at /api/mcp/{{mode}}/gemini; accounts approve their own clients");
+    }
     // Start the owner's data now so its scheduled tasks run before anyone signs in.
     host.start_owner().await?;
     let origins: Vec<axum::http::HeaderValue> = options

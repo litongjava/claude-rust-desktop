@@ -46,8 +46,21 @@ struct LiveSession {
     last_used: std::time::Instant,
 }
 
+/// Set by a multi-user server's host after it signed the caller in: the
+/// account the request belongs to (`None` for the server owner). Clients
+/// cannot set request extensions, so its presence is the proof.
+#[derive(Clone, Debug)]
+pub struct VerifiedAccount {
+    pub account: Option<String>,
+    /// Shown on the consent page so people see whose tools a client gets.
+    pub name: String,
+}
+
 pub struct McpEndpoint {
-    oauth: OAuthStore,
+    pub(crate) oauth: OAuthStore,
+    /// Where the server's one OAuth client lives: the server's data directory,
+    /// also on a multi-user server where requests run in account directories.
+    client_dir: std::path::PathBuf,
     sessions: Mutex<HashMap<String, LiveSession>>,
     hosts: Arc<deepseek_code_core::mcp::server::session::HostCache>,
     public_url: Option<String>,
@@ -62,6 +75,7 @@ impl McpEndpoint {
     ) -> Self {
         Self {
             oauth: OAuthStore::new(data_dir.to_path_buf()),
+            client_dir: data_dir.to_path_buf(),
             sessions: Mutex::default(),
             hosts: Arc::default(),
             public_url: public_url.map(|url| url.trim_end_matches('/').to_owned()),
@@ -137,15 +151,15 @@ pub fn routes(endpoint: Arc<McpEndpoint>) -> Router<AppState> {
         )
         .route(
             "/api/mcp/oauth/authorize",
-            get(move |State(state): State<AppState>, headers: HeaderMap, Query(query): Query<AuthorizeQuery>| async move {
+            get(move |State(state): State<AppState>, verified: Option<axum::Extension<VerifiedAccount>>, headers: HeaderMap, Query(query): Query<AuthorizeQuery>| async move {
                 let mode = requested_mode(&query);
-                let response = consent_page(&consent, &state, &headers, query).await;
+                let response = consent_page(&consent, &state, verified.map(|v| v.0), &headers, query).await;
                 tracing::info!(module = "McpEndpoint", mode, status = response.status().as_u16(), "OAuth consent page");
                 response
             })
-            .post(move |State(state): State<AppState>, headers: HeaderMap, Form(form): Form<AuthorizeForm>| async move {
+            .post(move |State(state): State<AppState>, verified: Option<axum::Extension<VerifiedAccount>>, headers: HeaderMap, Form(form): Form<AuthorizeForm>| async move {
                 let (mode, decision) = (form.mode.clone(), form.decision.clone());
-                let response = authorize(&approve, &state, &headers, form).await;
+                let response = authorize(&approve, &state, verified.map(|v| v.0), &headers, form).await;
                 tracing::info!(module = "McpEndpoint", mode, decision, status = response.status().as_u16(), "OAuth authorization");
                 response
             }),
@@ -161,8 +175,8 @@ pub fn routes(endpoint: Arc<McpEndpoint>) -> Router<AppState> {
         )
         .route(
             "/api/mcp/{mode}/gemini",
-            post(move |Path(mode): Path<String>, State(state): State<AppState>, headers: HeaderMap, body: axum::body::Bytes| async move {
-                mcp_post(&post_mcp, &state, &mode, &headers, &body).await
+            post(move |Path(mode): Path<String>, State(state): State<AppState>, verified: Option<axum::Extension<VerifiedAccount>>, headers: HeaderMap, body: axum::body::Bytes| async move {
+                mcp_post(&post_mcp, &state, &mode, verified.map(|v| v.0), &headers, &body).await
             })
             .get(|| async { StatusCode::METHOD_NOT_ALLOWED })
             .delete(move |Path(_mode): Path<String>, headers: HeaderMap| async move {
@@ -289,7 +303,7 @@ fn requested_mode(query: &AuthorizeQuery) -> String {
     deepseek_code_core::modes::DEFAULT_MODE_ID.to_owned()
 }
 
-fn escape(text: &str) -> String {
+pub(crate) fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
@@ -297,7 +311,7 @@ fn escape(text: &str) -> String {
         .replace('\'', "&#39;")
 }
 
-fn bad_request(message: &str) -> Response {
+pub(crate) fn bad_request(message: &str) -> Response {
     (
         StatusCode::BAD_REQUEST,
         Html(page(
@@ -308,7 +322,7 @@ fn bad_request(message: &str) -> Response {
         .into_response()
 }
 
-fn page(title: &str, body: &str) -> String {
+pub(crate) fn page(title: &str, body: &str) -> String {
     format!(
         "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{}</title>\
          <style>body{{font-family:system-ui,sans-serif;max-width:560px;margin:40px auto;padding:0 16px;color:#222;background:#fff}}\
@@ -325,6 +339,7 @@ fn page(title: &str, body: &str) -> String {
 async fn consent_page(
     endpoint: &McpEndpoint,
     state: &AppState,
+    verified: Option<VerifiedAccount>,
     headers: &HeaderMap,
     query: AuthorizeQuery,
 ) -> Response {
@@ -338,7 +353,7 @@ async fn consent_page(
         return bad_request("redirect_uri is not a valid URL");
     }
     let client =
-        match deepseek_code_core::mcp::server::oauth::load_or_create_client(&state.data_dir) {
+        match deepseek_code_core::mcp::server::oauth::load_or_create_client(&endpoint.client_dir) {
             Ok(client) => client,
             Err(error) => return bad_request(&format!("{error:#}")),
         };
@@ -354,7 +369,7 @@ async fn consent_page(
     {
         return bad_request(&format!("Unknown mode: {mode}"));
     }
-    let signed_in = endpoint.policy.authenticated(headers);
+    let signed_in = verified.is_some() || endpoint.policy.authenticated(headers);
     let db = state.db_manager.clone();
     let projects = tokio::task::spawn_blocking(move || db.projects())
         .await
@@ -395,12 +410,18 @@ async fn consent_page(
             .to_owned()
     };
     let body = format!(
-        "<p>An MCP client asks to run DeepSeek Code tools on this computer.</p>\
-         <p>Return address: <code>{redirect}</code></p><p>Mode: <code>{mode}</code></p>\
+        "{who}<p>Return address: <code>{redirect}</code></p><p>Mode: <code>{mode}</code></p>\
          <form method=\"post\">{h1}{h2}{h3}{h4}{h5}{h6}\
          <label for=\"w\">Starting workspace</label><select id=\"w\" name=\"workspace\">{options}</select>\
          {token_field}<div class=\"row\"><button name=\"decision\" value=\"deny\">Deny</button>\
          <button name=\"decision\" value=\"allow\">Allow</button></div></form>",
+        who = match &verified {
+            Some(VerifiedAccount { account: Some(_), name }) => format!(
+                "<p>An MCP client asks to run DeepSeek Code tools in your account <strong>{}</strong> on this server.</p>",
+                escape(name)
+            ),
+            _ => "<p>An MCP client asks to run DeepSeek Code tools on this computer.</p>".to_owned(),
+        },
         redirect = escape(&query.redirect_uri),
         mode = escape(&mode),
         h1 = hidden("client_id", &query.client_id),
@@ -434,6 +455,7 @@ fn redirect_with(redirect_uri: &str, params: &[(&str, &str)]) -> Response {
 async fn authorize(
     endpoint: &McpEndpoint,
     state: &AppState,
+    verified: Option<VerifiedAccount>,
     headers: &HeaderMap,
     form: AuthorizeForm,
 ) -> Response {
@@ -449,8 +471,9 @@ async fn authorize(
         let borrowed: Vec<(&str, &str)> = params.iter().map(|(k, v)| (*k, v.as_str())).collect();
         return redirect_with(&form.redirect_uri, &borrowed);
     }
-    let signed_in =
-        endpoint.policy.authenticated(headers) || endpoint.policy.accepts(form.access_token.trim());
+    let signed_in = verified.is_some()
+        || endpoint.policy.authenticated(headers)
+        || endpoint.policy.accepts(form.access_token.trim());
     if !signed_in {
         tokio::time::sleep(std::time::Duration::from_millis(800)).await;
         return (
@@ -468,7 +491,28 @@ async fn authorize(
     {
         return bad_request(&format!("Unknown mode: {}", form.mode));
     }
-    let workspace = form.workspace.trim();
+    let mut workspace = form.workspace.trim().to_owned();
+    if let Some(own) = deepseek_code_core::runtime::confined_workspace() {
+        if workspace.is_empty() {
+            workspace = own.to_string_lossy().into_owned();
+        } else if !std::path::Path::new(&workspace).is_absolute()
+            || !deepseek_code_core::runtime::account_allows(std::path::Path::new(&workspace))
+        {
+            return (
+                StatusCode::FORBIDDEN,
+                Html(page(
+                    "Authorization failed",
+                    &format!(
+                        "<p>{} is outside your workspace. Pick a folder in {}.</p>",
+                        escape(&workspace),
+                        escape(&own.to_string_lossy())
+                    ),
+                )),
+            )
+                .into_response();
+        }
+    }
+    let workspace = workspace.as_str();
     let request = AuthorizationRequest {
         client_id: form.client_id,
         redirect_uri: form.redirect_uri.clone(),
@@ -476,6 +520,7 @@ async fn authorize(
         code_challenge_method: form.code_challenge_method,
         mode: form.mode,
         workspace: (!workspace.is_empty()).then(|| workspace.to_owned()),
+        account: verified.and_then(|verified| verified.account),
     };
     match endpoint.oauth.issue_code(request) {
         Ok(code) => {
@@ -607,6 +652,7 @@ async fn mcp_post(
     endpoint: &McpEndpoint,
     state: &AppState,
     mode: &str,
+    verified: Option<VerifiedAccount>,
     headers: &HeaderMap,
     body: &[u8],
 ) -> Response {
@@ -626,7 +672,7 @@ async fn mcp_post(
                 .join(",")
         })
         .unwrap_or_else(|_| "unparsable".to_owned());
-    let response = handle_mcp_post(endpoint, state, mode, headers, body).await;
+    let response = handle_mcp_post(endpoint, state, mode, verified, headers, body).await;
     tracing::info!(
         module = "McpEndpoint",
         mode,
@@ -642,6 +688,7 @@ async fn handle_mcp_post(
     endpoint: &McpEndpoint,
     state: &AppState,
     mode: &str,
+    verified: Option<VerifiedAccount>,
     headers: &HeaderMap,
     body: &[u8],
 ) -> Response {
@@ -653,7 +700,12 @@ async fn handle_mcp_post(
         .and_then(|v| v.split_once(' '))
         .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
         .map(|(_, token)| token.trim());
-    let Some(grant) = token.and_then(|token| endpoint.oauth.validate_access(token)) else {
+    // On a multi-user server the host routed the request by its grant; a grant
+    // of another account never runs in this one.
+    let grant = token
+        .and_then(|token| endpoint.oauth.validate_access(token))
+        .filter(|grant| verified.as_ref().is_none_or(|v| v.account == grant.account));
+    let Some(grant) = grant else {
         let reason = match (authorization, token) {
             (None, _) => "no Authorization header",
             (Some(_), None) => "not a bearer token",
