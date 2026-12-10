@@ -3,6 +3,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { X, Github, ChevronDown, Link2, Folder, FileText, ChevronLeft, Check, Loader2 } from 'lucide-react';
 import { getGithubStatus, getGithubAuthUrl, getGithubRepos, getGithubContents, getGithubTree } from '../api';
 import GithubTokenForm from '../features/github/GithubTokenForm';
+import { useI18n } from '../hooks/useI18n';
 
 interface Repo {
   id: number;
@@ -55,7 +56,7 @@ interface Props {
   contextLimit?: number;
 }
 
-const BLUE = '#4B9EFA';
+const ACCENT = 'var(--bg-deepseek-accent)';
 const REPOS_CACHE_KEY = 'gh_repos_cache_v1';
 const TREE_CACHE_PREFIX = 'gh_tree_cache_v1:';
 const REPOS_TTL_MS = 60 * 60 * 1000; // 1 hour
@@ -83,6 +84,7 @@ function writeCache(key: string, data: any) {
 }
 
 const AddFromGithubModal: React.FC<Props> = ({ isOpen, onClose, onConfirm, currentContextTokens = 0, contextLimit = 200000 }) => {
+  const { t, locale } = useI18n();
   const [connected, setConnected] = useState<boolean | null>(null);
   // Without an OAuth client secret on the Bridge, connect with a token instead.
   const [oauthAvailable, setOauthAvailable] = useState(true);
@@ -95,7 +97,7 @@ const AddFromGithubModal: React.FC<Props> = ({ isOpen, onClose, onConfirm, curre
   const [currentPath, setCurrentPath] = useState('');
   const [entries, setEntries] = useState<GhEntry[]>([]);
   const [entriesLoading, setEntriesLoading] = useState(false);
-  const [browseError, setBrowseError] = useState<string | null>(null);
+  const [browseError, setBrowseError] = useState<{ key: string; detail?: string } | null>(null);
 
   const [tree, setTree] = useState<TreeEntry[] | null>(null);
   const [treeLoading, setTreeLoading] = useState(false);
@@ -183,7 +185,7 @@ const AddFromGithubModal: React.FC<Props> = ({ isOpen, onClose, onConfirm, curre
         setEntries([]);
       }
     } catch (e: unknown) {
-      setBrowseError(getErrorMessage(e) || 'Failed to load');
+      setBrowseError({ key: 'insights.add.loadFailed', detail: getErrorMessage(e, '') });
       setEntries([]);
     } finally {
       setEntriesLoading(false);
@@ -289,7 +291,7 @@ const AddFromGithubModal: React.FC<Props> = ({ isOpen, onClose, onConfirm, curre
     if (!url) return;
     const m = url.match(/github\.com[/:]([^/]+)\/([^/]+?)(?:\.git)?(?:\/(?:tree|blob)\/[^/]+\/(.+))?$/i);
     if (!m) {
-      setBrowseError('Invalid GitHub URL');
+      setBrowseError({ key: 'insights.add.invalidUrl' });
       return;
     }
     const [, owner, repoName, innerPath] = m;
@@ -325,7 +327,7 @@ const AddFromGithubModal: React.FC<Props> = ({ isOpen, onClose, onConfirm, curre
       onClose();
     } catch (e: unknown) {
       console.error('[GitHub Add] failed:', e);
-      setConfirmError(getErrorMessage(e) || 'Failed to add files');
+      setConfirmError(getErrorMessage(e, ''));
     } finally {
       setConfirming(false);
     }
@@ -340,13 +342,11 @@ const AddFromGithubModal: React.FC<Props> = ({ isOpen, onClose, onConfirm, curre
   const getEntryPctLabel = useCallback((entry: GhEntry): string => {
     if (!contextLimit) return '';
     const bytes = entry.type === 'file' ? (entry.size || 0) : getFolderSize(entry.path);
-    if (!bytes) return '<1%';
     const tokens = Math.ceil(bytes / 4);
     const pct = (tokens / contextLimit) * 100;
-    if (pct < 1) return '<1%';
-    if (pct < 10) return pct.toFixed(1) + '%';
-    return Math.round(pct).toLocaleString() + '%';
-  }, [contextLimit, getFolderSize]);
+    if (pct < 1) return t('insights.add.underOnePercent');
+    return new Intl.NumberFormat(locale, { style: 'percent', minimumFractionDigits: pct < 10 ? 1 : 0, maximumFractionDigits: pct < 10 ? 1 : 0 }).format(pct / 100);
+  }, [contextLimit, getFolderSize, locale, t]);
 
   if (!isOpen) return null;
 
@@ -361,8 +361,8 @@ const AddFromGithubModal: React.FC<Props> = ({ isOpen, onClose, onConfirm, curre
   const capacityLabel = capacityPctRaw === 0
     ? '0'
     : capacityPctRaw < 1
-      ? capacityPctRaw.toFixed(1)
-      : Math.round(capacityPctRaw).toLocaleString();
+      ? capacityPctRaw.toLocaleString(locale, { minimumFractionDigits: 1, maximumFractionDigits: 1 })
+      : Math.round(capacityPctRaw).toLocaleString(locale);
 
   return (
     <div
@@ -376,13 +376,14 @@ const AddFromGithubModal: React.FC<Props> = ({ isOpen, onClose, onConfirm, curre
         {/* Header */}
         <div className="flex items-start justify-between px-5 pt-5 pb-3">
           <div>
-            <h2 className="text-[15px] font-semibold text-deepseek-text">Add content from GitHub</h2>
+            <h2 className="text-[15px] font-semibold text-deepseek-text">{t('insights.add.title')}</h2>
             <p className="text-[12px] text-deepseek-textSecondary mt-0.5">
-              Select the files you would like to add to this chat
+              {t('insights.add.description')}
             </p>
           </div>
           <button
             onClick={handleClose}
+            aria-label={t('common.close')}
             className="p-1 text-deepseek-textSecondary hover:text-deepseek-text hover:bg-deepseek-hover rounded-md transition-colors"
           >
             <X size={16} />
@@ -397,10 +398,10 @@ const AddFromGithubModal: React.FC<Props> = ({ isOpen, onClose, onConfirm, curre
               ref={repoBtnRef}
               disabled={!connected}
               onClick={() => setShowRepoDropdown(prev => !prev)}
-              className="flex items-center gap-1.5 px-3 py-1.5 border border-deepseek-border rounded-lg text-[13px] text-deepseek-text bg-deepseek-input hover:bg-deepseek-hover transition-colors disabled:opacity-50 min-w-[180px]"
+              className="btn btn-secondary gap-1.5 text-[13px] disabled:opacity-50 min-w-[180px]"
             >
               <span className="truncate">
-                {selectedRepo ? selectedRepo.full_name : 'Select a repository'}
+                {selectedRepo ? selectedRepo.full_name : t('insights.add.selectRepo')}
               </span>
               <ChevronDown size={14} className="text-deepseek-textSecondary ml-auto flex-shrink-0" />
             </button>
@@ -408,11 +409,11 @@ const AddFromGithubModal: React.FC<Props> = ({ isOpen, onClose, onConfirm, curre
               <div className="absolute left-0 top-full mt-1 w-[300px] bg-deepseek-input border border-deepseek-border rounded-xl shadow-[0_4px_16px_rgba(0,0,0,0.16)] py-1 z-10 max-h-[260px] overflow-y-auto">
                 {reposLoading && (
                   <div className="px-4 py-3 text-[12px] text-deepseek-textSecondary flex items-center gap-2">
-                    <Loader2 size={12} className="animate-spin" /> Loading repositories...
+                    <Loader2 size={12} className="animate-spin" />{t('insights.add.loadingRepos')}
                   </div>
                 )}
                 {!reposLoading && repos.length === 0 && (
-                  <div className="px-4 py-3 text-[12px] text-deepseek-textSecondary">No repositories found</div>
+                  <div className="px-4 py-3 text-[12px] text-deepseek-textSecondary">{t('insights.add.noRepos')}</div>
                 )}
                 {!reposLoading && repos.map(r => (
                   <button
@@ -429,7 +430,7 @@ const AddFromGithubModal: React.FC<Props> = ({ isOpen, onClose, onConfirm, curre
           </div>
           <button
             onClick={() => setShowUrlInput(prev => !prev)}
-            title="Paste a GitHub URL"
+            title={t('insights.add.pasteUrl')}
             className="p-1.5 text-deepseek-textSecondary hover:text-deepseek-text hover:bg-deepseek-hover rounded-md transition-colors"
           >
             <Link2 size={16} />
@@ -444,13 +445,13 @@ const AddFromGithubModal: React.FC<Props> = ({ isOpen, onClose, onConfirm, curre
               value={urlInput}
               onChange={e => setUrlInput(e.target.value)}
               onKeyDown={e => { if (e.key === 'Enter') handleUrlSubmit(); }}
-              className="flex-1 px-3 py-1.5 border border-deepseek-border rounded-lg text-[13px] bg-deepseek-input text-deepseek-text outline-none focus:border-[#CCC] dark:focus:border-[#5a5a58]"
+              className="field-control flex-1 text-[13px]"
             />
             <button
               onClick={handleUrlSubmit}
-              className="px-3 py-1.5 bg-black text-white dark:bg-white dark:text-black rounded-lg text-[12px] hover:opacity-90 transition-opacity"
+              className="btn btn-primary text-[12px]"
             >
-              Open
+              {t('insights.add.openRepo')}
             </button>
           </div>
         )}
@@ -460,13 +461,13 @@ const AddFromGithubModal: React.FC<Props> = ({ isOpen, onClose, onConfirm, curre
           {connected === false && (
             <div className="flex-1 flex flex-col items-center justify-center gap-3 p-6 text-center">
               <Github size={36} className="text-deepseek-textSecondary" />
-              <p className="text-[13px] text-deepseek-textSecondary">Connect your GitHub account to browse repositories.</p>
+              <p className="text-[13px] text-deepseek-textSecondary">{t('insights.add.connectHint')}</p>
               {oauthAvailable ? (
                 <button
                   onClick={handleConnect}
-                  className="px-4 py-1.5 bg-black text-white dark:bg-white dark:text-black rounded-lg text-[13px] hover:opacity-90 transition-opacity"
+                  className="btn btn-primary text-[13px]"
                 >
-                  {connectingPoll ? 'Waiting for GitHub...' : 'Connect GitHub'}
+                  {connectingPoll ? t('insights.add.waiting') : t('insights.add.connect')}
                 </button>
               ) : (
                 <GithubTokenForm onConnected={() => setConnected(true)} />
@@ -477,7 +478,7 @@ const AddFromGithubModal: React.FC<Props> = ({ isOpen, onClose, onConfirm, curre
           {connected && !selectedRepo && (
             <div className="flex-1 flex items-center justify-center px-6 text-center">
               <p className="text-[13px] text-deepseek-textSecondary">
-                Select a repository or paste a URL above to get started
+                {t('insights.add.chooseHint')}
               </p>
             </div>
           )}
@@ -489,7 +490,7 @@ const AddFromGithubModal: React.FC<Props> = ({ isOpen, onClose, onConfirm, curre
                   <button
                     onClick={handleGoUp}
                     className="p-0.5 hover:text-deepseek-text hover:bg-deepseek-hover rounded"
-                    title="Go up"
+                    title={t('insights.add.goUp')}
                   >
                     <ChevronLeft size={14} />
                   </button>
@@ -503,14 +504,14 @@ const AddFromGithubModal: React.FC<Props> = ({ isOpen, onClose, onConfirm, curre
               <div className="flex-1 overflow-y-auto">
                 {entriesLoading && (
                   <div className="p-4 text-[12px] text-deepseek-textSecondary flex items-center gap-2">
-                    <Loader2 size={12} className="animate-spin" /> Loading...
+                    <Loader2 size={12} className="animate-spin" />{t('common.loading')}
                   </div>
                 )}
                 {browseError && !entriesLoading && (
-                  <div className="p-4 text-[12px] text-red-500">{browseError}</div>
+                  <div className="p-4 text-[12px] text-red-500">{browseError.detail || t(browseError.key)}</div>
                 )}
                 {!entriesLoading && !browseError && entries.length === 0 && (
-                  <div className="p-4 text-[12px] text-deepseek-textSecondary">Empty folder</div>
+                  <div className="p-4 text-[12px] text-deepseek-textSecondary">{t('insights.add.emptyFolder')}</div>
                 )}
                 {!entriesLoading && entries.map(entry => {
                   const isFile = entry.type === 'file';
@@ -524,7 +525,7 @@ const AddFromGithubModal: React.FC<Props> = ({ isOpen, onClose, onConfirm, curre
                       <div
                         onClick={(e) => { e.stopPropagation(); toggleEntry(entry); }}
                         className={`w-4 h-4 border rounded flex items-center justify-center flex-shrink-0 cursor-pointer ${isSelected ? 'border-transparent' : 'border-deepseek-border'}`}
-                        style={isSelected ? { backgroundColor: BLUE, borderColor: BLUE } : undefined}
+                        style={isSelected ? { backgroundColor: ACCENT, borderColor: ACCENT } : undefined}
                       >
                         {isSelected && <Check size={10} className="text-white" />}
                       </div>
@@ -535,11 +536,11 @@ const AddFromGithubModal: React.FC<Props> = ({ isOpen, onClose, onConfirm, curre
                         {isFile ? (
                           <FileText size={14} className="text-deepseek-textSecondary flex-shrink-0" />
                         ) : (
-                          <Folder size={14} className="flex-shrink-0" style={{ color: isSelected ? BLUE : undefined }} fill={isSelected ? BLUE : 'none'} />
+                          <Folder size={14} className="flex-shrink-0" style={{ color: isSelected ? ACCENT : undefined }} fill={isSelected ? ACCENT : 'none'} />
                         )}
                         <span className="truncate flex-1">{entry.name}</span>
                         <span className="text-[11px] text-deepseek-textSecondary flex-shrink-0">
-                          {isFile ? formatSize(entry.size) : getEntryPctLabel(entry)}
+                          {isFile ? formatSize(entry.size, locale) : getEntryPctLabel(entry)}
                         </span>
                       </div>
                     </div>
@@ -562,26 +563,25 @@ const AddFromGithubModal: React.FC<Props> = ({ isOpen, onClose, onConfirm, curre
             <div className="flex items-center gap-2 text-[12px] text-deepseek-textSecondary">
               <span>
                 {selected.size === 0
-                  ? 'Select files to add to chat context'
-                  : `${selected.size} item${selected.size > 1 ? 's' : ''} selected`}
+                  ? t('insights.add.selectFiles')
+                  : t('insights.add.selected', { count: selected.size })}
               </span>
             </div>
             <div className="flex items-center gap-3">
               <span
                 className="text-[11px] whitespace-nowrap"
-                style={{ color: isOverflow ? '#dc2626' : undefined }}
               >
-                <span className={isOverflow ? '' : 'text-deepseek-textSecondary'}>
-                  {capacityLabel}% of capacity used
+                <span className={isOverflow ? 'text-red-600' : 'text-deepseek-textSecondary'}>
+                  {t('insights.add.capacity', { percent: capacityLabel })}
                 </span>
               </span>
               <button
                 onClick={handleConfirm}
                 disabled={selected.size === 0 || confirming}
-                className="px-3 py-1.5 bg-black text-white dark:bg-white dark:text-black rounded-lg text-[12px] hover:opacity-90 transition-opacity disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5"
+                className="btn btn-primary text-[12px] disabled:opacity-40 disabled:cursor-not-allowed gap-1.5"
               >
                 {confirming && <Loader2 size={12} className="animate-spin" />}
-                Add to chat
+                {t('insights.add.confirm')}
               </button>
             </div>
           </div>
@@ -593,19 +593,22 @@ const AddFromGithubModal: React.FC<Props> = ({ isOpen, onClose, onConfirm, curre
             />
           </div>
         </div>
-        {confirmError && (
-          <div className="px-5 pb-3 text-[12px] text-red-500">{confirmError}</div>
+        {confirmError !== null && (
+          <div className="px-5 pb-3 text-[12px] text-red-500">{confirmError || t('insights.add.addFailed')}</div>
         )}
       </div>
     </div>
   );
 };
 
-function formatSize(n: number): string {
+function formatSize(n: number, locale: string): string {
   if (!n && n !== 0) return '';
-  if (n < 1024) return n + ' B';
-  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
-  return (n / (1024 * 1024)).toFixed(1) + ' MB';
+  const power = n < 1024 ? 0 : n < 1024 ** 2 ? 1 : 2;
+  const digits = power === 0 ? 0 : 1;
+  return new Intl.NumberFormat(locale, {
+    style: 'unit', unit: ['byte', 'kilobyte', 'megabyte'][power],
+    minimumFractionDigits: digits, maximumFractionDigits: digits,
+  }).format(n / 1024 ** power);
 }
 
 export default AddFromGithubModal;

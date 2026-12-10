@@ -2670,5 +2670,143 @@
       "dependencies": "Abhängigkeiten konnten nicht installiert werden. Überprüfen Sie Ihre Netzwerkverbindung und versuchen Sie es erneut.",
       "frame": "Der erste Frame konnte nicht gespeichert werden. Überprüfen Sie, ob der Ausgabeordner beschreibbar ist, und versuchen Sie es erneut."
     }
+  },
+  "insights": {
+    "hub": {
+      "title": "GitHub Hub",
+      "open": "Öffnen Sie {name} am GitHub",
+      "select": "Wählen Sie {name}",
+      "watch": "Sehen Sie sich {name} an",
+      "authorize": "Autorisieren Sie den GitHub-Zugriff",
+      "trending": "Im Trend",
+      "myRepos": "Meine Repositories",
+      "watched": "Beobachtet",
+      "integrations": "Integrationen",
+      "week": "Diese Woche",
+      "month": "Diesen Monat",
+      "allLanguages": "Alle Sprachen",
+      "searchRepos": "Durchsuchen Sie GitHub Repositorys",
+      "results": "Ergebnisse: {count}. Wählen Sie in Integrationen die zu vergleichenden Repositorys aus.",
+      "authRequired": "Autorisieren Sie den Zugriff GitHub, um Ihre Repositorys anzuzeigen.",
+      "authBrowser": "Im Browser autorisieren",
+      "authHint": "Nachdem Sie den Zugriff autorisiert haben, kehren Sie hierher zurück und aktualisieren Sie den Vorgang.",
+      "loadRepos": "Laden Sie meine Repositorys",
+      "emptyWatch": "Noch keine beobachteten Repositories. Wählen Sie die Glocke in einem Repository in „Trends“ oder „Suche“ aus, um sie anzusehen.",
+      "selectRepos": "Wählen Sie in „Trends“ oder „Suche“ mindestens zwei Repositorys aus.",
+      "returnForIdeas": "Dann kehren Sie hierher zurück, um zu sehen, wie Sie sie kombinieren können.",
+      "analyze": "Ausgewählte Repositories analysieren ({count})",
+      "ideas": "Integrationsideen",
+      "suggestions": "Vorschläge: {count}",
+      "score": "Innovationswert: {score}/10",
+      "integration": "Kombiniertes Projekt",
+      "viewPlan": "Plan ansehen",
+      "generateSkill": "Kompetenz generieren",
+      "patterns": {
+        "plugin-system": {
+          "name": "Plugin-System",
+          "idea": "Verwenden Sie das Plugin-System von {first} in {second}."
+        },
+        "pipeline-integration": {
+          "name": "CI/CD-Pipeline",
+          "idea": "Verbinden Sie {first} und {second} in einer CI/CD-Pipeline."
+        },
+        "micro-frontend": {
+          "name": "Mikro-Frontends",
+          "idea": "Kombinieren Sie die Schnittstellen von {first} und {second} mithilfe von Micro-Frontends."
+        },
+        "api-gateway": {
+          "name": "API Gateway",
+          "idea": "Verbinden Sie Dienste von {first} und {second} über ein API-Gateway."
+        },
+        "data-pipeline": {
+          "name": "Datenpipeline",
+          "idea": "Kombinieren Sie {first} und {second}, um Daten zu sammeln, zu verarbeiten und zu visualisieren."
+        },
+        "mcp-server": {
+          "name": "MCP Server",
+          "idea": "Machen Sie {first} als MCP-Server verfügbar, damit KI-Tools in {second} ihn verwenden können."
+        },
+        "cross-platform": {
+          "name": "Plattformübergreifende Unterstützung",
+          "idea": "Passen Sie {first} an, um auf den von {second} unterstützten Plattformen zu laufen."
+        },
+        "template-generation": {
+          "name": "Projektvorlage",
+          "idea": "Extrahieren Sie eine Vorlage aus {first}, um Projekte wie {second} zu starten."
+        }
+      }
+    },
+    "add": {
+      "title": "Inhalte hinzufügen von GitHub",
+      "description": "Wählen Sie Dateien oder Ordner aus, die Sie diesem Chat hinzufügen möchten.",
+      "selectRepo": "Wählen Sie ein Repository aus",
+      "loadingRepos": "Repositorys werden geladen…",
+      "noRepos": "Keine Repositorys gefunden. Fügen Sie eine GitHub-URL ein, um eine zu öffnen.",
+      "pasteUrl": "Fügen Sie eine GitHub-URL ein",
+      "openRepo": "Repository öffnen",
+      "connectHint": "Verbinden Sie Ihr GitHub-Konto, um Repositorys zu durchsuchen.",
+      "waiting": "Warten auf GitHub…",
+      "connect": "Verbinden Sie GitHub",
+      "chooseHint": "Wählen Sie ein Repository aus oder fügen Sie eine GitHub-URL ein, um Dateien zu durchsuchen.",
+      "goUp": "Gehen Sie zum übergeordneten Ordner",
+      "emptyFolder": "Dieser Ordner ist leer. Wählen Sie einen anderen Ordner oder ein anderes Repository.",
+      "selectFiles": "Wählen Sie Dateien aus, die Sie diesem Chat hinzufügen möchten.",
+      "selected": "Ausgewählte Artikel: {count}",
+      "capacity": "Verwendeter Kontext: {percent}%",
+      "underOnePercent": "Weniger als 1 %",
+      "confirm": "Zum Chat hinzufügen",
+      "invalidUrl": "Diese GitHub-URL ist ungültig. Fügen Sie einen Link zu einem Repository, einer Datei oder einem Ordner ein.",
+      "loadFailed": "Die Dateien konnten nicht geladen werden. Überprüfen Sie den Repository-Zugriff und versuchen Sie es erneut.",
+      "addFailed": "Die Dateien konnten nicht zu diesem Chat hinzugefügt werden. Überprüfen Sie Ihre Auswahl und versuchen Sie es erneut."
+    },
+    "chartValue": "{date}: {value}",
+    "inputTokens": "Eingabe-Tokens",
+    "outputTokens": "Ausgabetoken",
+    "analytics": {
+      "overview": "Überblick",
+      "events": "Veranstaltungen",
+      "messageSent": "Nachricht gesendet",
+      "conversationCreated": "Gespräch erstellt",
+      "tokensUsed": "Verwendete Token",
+      "toolExecuted": "Werkzeuglauf",
+      "slashCommand": "Slash-Befehl",
+      "fileUploaded": "Datei hochgeladen",
+      "toolCalls": "Werkzeugaufrufe",
+      "voiceInputs": "Spracheingaben",
+      "streak": "Aufeinanderfolgende aktive Tage",
+      "dailyMessages": "Durchschnittliche Nachrichten pro Tag",
+      "dailyTokens": "Durchschnittliche Token pro Tag",
+      "activeDay": "Aktivster Tag",
+      "eventTypes": "Veranstaltungstypen",
+      "byType": "Ereignisse nach Typ",
+      "messageTrend": "Nachrichten im Laufe der Zeit",
+      "tokenTrend": "Geben Sie Token im Laufe der Zeit aus",
+      "toolTrend": "Toolaufrufe im Laufe der Zeit",
+      "errorTrend": "Fehler im Laufe der Zeit",
+      "emptyChart": "Keine Aktivität in diesem Zeitraum. Versuchen Sie es mit einem längeren Zeitraum oder starten Sie einen Chat.",
+      "emptyEvents": "Noch keine Veranstaltungen. Senden Sie eine Nachricht, um die Aktivität hier zu sehen."
+    },
+    "cost": {
+      "title": "Kosten-Dashboard",
+      "today": "Die heutige Token-Nutzung",
+      "tokens": "Token",
+      "dailyLimit": "Tägliches Token-Budget: {limit}",
+      "dailyWarning": "Sie haben {percent} % Ihres Tagesbudgets verwendet.",
+      "monthlyWarning": "Sie haben {percent} % Ihres Monatsbudgets aufgebraucht.",
+      "lessThan": "Weniger als {amount}",
+      "budgetRatio": "{usage} / {limit}",
+      "budgetPercent": "{usage} / {limit} ({percent}%)",
+      "dailyBudget": "Tagesbudget",
+      "monthlyBudget": "Monatsbudget",
+      "totalCost": "Gesamtkosten",
+      "sessions": "Sitzungen",
+      "tokenTrend": "Token-Nutzung im Laufe der Zeit",
+      "byModel": "Verwendung nach Modell",
+      "settings": "Budgeteinstellungen",
+      "dailyTokenBudget": "Tägliches Token-Budget",
+      "monthlyTokenBudget": "Monatliches Token-Budget",
+      "noLimit": "Keine Begrenzung",
+      "save": "Budget sparen"
+    }
   }
 }

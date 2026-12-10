@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { BarChart3, TrendingUp, MessageSquare, Zap, AlertTriangle, Mic, Hash, FileUp, Activity, Calendar, ChevronLeft, ChevronRight, X } from 'lucide-react';
 import { getAnalyticsSummary, getAnalyticsRange, getAnalyticsEventCounts, getAnalyticsRecentEvents } from '../api';
 import CostTracker from './CostTracker';
+import { useI18n } from '../hooks/useI18n';
 
 interface DailyStats {
   date: string;
@@ -45,20 +46,22 @@ interface AnalyticsEvent {
   session_id: string | null;
 }
 
-const PERIOD_OPTIONS = [
-  { label: '7 天', days: 7 },
-  { label: '30 天', days: 30 },
-  { label: '90 天', days: 90 },
-];
+const PERIOD_OPTIONS = [7, 30, 90];
 
-function formatNumber(n: number): string {
-  if (n >= 1_000_000) return (n / 1_000_000).toFixed(1) + 'M';
-  if (n >= 1_000) return (n / 1_000).toFixed(1) + 'K';
-  return n.toString();
-}
+const EVENT_KEYS: Record<string, string> = {
+  message_sent: 'insights.analytics.messageSent',
+  conversation_created: 'insights.analytics.conversationCreated',
+  tokens_used: 'insights.analytics.tokensUsed',
+  tool_executed: 'insights.analytics.toolExecuted',
+  error: 'common.error',
+  voice_input: 'chat.voiceInput',
+  slash_command: 'insights.analytics.slashCommand',
+  file_uploaded: 'insights.analytics.fileUploaded',
+};
 
 function MiniBarChart({ data, dataKey, color = "var(--bg-deepseek-accent)" }: { data: DailyStats[]; dataKey: keyof DailyStats; color?: string }) {
-  if (data.length === 0) return <div className="h-24 flex items-center justify-center text-xs text-deepseek-textSecondary">暂无数据</div>;
+  const { t } = useI18n();
+  if (data.length === 0) return <div className="h-24 flex items-center justify-center text-xs text-deepseek-textSecondary">{t('insights.analytics.emptyChart')}</div>;
   const values = data.map(d => d[dataKey] as number);
   const max = Math.max(...values, 1);
 
@@ -74,7 +77,7 @@ function MiniBarChart({ data, dataKey, color = "var(--bg-deepseek-accent)" }: { 
               style={{ height: `${h}%`, backgroundColor: color, opacity: 0.8 }}
             />
             <div className="absolute bottom-full mb-1 left-1/2 -translate-x-1/2 hidden group-hover:block bg-deepseek-avatar text-deepseek-avatarText text-xs px-2 py-1 rounded whitespace-nowrap z-10">
-              {d.date}: {val}
+              {t('insights.chartValue', { date: d.date, value: val })}
             </div>
           </div>
         );
@@ -84,6 +87,10 @@ function MiniBarChart({ data, dataKey, color = "var(--bg-deepseek-accent)" }: { 
 }
 
 const AnalyticsPanel = ({ onClose }: { onClose: () => void }) => {
+  const { t, locale } = useI18n();
+  const formatNumber = (value: number) => value.toLocaleString(locale, value >= 1000
+    ? { notation: 'compact', minimumFractionDigits: 1, maximumFractionDigits: 1 } : undefined);
+  const eventLabel = (type: string) => Object.prototype.hasOwnProperty.call(EVENT_KEYS, type) ? t(EVENT_KEYS[type]) : type;
   const [tab, setTab] = useState<'overview' | 'trends' | 'events'>('overview');
   const [period, setPeriod] = useState(30);
   const [summary, setSummary] = useState<UsageSummary | null>(null);
@@ -127,14 +134,14 @@ const AnalyticsPanel = ({ onClose }: { onClose: () => void }) => {
   }, [onClose]);
 
   const statCards = summary ? [
-    { label: '消息数', value: formatNumber(summary.total_messages), icon: MessageSquare, color: 'text-blue-500' },
-    { label: '会话数', value: formatNumber(summary.total_conversations), icon: BarChart3, color: 'text-green-500' },
-    { label: '输入 Token', value: formatNumber(summary.total_tokens_input), icon: TrendingUp, color: 'text-purple-500' },
-    { label: '输出 Token', value: formatNumber(summary.total_tokens_output), icon: TrendingUp, color: 'text-orange-500' },
-    { label: '工具调用', value: formatNumber(summary.total_tools), icon: Zap, color: 'text-yellow-500' },
-    { label: '错误数', value: formatNumber(summary.total_errors), icon: AlertTriangle, color: 'text-red-500' },
-    { label: '语音输入', value: formatNumber(summary.total_voice_inputs ?? 0), icon: Mic, color: 'text-pink-500' },
-    { label: '连续天数', value: summary.streak_days.toString(), icon: Activity, color: 'text-cyan-500' },
+    { label: 'contextUsage.catMessages', value: formatNumber(summary.total_messages), icon: MessageSquare, color: 'text-blue-500' },
+    { label: 'customize.conversations', value: formatNumber(summary.total_conversations), icon: BarChart3, color: 'text-green-500' },
+    { label: 'insights.inputTokens', value: formatNumber(summary.total_tokens_input), icon: TrendingUp, color: 'text-purple-500' },
+    { label: 'insights.outputTokens', value: formatNumber(summary.total_tokens_output), icon: TrendingUp, color: 'text-orange-500' },
+    { label: 'insights.analytics.toolCalls', value: formatNumber(summary.total_tools), icon: Zap, color: 'text-yellow-500' },
+    { label: 'adminPages.keyPool.errors', value: formatNumber(summary.total_errors), icon: AlertTriangle, color: 'text-red-500' },
+    { label: 'insights.analytics.voiceInputs', value: formatNumber(summary.total_voice_inputs ?? 0), icon: Mic, color: 'text-pink-500' },
+    { label: 'insights.analytics.streak', value: summary.streak_days.toString(), icon: Activity, color: 'text-cyan-500' },
   ] : [];
 
   return (
@@ -146,43 +153,39 @@ const AnalyticsPanel = ({ onClose }: { onClose: () => void }) => {
         <div className="flex items-center justify-between px-6 py-4 border-b border-deepseek-border">
           <div className="flex items-center gap-3">
             <BarChart3 size={22} className="text-accent-text" />
-            <h2 className="text-lg font-semibold text-deepseek-text">使用统计</h2>
+            <h2 className="text-lg font-semibold text-deepseek-text">{t('general.showUsage')}</h2>
           </div>
           <div className="flex items-center gap-2">
-            {PERIOD_OPTIONS.map(opt => (
+            {PERIOD_OPTIONS.map(days => (
               <button
-                key={opt.days}
-                onClick={() => setPeriod(opt.days)}
-                className={`px-3 py-1 text-xs rounded-full transition-colors ${
-                  period === opt.days
-                    ? 'bg-accent text-white'
-                    : 'bg-deepseek-hover text-deepseek-textSecondary hover:bg-deepseek-btn-hover'
-                }`}
+                key={days}
+                onClick={() => setPeriod(days)}
+                className={`btn text-xs ${period === days ? 'btn-primary' : 'btn-secondary'}`}
               >
-                {opt.label}
+                {t('adminPages.dashboard.days', { count: days })}
               </button>
             ))}
-            <button onClick={refresh} className="ml-2 p-1.5 rounded-md hover:bg-deepseek-hover text-deepseek-textSecondary">
+            <button onClick={refresh} aria-label={t('customize.refresh')} className="ml-2 p-1.5 rounded-md hover:bg-deepseek-hover text-deepseek-textSecondary">
               <Activity size={16} />
             </button>
-            <button onClick={onClose} className="p-1.5 rounded-md hover:bg-deepseek-hover text-deepseek-textSecondary">
+            <button onClick={onClose} aria-label={t('common.close')} className="p-1.5 rounded-md hover:bg-deepseek-hover text-deepseek-textSecondary">
               <X size={16} />
             </button>
           </div>
         </div>
 
         <div className="flex border-b border-deepseek-border">
-          {(['overview', 'trends', 'events'] as const).map(t => (
+          {(['overview', 'trends', 'events'] as const).map(id => (
             <button
-              key={t}
-              onClick={() => setTab(t)}
+              key={id}
+              onClick={() => setTab(id)}
               className={`flex-1 py-2.5 text-sm font-medium transition-colors ${
-                tab === t
+                tab === id
                   ? 'text-deepseek-text border-b-2 border-accent'
                   : 'text-deepseek-textSecondary hover:text-deepseek-text'
               }`}
             >
-              {t === 'overview' ? '概览' : t === 'trends' ? '趋势' : '事件流'}
+              {t(id === 'trends' ? 'adminPages.dashboard.trends' : `insights.analytics.${id}`)}
             </button>
           ))}
         </div>
@@ -190,7 +193,7 @@ const AnalyticsPanel = ({ onClose }: { onClose: () => void }) => {
         <div className="flex-1 overflow-y-auto p-6">
           {loading ? (
             <div className="flex items-center justify-center py-12 text-deepseek-textSecondary">
-              <Activity size={20} className="animate-spin mr-2" /> 加载中...
+              <Activity size={20} className="animate-spin mr-2" />{t('common.loading')}
             </div>
           ) : tab === 'overview' ? (
             <div className="space-y-6">
@@ -200,7 +203,7 @@ const AnalyticsPanel = ({ onClose }: { onClose: () => void }) => {
                   <div key={card.label} className="bg-deepseek-hover rounded-lg p-3">
                     <div className="flex items-center gap-2 mb-1">
                       <card.icon size={14} className={card.color} />
-                      <span className="text-xs text-deepseek-textSecondary">{card.label}</span>
+                      <span className="text-xs text-deepseek-textSecondary">{t(card.label)}</span>
                     </div>
                     <div className="text-xl font-bold text-deepseek-text">{card.value}</div>
                   </div>
@@ -210,19 +213,19 @@ const AnalyticsPanel = ({ onClose }: { onClose: () => void }) => {
               {summary && (
                 <div className="grid grid-cols-2 gap-3">
                   <div className="bg-deepseek-hover rounded-lg p-4">
-                    <div className="text-xs text-deepseek-textSecondary mb-1">日均消息</div>
+                    <div className="text-xs text-deepseek-textSecondary mb-1">{t('insights.analytics.dailyMessages')}</div>
                     <div className="text-lg font-semibold text-deepseek-text">{summary.avg_daily_messages.toFixed(1)}</div>
                   </div>
                   <div className="bg-deepseek-hover rounded-lg p-4">
-                    <div className="text-xs text-deepseek-textSecondary mb-1">日均 Token</div>
+                    <div className="text-xs text-deepseek-textSecondary mb-1">{t('insights.analytics.dailyTokens')}</div>
                     <div className="text-lg font-semibold text-deepseek-text">{formatNumber(Math.round(summary.avg_daily_tokens))}</div>
                   </div>
                   <div className="bg-deepseek-hover rounded-lg p-4">
-                    <div className="text-xs text-deepseek-textSecondary mb-1">最活跃日</div>
+                    <div className="text-xs text-deepseek-textSecondary mb-1">{t('insights.analytics.activeDay')}</div>
                     <div className="text-lg font-semibold text-deepseek-text">{summary.most_active_day || '-'}</div>
                   </div>
                   <div className="bg-deepseek-hover rounded-lg p-4">
-                    <div className="text-xs text-deepseek-textSecondary mb-1">事件类型数</div>
+                    <div className="text-xs text-deepseek-textSecondary mb-1">{t('insights.analytics.eventTypes')}</div>
                     <div className="text-lg font-semibold text-deepseek-text">{eventCounts.length}</div>
                   </div>
                 </div>
@@ -230,25 +233,15 @@ const AnalyticsPanel = ({ onClose }: { onClose: () => void }) => {
 
               {eventCounts.length > 0 && (
                 <div>
-                  <h3 className="text-sm font-medium text-deepseek-text mb-3">事件分布</h3>
+                  <h3 className="text-sm font-medium text-deepseek-text mb-3">{t('insights.analytics.byType')}</h3>
                   <div className="space-y-2">
                     {eventCounts.map(ec => {
                       const maxCount = eventCounts[0]?.count || 1;
                       const pct = (ec.count / maxCount) * 100;
-                      const labelMap: Record<string, string> = {
-                        message_sent: '消息发送',
-                        conversation_created: '创建会话',
-                        tokens_used: 'Token 消耗',
-                        tool_executed: '工具调用',
-                        error: '错误',
-                        voice_input: '语音输入',
-                        slash_command: '斜杠命令',
-                        file_uploaded: '文件上传',
-                      };
                       return (
                         <div key={ec.event_type} className="flex items-center gap-3">
                           <span className="text-xs text-deepseek-textSecondary w-20 text-right truncate">
-                            {labelMap[ec.event_type] || ec.event_type}
+                            {eventLabel(ec.event_type)}
                           </span>
                           <div className="flex-1 h-5 bg-deepseek-btn-hover rounded-full overflow-hidden">
                             <div
@@ -267,38 +260,28 @@ const AnalyticsPanel = ({ onClose }: { onClose: () => void }) => {
           ) : tab === 'trends' ? (
             <div className="space-y-6">
               <div>
-                <h3 className="text-sm font-medium text-deepseek-text mb-2">消息趋势</h3>
+                <h3 className="text-sm font-medium text-deepseek-text mb-2">{t('insights.analytics.messageTrend')}</h3>
                 <MiniBarChart data={dailyStats} dataKey="messages_sent" color="#3b82f6" />
               </div>
               <div>
-                <h3 className="text-sm font-medium text-deepseek-text mb-2">Token 消耗趋势</h3>
+                <h3 className="text-sm font-medium text-deepseek-text mb-2">{t('insights.analytics.tokenTrend')}</h3>
                 <MiniBarChart data={dailyStats} dataKey="tokens_output" color="var(--bg-deepseek-accent)" />
               </div>
               <div>
-                <h3 className="text-sm font-medium text-deepseek-text mb-2">工具调用趋势</h3>
+                <h3 className="text-sm font-medium text-deepseek-text mb-2">{t('insights.analytics.toolTrend')}</h3>
                 <MiniBarChart data={dailyStats} dataKey="tools_executed" color="#10b981" />
               </div>
               <div>
-                <h3 className="text-sm font-medium text-deepseek-text mb-2">错误趋势</h3>
+                <h3 className="text-sm font-medium text-deepseek-text mb-2">{t('insights.analytics.errorTrend')}</h3>
                 <MiniBarChart data={dailyStats} dataKey="errors" color="#ef4444" />
               </div>
             </div>
           ) : (
             <div className="space-y-1">
               {recentEvents.length === 0 ? (
-                <div className="text-center py-8 text-deepseek-textSecondary text-sm">暂无事件记录</div>
+                <div className="text-center py-8 text-deepseek-textSecondary text-sm">{t('insights.analytics.emptyEvents')}</div>
               ) : (
                 recentEvents.map(ev => {
-                  const labelMap: Record<string, string> = {
-                    message_sent: '消息发送',
-                    conversation_created: '创建会话',
-                    tokens_used: 'Token 消耗',
-                    tool_executed: '工具调用',
-                    error: '错误',
-                    voice_input: '语音输入',
-                    slash_command: '斜杠命令',
-                    file_uploaded: '文件上传',
-                  };
                   const colorMap: Record<string, string> = {
                     message_sent: 'bg-blue-100 text-blue-700 dark:bg-blue-900 dark:text-blue-300',
                     conversation_created: 'bg-green-100 text-green-700 dark:bg-green-900 dark:text-green-300',
@@ -312,7 +295,7 @@ const AnalyticsPanel = ({ onClose }: { onClose: () => void }) => {
                   return (
                     <div key={ev.id} className="flex items-center gap-3 py-2 px-3 rounded-lg hover:bg-deepseek-hover">
                       <span className={`text-xs px-2 py-0.5 rounded-full ${colorMap[ev.event_type] || 'bg-deepseek-hover text-deepseek-textSecondary'}`}>
-                        {labelMap[ev.event_type] || ev.event_type}
+                        {eventLabel(ev.event_type)}
                       </span>
                       <span className="text-xs text-deepseek-textSecondary flex-1 truncate">
                         {ev.properties && Object.keys(ev.properties).length > 0

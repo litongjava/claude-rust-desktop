@@ -2670,5 +2670,143 @@
       "dependencies": "無法安裝相依套件。請檢查網路連線後再試一次。",
       "frame": "無法儲存第一個影格。請確認可寫入輸出資料夾後再試一次。"
     }
+  },
+  "insights": {
+    "hub": {
+      "title": "GitHub 中心",
+      "open": "在 GitHub 上開啟 {name}",
+      "select": "選擇 {name}",
+      "watch": "關注 {name}",
+      "authorize": "授權存取 GitHub",
+      "trending": "熱門",
+      "myRepos": "我的倉庫",
+      "watched": "已關注",
+      "integrations": "整合",
+      "week": "本週",
+      "month": "本月",
+      "allLanguages": "所有語言",
+      "searchRepos": "搜尋 GitHub 倉庫",
+      "results": "結果數：{count}。選擇倉庫後，可在「整合」中進行比較。",
+      "authRequired": "請授權存取 GitHub 以查看你的倉庫。",
+      "authBrowser": "在瀏覽器中授權",
+      "authHint": "授權後，請返回此處並刷新。",
+      "loadRepos": "加載我的倉庫",
+      "emptyWatch": "尚未關注倉庫。在「熱門」或「搜尋」中選擇倉庫旁的鈴鐺即可關注。",
+      "selectRepos": "請在「熱門」或「搜尋」中選取至少兩個倉庫。",
+      "returnForIdeas": "然後返回此處，查看整合這些倉庫的方法。",
+      "analyze": "分析所選倉庫（{count}）",
+      "ideas": "整合思路",
+      "suggestions": "建議數：{count}",
+      "score": "創新評分：{score}/10",
+      "integration": "整合後的項目",
+      "viewPlan": "查看方案",
+      "generateSkill": "生成技能",
+      "patterns": {
+        "plugin-system": {
+          "name": "插件系統",
+          "idea": "在 {second} 中使用 {first} 的插件系統。"
+        },
+        "pipeline-integration": {
+          "name": "CI/CD 管線",
+          "idea": "透過 CI/CD 管線連接 {first} 和 {second}。"
+        },
+        "micro-frontend": {
+          "name": "微前端",
+          "idea": "透過微前端架構整合 {first} 和 {second} 的介面。"
+        },
+        "api-gateway": {
+          "name": "API 網關",
+          "idea": "透過同一個 API 閘道連接 {first} 和 {second} 的服務。"
+        },
+        "data-pipeline": {
+          "name": "資料流水線",
+          "idea": "整合 {first} 和 {second}，用於擷取、處理和展示資料。"
+        },
+        "mcp-server": {
+          "name": "MCP 伺服器",
+          "idea": "將 {first} 封裝為 MCP 伺服器，以供 {second} 中的 AI 工具呼叫。"
+        },
+        "cross-platform": {
+          "name": "跨平台支援",
+          "idea": "適配 {first}，使其能在 {second} 支援的平台上運作。"
+        },
+        "template-generation": {
+          "name": "專案模板",
+          "idea": "從 {first} 提取模板，以便建立類似 {second} 的項目。"
+        }
+      }
+    },
+    "add": {
+      "title": "從 GitHub 新增內容",
+      "description": "選擇要新增至這個對話的檔案或資料夾。",
+      "selectRepo": "選擇倉庫",
+      "loadingRepos": "正在載入倉庫…",
+      "noRepos": "未找到倉庫。貼上 GitHub 連結即可打開倉庫。",
+      "pasteUrl": "貼上 GitHub 鏈接",
+      "openRepo": "開啟倉庫",
+      "connectHint": "連接 GitHub 帳號以瀏覽倉庫。",
+      "waiting": "正在等待 GitHub…",
+      "connect": "連接 GitHub",
+      "chooseHint": "選擇倉庫或貼上 GitHub 連結以瀏覽文件。",
+      "goUp": "返回上層資料夾",
+      "emptyFolder": "這個資料夾是空的。請選擇其他資料夾或倉庫。",
+      "selectFiles": "選擇要新增至這個對話的檔案。",
+      "selected": "已選項目數：{count}",
+      "capacity": "已使用上下文：{percent}%",
+      "underOnePercent": "不到 1%",
+      "confirm": "新增到對話",
+      "invalidUrl": "GitHub 連結無效。請貼上倉庫、文件或資料夾連結。",
+      "loadFailed": "無法載入檔案。請檢查倉庫存取權限後重試。",
+      "addFailed": "無法將文件新增至此對話。請檢查所選文件後重試。"
+    },
+    "chartValue": "{date}：{value}",
+    "inputTokens": "輸入詞元數",
+    "outputTokens": "輸出詞元數",
+    "analytics": {
+      "overview": "概覽",
+      "events": "事件",
+      "messageSent": "已發送訊息",
+      "conversationCreated": "已建立對話",
+      "tokensUsed": "已使用詞元",
+      "toolExecuted": "已運行工具",
+      "slashCommand": "斜槓命令",
+      "fileUploaded": "已上傳文件",
+      "toolCalls": "工具呼叫次數",
+      "voiceInputs": "語音輸入次數",
+      "streak": "連續活躍天數",
+      "dailyMessages": "日均訊息數",
+      "dailyTokens": "日均詞元數",
+      "activeDay": "最活躍日期",
+      "eventTypes": "事件類型數",
+      "byType": "按類型統計事件",
+      "messageTrend": "訊息數趨勢",
+      "tokenTrend": "輸出詞元數趨勢",
+      "toolTrend": "工具呼叫次數趨勢",
+      "errorTrend": "錯誤數趨勢",
+      "emptyChart": "此時段內暫無活動。請選擇較長的時段或開始對話。",
+      "emptyEvents": "暫無事件。發送訊息後即可在此查看活動。"
+    },
+    "cost": {
+      "title": "費用概覽",
+      "today": "今日詞元用量",
+      "tokens": "詞元",
+      "dailyLimit": "每日詞元預算：{limit}",
+      "dailyWarning": "你已使用每日預算的 {percent}%。",
+      "monthlyWarning": "你已使用每月預算的 {percent}%。",
+      "lessThan": "低於 {amount}",
+      "budgetRatio": "{usage} / {limit}",
+      "budgetPercent": "{usage} / {limit}（{percent}%）",
+      "dailyBudget": "每日預算",
+      "monthlyBudget": "每月預算",
+      "totalCost": "總費用",
+      "sessions": "會話數",
+      "tokenTrend": "詞元用量趨勢",
+      "byModel": "按模型統計用量",
+      "settings": "預算設定",
+      "dailyTokenBudget": "每日詞元預算",
+      "monthlyTokenBudget": "每月詞元預算",
+      "noLimit": "不限",
+      "save": "保存預算"
+    }
   }
 }

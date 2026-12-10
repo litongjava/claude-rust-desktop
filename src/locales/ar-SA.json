@@ -2670,5 +2670,143 @@
       "dependencies": "لا يمكن تثبيت التبعيات. تحقق من اتصال الشبكة وحاول مرة أخرى.",
       "frame": "تعذر حفظ الإطار الأول. تأكد من أن مجلد الإخراج قابل للكتابة وحاول مرة أخرى."
     }
+  },
+  "insights": {
+    "hub": {
+      "title": "GitHub المحور",
+      "open": "افتح {name} على GitHub",
+      "select": "اختر {name}",
+      "watch": "شاهد {name}",
+      "authorize": "تفويض الوصول إلى GitHub",
+      "trending": "تتجه",
+      "myRepos": "مستودعاتي",
+      "watched": "شاهد",
+      "integrations": "التكامل",
+      "week": "هذا الاسبوع",
+      "month": "هذا الشهر",
+      "allLanguages": "جميع اللغات",
+      "searchRepos": "ابحث عن مستودعات GitHub",
+      "results": "النتائج: {count}. حدد المستودعات للمقارنة في عمليات التكامل.",
+      "authRequired": "قم بتفويض GitHub للوصول لرؤية مستودعاتك.",
+      "authBrowser": "التفويض في المتصفح",
+      "authHint": "بعد السماح بالوصول، ارجع إلى هنا وقم بالتحديث.",
+      "loadRepos": "تحميل المستودعات الخاصة بي",
+      "emptyWatch": "لا توجد مستودعات تمت مشاهدتها حتى الآن. حدد الجرس الموجود في أحد المستودعات في Trending أو Search لمشاهدته.",
+      "selectRepos": "حدد مستودعين على الأقل في Trending أو Search.",
+      "returnForIdeas": "ثم ارجع إلى هنا لترى كيف يمكنك الجمع بينهما.",
+      "analyze": "تحليل المستودعات المحددة ({count})",
+      "ideas": "أفكار التكامل",
+      "suggestions": "اقتراحات: {count}",
+      "score": "درجة الابتكار: {score}/10",
+      "integration": "مشروع مشترك",
+      "viewPlan": "عرض الخطة",
+      "generateSkill": "توليد المهارة",
+      "patterns": {
+        "plugin-system": {
+          "name": "نظام البرنامج المساعد",
+          "idea": "استخدم نظام البرنامج المساعد من {first} في {second}."
+        },
+        "pipeline-integration": {
+          "name": "خط أنابيب CI/CD",
+          "idea": "قم بتوصيل {first} و{second} في خط أنابيب CI/CD."
+        },
+        "micro-frontend": {
+          "name": "الواجهات الأمامية الدقيقة",
+          "idea": "اجمع بين الواجهات {first} و{second} باستخدام الواجهات الأمامية الصغيرة."
+        },
+        "api-gateway": {
+          "name": "API البوابة",
+          "idea": "قم بتوصيل الخدمات من {first} و{second} من خلال بوابة API واحدة."
+        },
+        "data-pipeline": {
+          "name": "خط أنابيب البيانات",
+          "idea": "اجمع بين {first} و{second} لجمع البيانات ومعالجتها وتصورها."
+        },
+        "mcp-server": {
+          "name": "MCP الخادم",
+          "idea": "كشف {first} كخادم MCP حتى تتمكن أدوات الذكاء الاصطناعي في {second} من استخدامه."
+        },
+        "cross-platform": {
+          "name": "دعم عبر الأنظمة الأساسية",
+          "idea": "قم بتكييف {first} للتشغيل على الأنظمة الأساسية التي يدعمها {second}."
+        },
+        "template-generation": {
+          "name": "قالب المشروع",
+          "idea": "استخرج قالبًا من {first} لبدء مشاريع مثل {second}."
+        }
+      }
+    },
+    "add": {
+      "title": "أضف محتوى من GitHub",
+      "description": "اختر الملفات أو المجلدات لإضافتها إلى هذه الدردشة.",
+      "selectRepo": "حدد مستودعًا",
+      "loadingRepos": "جارٍ تحميل المستودعات...",
+      "noRepos": "لم يتم العثور على مستودعات. الصق عنوان URL GitHub لفتحه.",
+      "pasteUrl": "الصق عنوان URL GitHub",
+      "openRepo": "فتح المستودع",
+      "connectHint": "قم بتوصيل حسابك GitHub لتصفح المستودعات.",
+      "waiting": "في انتظار GitHub...",
+      "connect": "تواصل GitHub",
+      "chooseHint": "حدد مستودعًا أو الصق عنوان URL GitHub لتصفح الملفات.",
+      "goUp": "انتقل إلى المجلد الأصل",
+      "emptyFolder": "هذا المجلد فارغ. اختر مجلدًا أو مستودعًا آخر.",
+      "selectFiles": "حدد الملفات لإضافتها إلى هذه الدردشة.",
+      "selected": "العناصر المختارة: {count}",
+      "capacity": "السياق المستخدم: {percent}%",
+      "underOnePercent": "أقل من 1%",
+      "confirm": "أضف إلى الدردشة",
+      "invalidUrl": "عنوان URL هذا GitHub غير صالح. الصق رابطًا إلى مستودع أو ملف أو مجلد.",
+      "loadFailed": "لا يمكن تحميل الملفات. تحقق من الوصول إلى المستودع وحاول مرة أخرى.",
+      "addFailed": "لا يمكن إضافة الملفات إلى هذه الدردشة. تحقق من اختيارك وحاول مرة أخرى."
+    },
+    "chartValue": "{date}: {value}",
+    "inputTokens": "رموز الإدخال",
+    "outputTokens": "رموز الإخراج",
+    "analytics": {
+      "overview": "ملخص",
+      "events": "الأحداث",
+      "messageSent": "تم إرسال الرسالة",
+      "conversationCreated": "تم إنشاء المحادثة",
+      "tokensUsed": "الرموز المستخدمة",
+      "toolExecuted": "تشغيل الأداة",
+      "slashCommand": "أمر القطع",
+      "fileUploaded": "تم تحميل الملف",
+      "toolCalls": "مكالمات الأداة",
+      "voiceInputs": "المدخلات الصوتية",
+      "streak": "أيام نشطة متتالية",
+      "dailyMessages": "متوسط ​​الرسائل يوميا",
+      "dailyTokens": "متوسط ​​الرموز في اليوم الواحد",
+      "activeDay": "اليوم الأكثر نشاطا",
+      "eventTypes": "أنواع الأحداث",
+      "byType": "الأحداث حسب النوع",
+      "messageTrend": "رسائل على مر الزمن",
+      "tokenTrend": "رموز الإخراج مع مرور الوقت",
+      "toolTrend": "استدعاءات الأداة مع مرور الوقت",
+      "errorTrend": "الأخطاء مع مرور الوقت",
+      "emptyChart": "لا يوجد نشاط في هذه الفترة. حاول فترة أطول أو ابدأ محادثة.",
+      "emptyEvents": "لا توجد أحداث حتى الآن. أرسل رسالة لرؤية النشاط هنا."
+    },
+    "cost": {
+      "title": "لوحة التكلفة",
+      "today": "استخدام الرمز المميز اليوم",
+      "tokens": "الرموز",
+      "dailyLimit": "الميزانية الرمزية اليومية: {limit}",
+      "dailyWarning": "لقد استخدمت {percent}% من ميزانيتك اليومية.",
+      "monthlyWarning": "لقد استخدمت {percent}% من ميزانيتك الشهرية.",
+      "lessThan": "أقل من {amount}",
+      "budgetRatio": "{usage} / {limit}",
+      "budgetPercent": "{usage} / {limit} ({percent}%)",
+      "dailyBudget": "الميزانية اليومية",
+      "monthlyBudget": "الميزانية الشهرية",
+      "totalCost": "التكلفة الإجمالية",
+      "sessions": "الجلسات",
+      "tokenTrend": "استخدام الرمز مع مرور الوقت",
+      "byModel": "الاستخدام حسب الموديل",
+      "settings": "إعدادات الميزانية",
+      "dailyTokenBudget": "الميزانية الرمزية اليومية",
+      "monthlyTokenBudget": "ميزانية الرمز الشهرية",
+      "noLimit": "لا يوجد حد",
+      "save": "حفظ الميزانية"
+    }
   }
 }

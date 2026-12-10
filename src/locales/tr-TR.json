@@ -2670,5 +2670,143 @@
       "dependencies": "Bağımlılıklar yüklenemedi. Ağ bağlantınızı kontrol edip tekrar deneyin.",
       "frame": "İlk kare kaydedilemedi. Çıkış klasörünün yazılabilir olup olmadığını kontrol edin ve tekrar deneyin."
     }
+  },
+  "insights": {
+    "hub": {
+      "title": "GitHub merkez",
+      "open": "{name}'yi GitHub tarihinde açın",
+      "select": "{name}'yi seçin",
+      "watch": "{name} izle",
+      "authorize": "GitHub erişimine yetki ver",
+      "trending": "Trend olan",
+      "myRepos": "Depolarım",
+      "watched": "izlendi",
+      "integrations": "Entegrasyonlar",
+      "week": "Bu hafta",
+      "month": "Bu ay",
+      "allLanguages": "Tüm diller",
+      "searchRepos": "GitHub depoda ara",
+      "results": "Sonuçlar: {count}. Entegrasyonlarda karşılaştırılacak depoları seçin.",
+      "authRequired": "Depolarınızı görmek için GitHub erişimine yetki verin.",
+      "authBrowser": "Tarayıcıda yetkilendir",
+      "authHint": "Erişime izin verdikten sonra buraya geri dönün ve yenileyin.",
+      "loadRepos": "Depolarımı yükle",
+      "emptyWatch": "Henüz izlenen depo yok. İzlemek için Trendler veya Arama bölümündeki bir veri havuzundaki zili seçin.",
+      "selectRepos": "Trendler veya Arama'da en az iki veri havuzu seçin.",
+      "returnForIdeas": "Daha sonra bunları nasıl birleştirebileceğinizi görmek için buraya dönün.",
+      "analyze": "Seçilen depoları analiz edin ({count})",
+      "ideas": "Entegrasyon fikirleri",
+      "suggestions": "Öneriler: {count}",
+      "score": "Yenilik puanı: {score}/10",
+      "integration": "Kombine proje",
+      "viewPlan": "Planı görüntüle",
+      "generateSkill": "Beceri oluştur",
+      "patterns": {
+        "plugin-system": {
+          "name": "Eklenti sistemi",
+          "idea": "{first}'deki eklenti sistemini {second}'de kullanın."
+        },
+        "pipeline-integration": {
+          "name": "CI/CD ardışık düzeni",
+          "idea": "{first} ve {second}'yi bir CI/CD ardışık düzenine bağlayın."
+        },
+        "micro-frontend": {
+          "name": "Mikro ön uçlar",
+          "idea": "Mikro ön uçları kullanarak {first} ve {second} arayüzlerini birleştirin."
+        },
+        "api-gateway": {
+          "name": "API ağ geçidi",
+          "idea": "{first} ve {second} servislerini tek bir API ağ geçidi aracılığıyla bağlayın."
+        },
+        "data-pipeline": {
+          "name": "Veri hattı",
+          "idea": "Verileri toplamak, işlemek ve görselleştirmek için {first} ve {second}'yi birleştirin."
+        },
+        "mcp-server": {
+          "name": "MCP sunucu",
+          "idea": "{first} öğesini bir MCP sunucusu olarak gösterin, böylece {second} içindeki AI araçları bunu kullanabilir."
+        },
+        "cross-platform": {
+          "name": "Platformlar arası destek",
+          "idea": "{first} öğesini, {second} tarafından desteklenen platformlarda çalışacak şekilde uyarlayın."
+        },
+        "template-generation": {
+          "name": "Proje şablonu",
+          "idea": "{first} gibi projeleri başlatmak için {second}'den bir şablon çıkarın."
+        }
+      }
+    },
+    "add": {
+      "title": "GitHub adresinden içerik ekleyin",
+      "description": "Bu sohbete eklenecek dosya veya klasörleri seçin.",
+      "selectRepo": "Bir depo seçin",
+      "loadingRepos": "Depolar yükleniyor…",
+      "noRepos": "Hiçbir depo bulunamadı. Birini açmak için GitHub URL'yi yapıştırın.",
+      "pasteUrl": "GitHub URL'sini yapıştırın",
+      "openRepo": "Depoyu aç",
+      "connectHint": "Depolara göz atmak için GitHub hesabınızı bağlayın.",
+      "waiting": "GitHub bekleniyor…",
+      "connect": "GitHub bağlanın",
+      "chooseHint": "Dosyalara göz atmak için bir depo seçin veya GitHub URL'sini yapıştırın.",
+      "goUp": "Ana klasöre git",
+      "emptyFolder": "Bu klasör boş. Başka bir klasör veya depo seçin.",
+      "selectFiles": "Bu sohbete eklenecek dosyaları seçin.",
+      "selected": "Seçilen öğeler: {count}",
+      "capacity": "Kullanılan bağlam: {percent}%",
+      "underOnePercent": "%1'den az",
+      "confirm": "Sohbete ekle",
+      "invalidUrl": "Bu GitHub URL'si geçerli değil. Bir depoya, dosyaya veya klasöre bağlantı yapıştırın.",
+      "loadFailed": "Dosyalar yüklenemedi. Depo erişimini kontrol edin ve tekrar deneyin.",
+      "addFailed": "Dosyalar bu sohbete eklenemedi. Seçiminizi kontrol edip tekrar deneyin."
+    },
+    "chartValue": "{date}: {value}",
+    "inputTokens": "Giriş jetonları",
+    "outputTokens": "Çıkış jetonları",
+    "analytics": {
+      "overview": "Genel Bakış",
+      "events": "Olaylar",
+      "messageSent": "Mesaj gönderildi",
+      "conversationCreated": "Görüşme oluşturuldu",
+      "tokensUsed": "Kullanılan jetonlar",
+      "toolExecuted": "Takım çalıştırma",
+      "slashCommand": "Eğik çizgi komutu",
+      "fileUploaded": "Dosya yüklendi",
+      "toolCalls": "Araç çağrıları",
+      "voiceInputs": "Ses girişleri",
+      "streak": "Ardışık aktif günler",
+      "dailyMessages": "Günlük ortalama mesaj",
+      "dailyTokens": "Günlük ortalama jetonlar",
+      "activeDay": "En aktif gün",
+      "eventTypes": "Etkinlik türleri",
+      "byType": "Türe göre etkinlikler",
+      "messageTrend": "Zaman içindeki mesajlar",
+      "tokenTrend": "Zaman içinde token çıkışı",
+      "toolTrend": "Zaman içindeki araç çağrıları",
+      "errorTrend": "Zaman içindeki hatalar",
+      "emptyChart": "Bu dönemde faaliyet yok. Daha uzun bir süre deneyin veya bir sohbet başlatın.",
+      "emptyEvents": "Henüz etkinlik yok. Buradaki etkinliği görmek için mesaj gönderin."
+    },
+    "cost": {
+      "title": "Maliyet kontrol paneli",
+      "today": "Bugünkü token kullanımı",
+      "tokens": "jetonlar",
+      "dailyLimit": "Günlük token bütçesi: {limit}",
+      "dailyWarning": "Günlük bütçenizin %{percent} kadarını kullandınız.",
+      "monthlyWarning": "Aylık bütçenizin %{percent} kadarını kullandınız.",
+      "lessThan": "{amount}'den az",
+      "budgetRatio": "{usage} / {limit}",
+      "budgetPercent": "{usage} / {limit} ({percent}%)",
+      "dailyBudget": "Günlük bütçe",
+      "monthlyBudget": "Aylık bütçe",
+      "totalCost": "Toplam maliyet",
+      "sessions": "Oturumlar",
+      "tokenTrend": "Zaman içinde jeton kullanımı",
+      "byModel": "Modele göre kullanım",
+      "settings": "Bütçe ayarları",
+      "dailyTokenBudget": "Günlük jeton bütçesi",
+      "monthlyTokenBudget": "Aylık jeton bütçesi",
+      "noLimit": "Sınır yok",
+      "save": "Bütçeden tasarruf edin"
+    }
   }
 }

@@ -2670,5 +2670,143 @@
       "dependencies": "종속성을 설치할 수 없습니다. 네트워크 연결을 확인하고 다시 시도하세요.",
       "frame": "첫 번째 프레임을 저장할 수 없습니다. 출력 폴더가 쓰기 가능한지 확인하고 다시 시도하십시오."
     }
+  },
+  "insights": {
+    "hub": {
+      "title": "GitHub 허브",
+      "open": "GitHub에서 {name} 열기",
+      "select": "{name}을 선택하세요.",
+      "watch": "{name} 시청하기",
+      "authorize": "GitHub 액세스 승인",
+      "trending": "인기 급상승",
+      "myRepos": "내 저장소",
+      "watched": "시청함",
+      "integrations": "통합",
+      "week": "이번주",
+      "month": "이번 달",
+      "allLanguages": "모든 언어",
+      "searchRepos": "GitHub 저장소 검색",
+      "results": "결과: {count}. 통합에서 비교할 저장소를 선택하세요.",
+      "authRequired": "저장소를 보려면 GitHub 액세스를 승인하세요.",
+      "authBrowser": "브라우저에서 승인",
+      "authHint": "액세스를 승인한 후 여기로 돌아와서 새로고침하세요.",
+      "loadRepos": "내 저장소 로드",
+      "emptyWatch": "아직 본 저장소가 없습니다. 시청하려면 인기 급상승 또는 검색 저장소에서 종을 선택하세요.",
+      "selectRepos": "인기 급상승 또는 검색에서 저장소를 두 개 이상 선택하세요.",
+      "returnForIdeas": "그런 다음 여기로 돌아와서 어떻게 결합할 수 있는지 알아보세요.",
+      "analyze": "선택한 저장소 분석({count})",
+      "ideas": "통합 아이디어",
+      "suggestions": "제안: {count}",
+      "score": "혁신 점수: {score}/10",
+      "integration": "결합된 프로젝트",
+      "viewPlan": "계획 보기",
+      "generateSkill": "스킬 생성",
+      "patterns": {
+        "plugin-system": {
+          "name": "플러그인 시스템",
+          "idea": "{second}에 있는 {first}의 플러그인 시스템을 사용하세요."
+        },
+        "pipeline-integration": {
+          "name": "CI/CD 파이프라인",
+          "idea": "CI/CD 파이프라인에서 {first} 및 {second}을 연결합니다."
+        },
+        "micro-frontend": {
+          "name": "마이크로 프런트엔드",
+          "idea": "마이크로 프런트엔드를 사용하여 {first} 및 {second}의 인터페이스를 결합합니다."
+        },
+        "api-gateway": {
+          "name": "API 게이트웨이",
+          "idea": "하나의 API 게이트웨이를 통해 {first} 및 {second}의 서비스를 연결합니다."
+        },
+        "data-pipeline": {
+          "name": "데이터 파이프라인",
+          "idea": "{first}과 {second}을 결합하여 데이터를 수집, 처리 및 시각화합니다."
+        },
+        "mcp-server": {
+          "name": "MCP 서버",
+          "idea": "{first}을 MCP 서버로 노출하면 {second}의 AI 도구가 이를 사용할 수 있습니다."
+        },
+        "cross-platform": {
+          "name": "크로스 플랫폼 지원",
+          "idea": "{second}이 지원하는 플랫폼에서 실행되도록 {first}을 조정합니다."
+        },
+        "template-generation": {
+          "name": "프로젝트 템플릿",
+          "idea": "{first}에서 템플릿을 추출하여 {second}과 같은 프로젝트를 시작하세요."
+        }
+      }
+    },
+    "add": {
+      "title": "GitHub의 콘텐츠 추가",
+      "description": "이 채팅에 추가할 파일이나 폴더를 선택하세요.",
+      "selectRepo": "저장소 선택",
+      "loadingRepos": "저장소 로드 중…",
+      "noRepos": "저장소를 찾을 수 없습니다. URL을 열려면 GitHub URL을 붙여넣으세요.",
+      "pasteUrl": "GitHub URL을 붙여넣으세요.",
+      "openRepo": "저장소 열기",
+      "connectHint": "GitHub 계정을 연결하여 저장소를 찾아보세요.",
+      "waiting": "GitHub을 기다리는 중…",
+      "connect": "연결 GitHub",
+      "chooseHint": "저장소를 선택하거나 GitHub URL을 붙여넣어 파일을 찾아보세요.",
+      "goUp": "상위 폴더로 이동",
+      "emptyFolder": "이 폴더는 비어 있습니다. 다른 폴더나 저장소를 선택하세요.",
+      "selectFiles": "이 채팅에 추가할 파일을 선택하세요.",
+      "selected": "선택한 항목: {count}",
+      "capacity": "사용된 컨텍스트: {percent}%",
+      "underOnePercent": "1% 미만",
+      "confirm": "채팅에 추가",
+      "invalidUrl": "이 GitHub URL은 유효하지 않습니다. 저장소, 파일 또는 폴더에 대한 링크를 붙여넣습니다.",
+      "loadFailed": "파일을 로드할 수 없습니다. 저장소 액세스를 확인하고 다시 시도하세요.",
+      "addFailed": "이 채팅에 파일을 추가할 수 없습니다. 선택 사항을 확인하고 다시 시도해 보세요."
+    },
+    "chartValue": "{date}: {value}",
+    "inputTokens": "입력 토큰",
+    "outputTokens": "출력 토큰",
+    "analytics": {
+      "overview": "개요",
+      "events": "이벤트",
+      "messageSent": "메시지가 전송되었습니다",
+      "conversationCreated": "대화가 생성되었습니다.",
+      "tokensUsed": "사용된 토큰",
+      "toolExecuted": "도구 실행",
+      "slashCommand": "슬래시 명령",
+      "fileUploaded": "파일이 업로드됨",
+      "toolCalls": "도구 호출",
+      "voiceInputs": "음성 입력",
+      "streak": "연속 활동 일수",
+      "dailyMessages": "일일 평균 메시지",
+      "dailyTokens": "일일 평균 토큰",
+      "activeDay": "가장 활동적인 날",
+      "eventTypes": "이벤트 유형",
+      "byType": "유형별 이벤트",
+      "messageTrend": "시간 경과에 따른 메시지",
+      "tokenTrend": "시간 경과에 따른 토큰 출력",
+      "toolTrend": "시간 경과에 따른 도구 호출",
+      "errorTrend": "시간 경과에 따른 오류",
+      "emptyChart": "이 기간에는 활동이 없습니다. 좀 더 오랜 시간 동안 시도하거나 채팅을 시작하세요.",
+      "emptyEvents": "아직 이벤트가 없습니다. 여기에서 활동을 보려면 메시지를 보내세요."
+    },
+    "cost": {
+      "title": "비용 대시보드",
+      "today": "오늘의 토큰 사용량",
+      "tokens": "토큰",
+      "dailyLimit": "일일 토큰 예산: {limit}",
+      "dailyWarning": "일일예산의 {percent}%를 사용했습니다.",
+      "monthlyWarning": "월 예산의 {percent}%를 사용했습니다.",
+      "lessThan": "{amount} 미만",
+      "budgetRatio": "{usage} / {limit}",
+      "budgetPercent": "{usage} / {limit} ({percent}%)",
+      "dailyBudget": "일일예산",
+      "monthlyBudget": "월예산",
+      "totalCost": "총 비용",
+      "sessions": "세션",
+      "tokenTrend": "시간 경과에 따른 토큰 사용량",
+      "byModel": "모델별 사용량",
+      "settings": "예산 설정",
+      "dailyTokenBudget": "일일 토큰 예산",
+      "monthlyTokenBudget": "월간 토큰 예산",
+      "noLimit": "제한 없음",
+      "save": "예산 절약"
+    }
   }
 }

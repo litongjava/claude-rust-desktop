@@ -2670,5 +2670,143 @@
       "dependencies": "Không thể cài đặt phần phụ thuộc. Hãy kiểm tra kết nối mạng của bạn và thử lại.",
       "frame": "Không thể lưu khung hình đầu tiên. Kiểm tra xem thư mục đầu ra có thể ghi được không và thử lại."
     }
+  },
+  "insights": {
+    "hub": {
+      "title": "GitHub trung tâm",
+      "open": "Mở {name} vào GitHub",
+      "select": "Chọn {name}",
+      "watch": "Xem {name}",
+      "authorize": "Cho phép GitHub truy cập",
+      "trending": "Xu hướng",
+      "myRepos": "kho của tôi",
+      "watched": "Đã xem",
+      "integrations": "Tích hợp",
+      "week": "Tuần này",
+      "month": "Tháng này",
+      "allLanguages": "Tất cả ngôn ngữ",
+      "searchRepos": "Tìm kiếm GitHub kho lưu trữ",
+      "results": "Kết quả: {count}. Chọn kho lưu trữ để so sánh trong Tích hợp.",
+      "authRequired": "Cho phép GitHub quyền truy cập để xem kho lưu trữ của bạn.",
+      "authBrowser": "Ủy quyền trong trình duyệt",
+      "authHint": "Sau khi bạn cấp quyền truy cập, hãy quay lại đây và làm mới.",
+      "loadRepos": "Tải kho của tôi",
+      "emptyWatch": "Chưa có kho lưu trữ nào được xem. Chọn chuông trên kho lưu trữ trong Thịnh hành hoặc Tìm kiếm để xem.",
+      "selectRepos": "Chọn ít nhất hai kho lưu trữ trong Xu hướng hoặc Tìm kiếm.",
+      "returnForIdeas": "Sau đó quay lại đây để xem bạn có thể kết hợp chúng như thế nào.",
+      "analyze": "Phân tích các kho lưu trữ đã chọn ({count})",
+      "ideas": "Ý tưởng hội nhập",
+      "suggestions": "Gợi ý: {count}",
+      "score": "Điểm đổi mới: {score}/10",
+      "integration": "Dự án kết hợp",
+      "viewPlan": "Xem kế hoạch",
+      "generateSkill": "Tạo kỹ năng",
+      "patterns": {
+        "plugin-system": {
+          "name": "Hệ thống plugin",
+          "idea": "Sử dụng hệ thống plugin từ {first} trong {second}."
+        },
+        "pipeline-integration": {
+          "name": "Đường dẫn CI/CD",
+          "idea": "Kết nối {first} và {second} trong đường dẫn CI/CD."
+        },
+        "micro-frontend": {
+          "name": "Giao diện vi mô",
+          "idea": "Kết hợp các giao diện của {first} và {second} bằng cách sử dụng giao diện người dùng vi mô."
+        },
+        "api-gateway": {
+          "name": "API cổng",
+          "idea": "Kết nối các dịch vụ từ {first} và {second} thông qua một cổng API."
+        },
+        "data-pipeline": {
+          "name": "Đường dẫn dữ liệu",
+          "idea": "Kết hợp {first} và {second} để thu thập, xử lý và trực quan hóa dữ liệu."
+        },
+        "mcp-server": {
+          "name": "MCP máy chủ",
+          "idea": "Hiển thị {first} dưới dạng máy chủ MCP để các công cụ AI trong {second} có thể sử dụng nó."
+        },
+        "cross-platform": {
+          "name": "Hỗ trợ đa nền tảng",
+          "idea": "Điều chỉnh {first} để chạy trên nền tảng được {second} hỗ trợ."
+        },
+        "template-generation": {
+          "name": "Mẫu dự án",
+          "idea": "Trích xuất mẫu từ {first} để bắt đầu các dự án như {second}."
+        }
+      }
+    },
+    "add": {
+      "title": "Thêm nội dung từ GitHub",
+      "description": "Chọn tệp hoặc thư mục để thêm vào cuộc trò chuyện này.",
+      "selectRepo": "Chọn một kho lưu trữ",
+      "loadingRepos": "Đang tải kho lưu trữ…",
+      "noRepos": "Không tìm thấy kho lưu trữ nào. Dán URL GitHub để mở một URL.",
+      "pasteUrl": "Dán URL GitHub",
+      "openRepo": "Mở kho lưu trữ",
+      "connectHint": "Kết nối tài khoản GitHub của bạn để duyệt các kho lưu trữ.",
+      "waiting": "Đang chờ GitHub…",
+      "connect": "Kết nối GitHub",
+      "chooseHint": "Chọn kho lưu trữ hoặc dán URL GitHub để duyệt tệp.",
+      "goUp": "Chuyển đến thư mục mẹ",
+      "emptyFolder": "Thư mục này trống. Chọn thư mục hoặc kho lưu trữ khác.",
+      "selectFiles": "Chọn tệp để thêm vào cuộc trò chuyện này.",
+      "selected": "Các mục đã chọn: {count}",
+      "capacity": "Bối cảnh được sử dụng: {percent}%",
+      "underOnePercent": "Ít hơn 1%",
+      "confirm": "Thêm vào cuộc trò chuyện",
+      "invalidUrl": "URL GitHub này không hợp lệ. Dán liên kết tới kho lưu trữ, tập tin hoặc thư mục.",
+      "loadFailed": "Không thể tải các tập tin. Kiểm tra quyền truy cập kho lưu trữ và thử lại.",
+      "addFailed": "Không thể thêm tệp vào cuộc trò chuyện này. Hãy kiểm tra lựa chọn của bạn và thử lại."
+    },
+    "chartValue": "{date}: {value}",
+    "inputTokens": "Mã thông báo đầu vào",
+    "outputTokens": "Mã thông báo đầu ra",
+    "analytics": {
+      "overview": "Tổng quan",
+      "events": "Sự kiện",
+      "messageSent": "Đã gửi tin nhắn",
+      "conversationCreated": "Đã tạo cuộc trò chuyện",
+      "tokensUsed": "Token được sử dụng",
+      "toolExecuted": "Chạy công cụ",
+      "slashCommand": "Lệnh gạch chéo",
+      "fileUploaded": "Tệp đã được tải lên",
+      "toolCalls": "Cuộc gọi công cụ",
+      "voiceInputs": "Đầu vào bằng giọng nói",
+      "streak": "Ngày hoạt động liên tục",
+      "dailyMessages": "Số tin nhắn trung bình mỗi ngày",
+      "dailyTokens": "Token trung bình mỗi ngày",
+      "activeDay": "Ngày năng động nhất",
+      "eventTypes": "Các loại sự kiện",
+      "byType": "Sự kiện theo loại",
+      "messageTrend": "Tin nhắn theo thời gian",
+      "tokenTrend": "Mã thông báo đầu ra theo thời gian",
+      "toolTrend": "Cuộc gọi công cụ theo thời gian",
+      "errorTrend": "Lỗi theo thời gian",
+      "emptyChart": "Không có hoạt động nào trong thời gian này. Hãy thử một khoảng thời gian dài hơn hoặc bắt đầu một cuộc trò chuyện.",
+      "emptyEvents": "Chưa có sự kiện nào. Gửi tin nhắn để xem hoạt động ở đây."
+    },
+    "cost": {
+      "title": "Bảng thông tin chi phí",
+      "today": "Việc sử dụng token ngày hôm nay",
+      "tokens": "mã thông báo",
+      "dailyLimit": "Ngân sách mã thông báo hàng ngày: {limit}",
+      "dailyWarning": "Bạn đã sử dụng {percent}% ngân sách hàng ngày của mình.",
+      "monthlyWarning": "Bạn đã sử dụng {percent}% ngân sách hàng tháng của mình.",
+      "lessThan": "Ít hơn {amount}",
+      "budgetRatio": "{usage} / {limit}",
+      "budgetPercent": "{usage} / {limit} ({percent}%)",
+      "dailyBudget": "Ngân sách hàng ngày",
+      "monthlyBudget": "Ngân sách hàng tháng",
+      "totalCost": "Tổng chi phí",
+      "sessions": "Phiên",
+      "tokenTrend": "Việc sử dụng mã thông báo theo thời gian",
+      "byModel": "Cách sử dụng theo mô hình",
+      "settings": "Cài đặt ngân sách",
+      "dailyTokenBudget": "Ngân sách mã thông báo hàng ngày",
+      "monthlyTokenBudget": "Ngân sách mã thông báo hàng tháng",
+      "noLimit": "Không giới hạn",
+      "save": "Tiết kiệm ngân sách"
+    }
   }
 }

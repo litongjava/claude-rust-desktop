@@ -2670,5 +2670,143 @@
       "dependencies": "Tidak dapat menginstal dependensi. Periksa koneksi jaringan Anda dan coba lagi.",
       "frame": "Tidak dapat menyimpan frame pertama. Periksa apakah folder keluaran dapat ditulis dan coba lagi."
     }
+  },
+  "insights": {
+    "hub": {
+      "watch": "Pantau {name}",
+      "title": "GitHub pusat",
+      "open": "Buka {name} pada GitHub",
+      "select": "Pilih {name}",
+      "authorize": "Otorisasi GitHub akses",
+      "trending": "Sedang tren",
+      "myRepos": "Repositori saya",
+      "watched": "Menonton",
+      "integrations": "Integrasi",
+      "week": "Minggu ini",
+      "month": "Bulan ini",
+      "allLanguages": "Semua bahasa",
+      "searchRepos": "Cari GitHub repositori",
+      "results": "Hasil: {count}. Pilih repositori untuk dibandingkan di Integrasi.",
+      "authRequired": "Otorisasi GitHub akses untuk melihat repositori Anda.",
+      "authBrowser": "Otorisasi di browser",
+      "authHint": "Setelah Anda mengizinkan akses, kembali ke sini dan segarkan.",
+      "loadRepos": "Muat repositori saya",
+      "emptyWatch": "Belum ada repositori yang diawasi. Pilih bel pada repositori di Trending atau Penelusuran untuk menontonnya.",
+      "selectRepos": "Pilih setidaknya dua repositori di Trending atau Pencarian.",
+      "returnForIdeas": "Kemudian kembali ke sini untuk melihat bagaimana Anda dapat menggabungkannya.",
+      "analyze": "Analisis repositori yang dipilih ({count})",
+      "ideas": "Ide integrasi",
+      "suggestions": "Saran: {count}",
+      "score": "Skor inovasi: {score}/10",
+      "integration": "Proyek gabungan",
+      "viewPlan": "Lihat rencana",
+      "generateSkill": "Hasilkan keterampilan",
+      "patterns": {
+        "plugin-system": {
+          "name": "Sistem plugin",
+          "idea": "Gunakan sistem plugin dari {first} di {second}."
+        },
+        "pipeline-integration": {
+          "name": "Pipa CI/CD",
+          "idea": "Hubungkan {first} dan {second} dalam saluran CI/CD."
+        },
+        "micro-frontend": {
+          "name": "Frontend mikro",
+          "idea": "Gabungkan antarmuka {first} dan {second} menggunakan antarmuka mikro."
+        },
+        "api-gateway": {
+          "name": "API gerbang",
+          "idea": "Hubungkan layanan dari {first} dan {second} melalui satu gateway API."
+        },
+        "data-pipeline": {
+          "name": "Saluran data",
+          "idea": "Gabungkan {first} dan {second} untuk mengumpulkan, memproses, dan memvisualisasikan data."
+        },
+        "mcp-server": {
+          "name": "MCP server",
+          "idea": "Ekspos {first} sebagai server MCP sehingga alat AI di {second} dapat menggunakannya."
+        },
+        "cross-platform": {
+          "name": "Dukungan lintas platform",
+          "idea": "Sesuaikan {first} agar berjalan pada platform yang didukung oleh {second}."
+        },
+        "template-generation": {
+          "name": "Templat proyek",
+          "idea": "Ekstrak templat dari {first} untuk memulai proyek seperti {second}."
+        }
+      }
+    },
+    "add": {
+      "title": "Tambahkan konten dari GitHub",
+      "description": "Pilih file atau folder untuk ditambahkan ke obrolan ini.",
+      "selectRepo": "Pilih repositori",
+      "loadingRepos": "Memuat repositori…",
+      "noRepos": "Tidak ada repositori yang ditemukan. Tempelkan URL GitHub untuk membukanya.",
+      "pasteUrl": "Tempelkan URL GitHub",
+      "openRepo": "Buka repositori",
+      "connectHint": "Hubungkan akun GitHub Anda untuk menelusuri repositori.",
+      "waiting": "Menunggu GitHub…",
+      "connect": "Hubungkan GitHub",
+      "chooseHint": "Pilih repositori atau tempelkan URL GitHub untuk menelusuri file.",
+      "goUp": "Buka folder induk",
+      "emptyFolder": "Folder ini kosong. Pilih folder atau repositori lain.",
+      "selectFiles": "Pilih file untuk ditambahkan ke obrolan ini.",
+      "selected": "Item yang dipilih: {count}",
+      "capacity": "Konteks yang digunakan: {percent}%",
+      "underOnePercent": "Kurang dari 1%",
+      "confirm": "Tambahkan ke obrolan",
+      "invalidUrl": "URL GitHub ini tidak valid. Tempelkan tautan ke repositori, file, atau folder.",
+      "loadFailed": "Tidak dapat memuat file. Periksa akses repositori dan coba lagi.",
+      "addFailed": "Tidak dapat menambahkan file ke obrolan ini. Periksa pilihan Anda dan coba lagi."
+    },
+    "chartValue": "{date}: {value}",
+    "inputTokens": "Token masukan",
+    "outputTokens": "Token keluaran",
+    "analytics": {
+      "overview": "Ringkasan",
+      "events": "Acara",
+      "messageSent": "Pesan terkirim",
+      "conversationCreated": "Percakapan tercipta",
+      "tokensUsed": "Token digunakan",
+      "toolExecuted": "Alat dijalankan",
+      "slashCommand": "Perintah tebasan",
+      "fileUploaded": "Berkas diunggah",
+      "toolCalls": "Panggilan alat",
+      "voiceInputs": "Masukan suara",
+      "streak": "Hari aktif berturut-turut",
+      "dailyMessages": "Rata-rata pesan per hari",
+      "dailyTokens": "Token rata-rata per hari",
+      "activeDay": "Hari paling aktif",
+      "eventTypes": "Jenis acara",
+      "byType": "Acara berdasarkan jenisnya",
+      "messageTrend": "Pesan seiring waktu",
+      "tokenTrend": "Token keluaran seiring waktu",
+      "toolTrend": "Panggilan alat seiring waktu",
+      "errorTrend": "Kesalahan seiring berjalannya waktu",
+      "emptyChart": "Tidak ada aktivitas pada periode ini. Coba waktu yang lebih lama atau mulai obrolan.",
+      "emptyEvents": "Belum ada acara. Kirim pesan untuk melihat aktivitas di sini."
+    },
+    "cost": {
+      "title": "Dasbor biaya",
+      "today": "Penggunaan token hari ini",
+      "tokens": "token",
+      "dailyLimit": "Anggaran token harian: {limit}",
+      "dailyWarning": "Anda telah menggunakan {percent}% anggaran harian Anda.",
+      "monthlyWarning": "Anda telah menggunakan {percent}% anggaran bulanan Anda.",
+      "lessThan": "Kurang dari {amount}",
+      "budgetRatio": "{usage} / {limit}",
+      "budgetPercent": "{usage} / {limit} ({percent}%)",
+      "dailyBudget": "Anggaran harian",
+      "monthlyBudget": "Anggaran bulanan",
+      "totalCost": "Jumlah biaya",
+      "sessions": "Sesi",
+      "tokenTrend": "Penggunaan token dari waktu ke waktu",
+      "byModel": "Penggunaan berdasarkan model",
+      "settings": "Pengaturan anggaran",
+      "dailyTokenBudget": "Anggaran token harian",
+      "monthlyTokenBudget": "Anggaran token bulanan",
+      "noLimit": "Tidak ada batasan",
+      "save": "Hemat anggaran"
+    }
   }
 }

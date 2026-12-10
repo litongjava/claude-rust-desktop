@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Coins, TrendingUp, BarChart3, ChevronDown, ChevronUp, AlertTriangle, Settings, Save } from 'lucide-react';
 import { startVisiblePolling } from '../hooks/useVisiblePolling';
+import { useI18n } from '../hooks/useI18n';
 
 interface CostSummary {
   total_input_tokens: number;
@@ -41,6 +42,7 @@ interface CostTrackerProps {
 }
 
 export default function CostTracker({ conversationId, compact = false, apiBase = '/api' }: CostTrackerProps) {
+  const { t, locale } = useI18n();
   const [summary, setSummary] = useState<CostSummary | null>(null);
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
   const [usageStats, setUsageStats] = useState<UsageStats | null>(null);
@@ -50,7 +52,11 @@ export default function CostTracker({ conversationId, compact = false, apiBase =
   const [dailyBudget, setDailyBudget] = useState('');
   const [monthlyBudget, setMonthlyBudget] = useState('');
   const [trendDays, setTrendDays] = useState<7 | 30>(7);
-  const [budgetWarning, setBudgetWarning] = useState<string | null>(null);
+  const { daily_percent, monthly_percent } = dashboard?.usage_stats ?? {};
+  const budgetWarning = daily_percent != null && daily_percent >= 80
+    ? t('insights.cost.dailyWarning', { percent: daily_percent })
+    : monthly_percent != null && monthly_percent >= 80
+      ? t('insights.cost.monthlyWarning', { percent: monthly_percent }) : null;
 
   const fetchDashboard = useCallback(async () => {
     try {
@@ -64,13 +70,6 @@ export default function CostTracker({ conversationId, compact = false, apiBase =
         }
         if (data.usage_stats.monthly_budget) {
           setMonthlyBudget(String(data.usage_stats.monthly_budget));
-        }
-        if (data.usage_stats.daily_percent && data.usage_stats.daily_percent >= 80) {
-          setBudgetWarning(`Daily budget at ${data.usage_stats.daily_percent}%`);
-        } else if (data.usage_stats.monthly_percent && data.usage_stats.monthly_percent >= 80) {
-          setBudgetWarning(`Monthly budget at ${data.usage_stats.monthly_percent}%`);
-        } else {
-          setBudgetWarning(null);
         }
       }
     } catch (e) {
@@ -137,16 +136,22 @@ export default function CostTracker({ conversationId, compact = false, apiBase =
   };
 
   const formatCost = (cost: number): string => {
-    if (cost < 0.001) return '<$0.001';
-    if (cost < 0.01) return `$${cost.toFixed(4)}`;
-    if (cost < 1) return `$${cost.toFixed(3)}`;
-    return `$${cost.toFixed(2)}`;
+    const digits = cost < 0.001 ? 3 : cost < 0.01 ? 4 : cost < 1 ? 3 : 2;
+    const amount = Math.max(cost, 0.001).toLocaleString(locale, {
+      style: 'currency', currency: 'USD', minimumFractionDigits: digits, maximumFractionDigits: digits,
+    });
+    return cost < 0.001 ? t('insights.cost.lessThan', { amount }) : amount;
   };
 
   const formatTokens = (tokens: number): string => {
-    if (tokens >= 1000000) return `${(tokens / 1000000).toFixed(1)}M`;
-    if (tokens >= 1000) return `${(tokens / 1000).toFixed(1)}K`;
-    return tokens.toString();
+    return tokens.toLocaleString(locale, tokens >= 1000
+      ? { notation: 'compact', minimumFractionDigits: 1, maximumFractionDigits: 1 } : undefined);
+  };
+
+  const formatBudget = (usage: number, limit: number, percent: number | null) => {
+    const values = { usage: formatTokens(usage), limit: formatTokens(limit) };
+    return percent === null ? t('insights.cost.budgetRatio', values)
+      : t('insights.cost.budgetPercent', { ...values, percent });
   };
 
   const getBudgetBarColor = (percent: number | null) => {
@@ -173,18 +178,18 @@ export default function CostTracker({ conversationId, compact = false, apiBase =
       <div className="bg-deepseek-hover rounded-lg p-4">
         <div className="flex items-center gap-2 mb-2">
           <TrendingUp size={14} className="text-accent-text" />
-          <span className="text-xs text-deepseek-textSecondary">今日 Token 用量</span>
+          <span className="text-xs text-deepseek-textSecondary">{t('insights.cost.today')}</span>
         </div>
         {usageStats ? (
           <div className="flex items-baseline gap-2">
             <span className="text-2xl font-semibold tabular-nums text-deepseek-text">{formatTokens(usageStats.daily_usage)}</span>
-            <span className="text-xs text-deepseek-textSecondary">Token</span>
+            <span className="text-xs text-deepseek-textSecondary">{t('insights.cost.tokens')}</span>
             {usageStats.daily_budget != null && usageStats.daily_budget > 0 && (
-              <span className="ml-auto text-xs text-deepseek-textSecondary">每日预算：{formatTokens(usageStats.daily_budget)} Token</span>
+              <span className="ml-auto text-xs text-deepseek-textSecondary">{t('insights.cost.dailyLimit', { limit: formatTokens(usageStats.daily_budget) })}</span>
             )}
           </div>
         ) : (
-          <span className="text-sm text-deepseek-textSecondary animate-pulse">加载中...</span>
+          <span className="text-sm text-deepseek-textSecondary animate-pulse">{t('common.loading')}</span>
         )}
         {budgetWarning && (
           <div className="mt-2 flex items-center gap-1.5 text-xs text-amber-600 dark:text-amber-400">
@@ -200,11 +205,11 @@ export default function CostTracker({ conversationId, compact = false, apiBase =
     <div className="border-t border-deepseek-border pt-2">
       <button
         onClick={() => setExpanded(!expanded)}
-        className="w-full flex items-center justify-between px-2 py-1.5 text-[12px] text-deepseek-textSecondary hover:text-deepseek-text transition-colors rounded-md hover:bg-black/5 dark:hover:bg-white/5"
+        className="btn btn-secondary w-full justify-between text-[12px]"
       >
         <div className="flex items-center gap-2">
           <Coins size={14} className="text-amber-500" />
-          <span className="font-medium">Cost Dashboard</span>
+          <span className="font-medium">{t('insights.cost.title')}</span>
           {budgetWarning && (
             <AlertTriangle size={12} className="text-amber-500" />
           )}
@@ -212,10 +217,7 @@ export default function CostTracker({ conversationId, compact = false, apiBase =
         <div className="flex items-center gap-2">
           {usageStats && (
             <span className="font-mono text-[11px]">
-              {formatTokens(usageStats.daily_usage)}
-              {usageStats.daily_budget && (
-                <span className="text-deepseek-textSecondary">/{formatTokens(usageStats.daily_budget)}</span>
-              )}
+              {usageStats.daily_budget ? formatBudget(usageStats.daily_usage, usageStats.daily_budget, null) : formatTokens(usageStats.daily_usage)}
             </span>
           )}
           {expanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
@@ -236,10 +238,9 @@ export default function CostTracker({ conversationId, compact = false, apiBase =
               {usageStats.daily_budget && (
                 <div>
                   <div className="flex items-center justify-between text-[10px] mb-0.5">
-                    <span className="text-deepseek-textSecondary">Daily Budget</span>
+                    <span className="text-deepseek-textSecondary">{t('insights.cost.dailyBudget')}</span>
                     <span className={getBudgetTextColor(usageStats.daily_percent)}>
-                      {formatTokens(usageStats.daily_usage)} / {formatTokens(usageStats.daily_budget)}
-                      {usageStats.daily_percent !== null && ` (${usageStats.daily_percent}%)`}
+                      {formatBudget(usageStats.daily_usage, usageStats.daily_budget, usageStats.daily_percent)}
                     </span>
                   </div>
                   <div className="h-1.5 bg-deepseek-hover rounded-full overflow-hidden">
@@ -253,10 +254,9 @@ export default function CostTracker({ conversationId, compact = false, apiBase =
               {usageStats.monthly_budget && (
                 <div>
                   <div className="flex items-center justify-between text-[10px] mb-0.5">
-                    <span className="text-deepseek-textSecondary">Monthly Budget</span>
+                    <span className="text-deepseek-textSecondary">{t('insights.cost.monthlyBudget')}</span>
                     <span className={getBudgetTextColor(usageStats.monthly_percent)}>
-                      {formatTokens(usageStats.monthly_usage)} / {formatTokens(usageStats.monthly_budget)}
-                      {usageStats.monthly_percent !== null && ` (${usageStats.monthly_percent}%)`}
+                      {formatBudget(usageStats.monthly_usage, usageStats.monthly_budget, usageStats.monthly_percent)}
                     </span>
                   </div>
                   <div className="h-1.5 bg-deepseek-hover rounded-full overflow-hidden">
@@ -274,17 +274,17 @@ export default function CostTracker({ conversationId, compact = false, apiBase =
             <>
               <div className="grid grid-cols-3 gap-2">
                 <div className="bg-deepseek-hover/50 rounded-lg p-2">
-                  <div className="text-[10px] text-deepseek-textSecondary mb-0.5">Total Cost</div>
+                  <div className="text-[10px] text-deepseek-textSecondary mb-0.5">{t('insights.cost.totalCost')}</div>
                   <div className="text-[13px] font-semibold text-amber-600 dark:text-amber-400 font-mono">
                     {formatCost(dashboard.total_cost)}
                   </div>
                 </div>
                 <div className="bg-deepseek-hover/50 rounded-lg p-2">
-                  <div className="text-[10px] text-deepseek-textSecondary mb-0.5">Total Tokens</div>
+                  <div className="text-[10px] text-deepseek-textSecondary mb-0.5">{t('trace.totalTokens')}</div>
                   <div className="text-[13px] font-mono text-deepseek-text">{formatTokens(dashboard.total_tokens)}</div>
                 </div>
                 <div className="bg-deepseek-hover/50 rounded-lg p-2">
-                  <div className="text-[10px] text-deepseek-textSecondary mb-0.5">Sessions</div>
+                  <div className="text-[10px] text-deepseek-textSecondary mb-0.5">{t('insights.cost.sessions')}</div>
                   <div className="text-[13px] font-mono text-deepseek-text">{dashboard.session_count}</div>
                 </div>
               </div>
@@ -292,11 +292,11 @@ export default function CostTracker({ conversationId, compact = false, apiBase =
               {summary && (
                 <div className="grid grid-cols-2 gap-2">
                   <div className="bg-deepseek-hover/50 rounded-lg p-2">
-                    <div className="text-[10px] text-deepseek-textSecondary mb-0.5">Input Tokens</div>
+                    <div className="text-[10px] text-deepseek-textSecondary mb-0.5">{t('insights.inputTokens')}</div>
                     <div className="text-[13px] font-mono text-deepseek-text">{formatTokens(summary.total_input_tokens)}</div>
                   </div>
                   <div className="bg-deepseek-hover/50 rounded-lg p-2">
-                    <div className="text-[10px] text-deepseek-textSecondary mb-0.5">Output Tokens</div>
+                    <div className="text-[10px] text-deepseek-textSecondary mb-0.5">{t('insights.outputTokens')}</div>
                     <div className="text-[13px] font-mono text-deepseek-text">{formatTokens(summary.total_output_tokens)}</div>
                   </div>
                 </div>
@@ -307,20 +307,20 @@ export default function CostTracker({ conversationId, compact = false, apiBase =
                   <div className="flex items-center justify-between mb-1">
                     <div className="text-[10px] text-deepseek-textSecondary flex items-center gap-1">
                       <TrendingUp size={10} />
-                      Token Trend
+                      {t('insights.cost.tokenTrend')}
                     </div>
                     <div className="flex gap-1">
                       <button
                         onClick={() => setTrendDays(7)}
                         className={`text-[9px] px-1.5 py-0.5 rounded ${trendDays === 7 ? 'bg-deepseek-hover text-deepseek-text' : 'text-deepseek-textSecondary'}`}
                       >
-                        7d
+                        {t('adminPages.dashboard.days', { count: 7 })}
                       </button>
                       <button
                         onClick={() => setTrendDays(30)}
                         className={`text-[9px] px-1.5 py-0.5 rounded ${trendDays === 30 ? 'bg-deepseek-hover text-deepseek-text' : 'text-deepseek-textSecondary'}`}
                       >
-                        30d
+                        {t('adminPages.dashboard.days', { count: 30 })}
                       </button>
                     </div>
                   </div>
@@ -330,10 +330,10 @@ export default function CostTracker({ conversationId, compact = false, apiBase =
                         key={record.date}
                         className="flex-1 bg-emerald-500/60 rounded-t-sm min-w-[3px] transition-all hover:bg-emerald-400/80 group relative"
                         style={{ height: `${(record.total_tokens / maxTrendTokens) * 100}%` }}
-                        title={`${record.date}: ${formatTokens(record.total_tokens)}`}
+                        title={t('insights.chartValue', { date: record.date, value: formatTokens(record.total_tokens) })}
                       >
                         <div className="absolute bottom-full left-1/2 -translate-x-1/2 mb-1 hidden group-hover:block bg-deepseek-text text-deepseek-bg text-[9px] px-1 py-0.5 rounded whitespace-nowrap z-10">
-                          {record.date.slice(5)}: {formatTokens(record.total_tokens)}
+                          {t('insights.chartValue', { date: record.date.slice(5), value: formatTokens(record.total_tokens) })}
                         </div>
                       </div>
                     ))}
@@ -345,7 +345,7 @@ export default function CostTracker({ conversationId, compact = false, apiBase =
                 <div>
                   <div className="text-[10px] text-deepseek-textSecondary mb-1 flex items-center gap-1">
                     <BarChart3 size={10} />
-                    Model Breakdown
+                    {t('insights.cost.byModel')}
                   </div>
                   <div className="space-y-1">
                     {Object.entries(dashboard.model_breakdown)
@@ -371,36 +371,38 @@ export default function CostTracker({ conversationId, compact = false, apiBase =
               className="flex items-center gap-1 text-[10px] text-deepseek-textSecondary hover:text-deepseek-text transition-colors"
             >
               <Settings size={10} />
-              Budget Settings
+              {t('insights.cost.settings')}
             </button>
             {showSettings && (
               <div className="mt-2 space-y-2 bg-deepseek-hover/30 rounded-lg p-2">
                 <div>
-                  <label className="text-[10px] text-deepseek-textSecondary block mb-0.5">Daily Token Budget</label>
+                  <label className="text-[10px] text-deepseek-textSecondary block mb-0.5">{t('insights.cost.dailyTokenBudget')}</label>
                   <input
                     type="number"
                     value={dailyBudget}
                     onChange={e => setDailyBudget(e.target.value)}
-                    placeholder="No limit"
-                    className="w-full bg-deepseek-hover border border-deepseek-border rounded px-2 py-1 text-[11px] font-mono text-deepseek-text focus:outline-none focus:ring-1 focus:ring-amber-500/50"
+                    aria-label={t('insights.cost.dailyTokenBudget')}
+                    placeholder={t('insights.cost.noLimit')}
+                    className="field-control w-full text-[11px] font-mono"
                   />
                 </div>
                 <div>
-                  <label className="text-[10px] text-deepseek-textSecondary block mb-0.5">Monthly Token Budget</label>
+                  <label className="text-[10px] text-deepseek-textSecondary block mb-0.5">{t('insights.cost.monthlyTokenBudget')}</label>
                   <input
                     type="number"
                     value={monthlyBudget}
                     onChange={e => setMonthlyBudget(e.target.value)}
-                    placeholder="No limit"
-                    className="w-full bg-deepseek-hover border border-deepseek-border rounded px-2 py-1 text-[11px] font-mono text-deepseek-text focus:outline-none focus:ring-1 focus:ring-amber-500/50"
+                    aria-label={t('insights.cost.monthlyTokenBudget')}
+                    placeholder={t('insights.cost.noLimit')}
+                    className="field-control w-full text-[11px] font-mono"
                   />
                 </div>
                 <button
                   onClick={saveBudget}
-                  className="flex items-center gap-1 px-2 py-1 bg-amber-500/20 text-amber-600 dark:text-amber-400 rounded text-[10px] hover:bg-amber-500/30 transition-colors"
+                  className="btn btn-primary gap-1 text-[10px]"
                 >
                   <Save size={10} />
-                  Save Budget
+                  {t('insights.cost.save')}
                 </button>
               </div>
             )}

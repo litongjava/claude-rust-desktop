@@ -2670,5 +2670,143 @@
       "dependencies": "Impossible d'installer les dépendances. Vérifiez votre connexion réseau et réessayez.",
       "frame": "Impossible d'enregistrer la première image. Vérifiez que le dossier de sortie est accessible en écriture et réessayez."
     }
+  },
+  "insights": {
+    "hub": {
+      "title": "Centre GitHub",
+      "open": "Ouvert {name} le GitHub",
+      "select": "Sélectionnez {name}",
+      "watch": "Regarder {name}",
+      "authorize": "Autoriser l'accès à GitHub",
+      "trending": "Tendance",
+      "myRepos": "Mes dépôts",
+      "watched": "Regardé",
+      "integrations": "Intégrations",
+      "week": "Cette semaine",
+      "month": "Ce mois-ci",
+      "allLanguages": "Toutes les langues",
+      "searchRepos": "Rechercher dans GitHub référentiels",
+      "results": "Résultats : {count}. Sélectionnez les référentiels à comparer dans Intégrations.",
+      "authRequired": "Autorisez l'accès GitHub pour voir vos référentiels.",
+      "authBrowser": "Autoriser dans le navigateur",
+      "authHint": "Après avoir autorisé l'accès, revenez ici et actualisez.",
+      "loadRepos": "Charger mes dépôts",
+      "emptyWatch": "Aucun référentiel surveillé pour le moment. Sélectionnez la cloche sur un référentiel dans Tendances ou Recherche pour le regarder.",
+      "selectRepos": "Sélectionnez au moins deux référentiels dans Trending ou Search.",
+      "returnForIdeas": "Revenez ensuite ici pour voir comment vous pouvez les combiner.",
+      "analyze": "Analyser les référentiels sélectionnés ({count})",
+      "ideas": "Idées d'intégration",
+      "suggestions": "Suggestions : {count}",
+      "score": "Score d'innovation : {score}/10",
+      "integration": "Projet combiné",
+      "viewPlan": "Voir le plan",
+      "generateSkill": "Générer des compétences",
+      "patterns": {
+        "plugin-system": {
+          "name": "Système de plugins",
+          "idea": "Utilisez le système de plugins de {first} dans {second}."
+        },
+        "pipeline-integration": {
+          "name": "Pipeline CI/CD",
+          "idea": "Connectez {first} et {second} dans un pipeline CI/CD."
+        },
+        "micro-frontend": {
+          "name": "Micro-interfaces",
+          "idea": "Combinez les interfaces de {first} et {second} à l'aide de micro-interfaces."
+        },
+        "api-gateway": {
+          "name": "Passerelle API",
+          "idea": "Connectez les services de {first} et {second} via une passerelle API."
+        },
+        "data-pipeline": {
+          "name": "Pipeline de données",
+          "idea": "Combinez {first} et {second} pour collecter, traiter et visualiser des données."
+        },
+        "mcp-server": {
+          "name": "Serveur MCP",
+          "idea": "Exposez {first} en tant que serveur MCP afin que les outils d'IA de {second} puissent l'utiliser."
+        },
+        "cross-platform": {
+          "name": "Prise en charge multiplateforme",
+          "idea": "Adaptez {first} pour qu'il s'exécute sur les plates-formes prises en charge par {second}."
+        },
+        "template-generation": {
+          "name": "Modèle de projet",
+          "idea": "Extrayez un modèle de {first} pour démarrer des projets comme {second}."
+        }
+      }
+    },
+    "add": {
+      "title": "Ajouter du contenu à partir de GitHub",
+      "description": "Choisissez les fichiers ou dossiers à ajouter à cette discussion.",
+      "selectRepo": "Sélectionnez un référentiel",
+      "loadingRepos": "Chargement des référentiels…",
+      "noRepos": "Aucun référentiel trouvé. Collez une URL GitHub pour en ouvrir une.",
+      "pasteUrl": "Collez une URL GitHub",
+      "openRepo": "Dépôt ouvert",
+      "connectHint": "Connectez votre compte GitHub pour parcourir les référentiels.",
+      "waiting": "En attente de GitHub…",
+      "connect": "Connectez GitHub",
+      "chooseHint": "Sélectionnez un référentiel ou collez une URL GitHub pour parcourir les fichiers.",
+      "goUp": "Aller au dossier parent",
+      "emptyFolder": "Ce dossier est vide. Choisissez un autre dossier ou référentiel.",
+      "selectFiles": "Sélectionnez les fichiers à ajouter à cette discussion.",
+      "selected": "Éléments sélectionnés : {count}",
+      "capacity": "Contexte utilisé : {percent}%",
+      "underOnePercent": "Moins de 1%",
+      "confirm": "Ajouter au chat",
+      "invalidUrl": "Cette URL GitHub n'est pas valide. Collez un lien vers un référentiel, un fichier ou un dossier.",
+      "loadFailed": "Impossible de charger les fichiers. Vérifiez l'accès au référentiel et réessayez.",
+      "addFailed": "Impossible d'ajouter les fichiers à cette discussion. Vérifiez votre sélection et réessayez."
+    },
+    "chartValue": "{date} : {value}",
+    "inputTokens": "Jetons d'entrée",
+    "outputTokens": "Jetons de sortie",
+    "analytics": {
+      "overview": "Aperçu",
+      "events": "Événements",
+      "messageSent": "Message envoyé",
+      "conversationCreated": "Conversation créée",
+      "tokensUsed": "Jetons utilisés",
+      "toolExecuted": "Exécution de l'outil",
+      "slashCommand": "Commande barre oblique",
+      "fileUploaded": "Fichier téléchargé",
+      "toolCalls": "Appels d'outils",
+      "voiceInputs": "Entrées vocales",
+      "streak": "Jours actifs consécutifs",
+      "dailyMessages": "Messages moyens par jour",
+      "dailyTokens": "Jetons moyens par jour",
+      "activeDay": "Journée la plus active",
+      "eventTypes": "Types d'événements",
+      "byType": "Événements par type",
+      "messageTrend": "Messages au fil du temps",
+      "tokenTrend": "Jetons de sortie au fil du temps",
+      "toolTrend": "Appels d'outils au fil du temps",
+      "errorTrend": "Erreurs au fil du temps",
+      "emptyChart": "Aucune activité sur cette période. Essayez une période plus longue ou démarrez une discussion.",
+      "emptyEvents": "Aucun événement pour l'instant. Envoyez un message pour voir l'activité ici."
+    },
+    "cost": {
+      "title": "Tableau de bord des coûts",
+      "today": "Utilisation actuelle des jetons",
+      "tokens": "jetons",
+      "dailyLimit": "Budget symbolique quotidien : {limit}",
+      "dailyWarning": "Vous avez utilisé {percent} % de votre budget quotidien.",
+      "monthlyWarning": "Vous avez utilisé {percent} % de votre budget mensuel.",
+      "lessThan": "Moins de {amount}",
+      "budgetRatio": "{usage} / {limit}",
+      "budgetPercent": "{usage} / {limit} ({percent}%)",
+      "dailyBudget": "Budget quotidien",
+      "monthlyBudget": "Budget mensuel",
+      "totalCost": "Coût total",
+      "sessions": "Séances",
+      "tokenTrend": "Utilisation des jetons au fil du temps",
+      "byModel": "Utilisation par modèle",
+      "settings": "Paramètres budgétaires",
+      "dailyTokenBudget": "Budget symbolique quotidien",
+      "monthlyTokenBudget": "Budget symbolique mensuel",
+      "noLimit": "Aucune limite",
+      "save": "Économisez votre budget"
+    }
   }
 }

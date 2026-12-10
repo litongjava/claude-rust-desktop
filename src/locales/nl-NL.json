@@ -2670,5 +2670,143 @@
       "dependencies": "Kan afhankelijkheden niet installeren. Controleer uw netwerkverbinding en probeer het opnieuw.",
       "frame": "Kan het eerste frame niet opslaan. Controleer of de uitvoermap schrijfbaar is en probeer het opnieuw."
     }
+  },
+  "insights": {
+    "hub": {
+      "title": "GitHub hub",
+      "open": "Open {name} op GitHub",
+      "select": "Selecteer {name}",
+      "watch": "Bekijk {name}",
+      "authorize": "Autoriseer GitHub toegang",
+      "trending": "Populair",
+      "myRepos": "Mijn opslagplaatsen",
+      "watched": "Bekeken",
+      "integrations": "Integraties",
+      "week": "Deze week",
+      "month": "Deze maand",
+      "allLanguages": "Alle talen",
+      "searchRepos": "Doorzoek GitHub opslagplaatsen",
+      "results": "Resultaten: {count}. Selecteer opslagplaatsen om te vergelijken in Integraties.",
+      "authRequired": "Geef GitHub toegang tot uw repository's.",
+      "authBrowser": "Autoriseer in browser",
+      "authHint": "Nadat u de toegang heeft geautoriseerd, keert u hier terug en vernieuwt u.",
+      "loadRepos": "Laad mijn opslagplaatsen",
+      "emptyWatch": "Nog geen bekeken opslagplaatsen. Selecteer de bel in een opslagplaats in Trending of Zoeken om deze te bekijken.",
+      "selectRepos": "Selecteer ten minste twee opslagplaatsen in Trending of Zoeken.",
+      "returnForIdeas": "Kom dan hier terug om te zien hoe je ze kunt combineren.",
+      "analyze": "Analyseer geselecteerde opslagplaatsen ({count})",
+      "ideas": "Integratie ideeën",
+      "suggestions": "Suggesties: {count}",
+      "score": "Innovatiescore: {score}/10",
+      "integration": "Gecombineerd project",
+      "viewPlan": "Bekijk plattegrond",
+      "generateSkill": "Vaardigheid genereren",
+      "patterns": {
+        "plugin-system": {
+          "name": "Plug-in systeem",
+          "idea": "Gebruik het plug-insysteem van {first} in {second}."
+        },
+        "pipeline-integration": {
+          "name": "CI/CD-pijplijn",
+          "idea": "Verbind {first} en {second} in een CI/CD-pijplijn."
+        },
+        "micro-frontend": {
+          "name": "Micro-frontends",
+          "idea": "Combineer de interfaces van {first} en {second} met behulp van micro-frontends."
+        },
+        "api-gateway": {
+          "name": "API toegangspoort",
+          "idea": "Verbind services van {first} en {second} via één API gateway."
+        },
+        "data-pipeline": {
+          "name": "Gegevenspijplijn",
+          "idea": "Combineer {first} en {second} om gegevens te verzamelen, verwerken en visualiseren."
+        },
+        "mcp-server": {
+          "name": "MCP-server",
+          "idea": "Stel {first} beschikbaar als een MCP-server, zodat AI-tools in {second} deze kunnen gebruiken."
+        },
+        "cross-platform": {
+          "name": "Ondersteuning voor meerdere platforms",
+          "idea": "Pas {first} aan zodat het kan worden uitgevoerd op de platforms die worden ondersteund door {second}."
+        },
+        "template-generation": {
+          "name": "Projectsjabloon",
+          "idea": "Extraheer een sjabloon uit {first} om projecten zoals {second} te starten."
+        }
+      }
+    },
+    "add": {
+      "title": "Inhoud toevoegen van GitHub",
+      "description": "Kies bestanden of mappen om aan deze chat toe te voegen.",
+      "selectRepo": "Selecteer een opslagplaats",
+      "loadingRepos": "Opslagplaatsen laden…",
+      "noRepos": "Geen opslagplaatsen gevonden. Plak een GitHub URL om er een te openen.",
+      "pasteUrl": "Plak een GitHub URL",
+      "openRepo": "Repository openen",
+      "connectHint": "Verbind uw GitHub-account om door opslagplaatsen te bladeren.",
+      "waiting": "Wachten op GitHub…",
+      "connect": "Verbind GitHub",
+      "chooseHint": "Selecteer een repository of plak een GitHub URL om door bestanden te bladeren.",
+      "goUp": "Ga naar de bovenliggende map",
+      "emptyFolder": "Deze map is leeg. Kies een andere map of repository.",
+      "selectFiles": "Selecteer bestanden om aan deze chat toe te voegen.",
+      "selected": "Geselecteerde artikelen: {count}",
+      "capacity": "Gebruikte context: {percent}%",
+      "underOnePercent": "Minder dan 1%",
+      "confirm": "Voeg toe aan chat",
+      "invalidUrl": "Deze GitHub URL is niet geldig. Plak een link naar een repository, bestand of map.",
+      "loadFailed": "Kan de bestanden niet laden. Controleer de toegang tot de repository en probeer het opnieuw.",
+      "addFailed": "Kon de bestanden niet toevoegen aan deze chat. Controleer uw selectie en probeer het opnieuw."
+    },
+    "chartValue": "{date}: {value}",
+    "inputTokens": "Invoertokens",
+    "outputTokens": "Uitvoertokens",
+    "analytics": {
+      "overview": "Overzicht",
+      "events": "Evenementen",
+      "messageSent": "Bericht verzonden",
+      "conversationCreated": "Gesprek gemaakt",
+      "tokensUsed": "Tokens gebruikt",
+      "toolExecuted": "Gereedschap lopen",
+      "slashCommand": "Slash-opdracht",
+      "fileUploaded": "Bestand geüpload",
+      "toolCalls": "Gereedschapsoproepen",
+      "voiceInputs": "Spraakinvoer",
+      "streak": "Opeenvolgende actieve dagen",
+      "dailyMessages": "Gemiddelde berichten per dag",
+      "dailyTokens": "Gemiddelde tokens per dag",
+      "activeDay": "Meest actieve dag",
+      "eventTypes": "Soorten evenementen",
+      "byType": "Evenementen per type",
+      "messageTrend": "Berichten in de loop van de tijd",
+      "tokenTrend": "Uitvoertokens in de loop van de tijd",
+      "toolTrend": "Tooloproepen in de loop van de tijd",
+      "errorTrend": "Fouten in de loop van de tijd",
+      "emptyChart": "Geen activiteit in deze periode. Probeer een langere periode of start een chat.",
+      "emptyEvents": "Nog geen evenementen. Stuur een bericht om hier de activiteit te zien."
+    },
+    "cost": {
+      "title": "Kostendashboard",
+      "today": "Het tokengebruik van vandaag",
+      "tokens": "tokens",
+      "dailyLimit": "Dagelijks tokenbudget: {limit}",
+      "dailyWarning": "U heeft {percent}% van uw dagbudget gebruikt.",
+      "monthlyWarning": "U heeft {percent}% van uw maandbudget gebruikt.",
+      "lessThan": "Minder dan {amount}",
+      "budgetRatio": "{usage} / {limit}",
+      "budgetPercent": "{usage} / {limit} ({percent}%)",
+      "dailyBudget": "Dagbudget",
+      "monthlyBudget": "Maandelijks budget",
+      "totalCost": "Totale kosten",
+      "sessions": "Sessies",
+      "tokenTrend": "Tokengebruik in de loop van de tijd",
+      "byModel": "Gebruik per model",
+      "settings": "Budgetinstellingen",
+      "dailyTokenBudget": "Dagelijks tokenbudget",
+      "monthlyTokenBudget": "Maandelijks tokenbudget",
+      "noLimit": "Geen limiet",
+      "save": "Bespaar budget"
+    }
   }
 }

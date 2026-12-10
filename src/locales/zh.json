@@ -2670,5 +2670,143 @@
       "dependencies": "无法安装依赖。请检查网络连接后重试。",
       "frame": "无法保存首帧。请确认输出文件夹可写后重试。"
     }
+  },
+  "insights": {
+    "hub": {
+      "title": "GitHub 中心",
+      "open": "在 GitHub 上打开 {name}",
+      "select": "选择 {name}",
+      "watch": "关注 {name}",
+      "authorize": "授权访问 GitHub",
+      "trending": "热门",
+      "myRepos": "我的仓库",
+      "watched": "已关注",
+      "integrations": "整合",
+      "week": "本周",
+      "month": "本月",
+      "allLanguages": "所有语言",
+      "searchRepos": "搜索 GitHub 仓库",
+      "results": "结果数：{count}。选择仓库后，可在“整合”中进行比较。",
+      "authRequired": "请授权访问 GitHub 以查看你的仓库。",
+      "authBrowser": "在浏览器中授权",
+      "authHint": "授权后，请返回此处并刷新。",
+      "loadRepos": "加载我的仓库",
+      "emptyWatch": "尚未关注仓库。在“热门”或“搜索”中选择仓库旁的铃铛即可关注。",
+      "selectRepos": "在“热门”或“搜索”中选择至少两个仓库。",
+      "returnForIdeas": "然后返回此处，查看整合这些仓库的方法。",
+      "analyze": "分析所选仓库（{count}）",
+      "ideas": "整合思路",
+      "suggestions": "建议数：{count}",
+      "score": "创新评分：{score}/10",
+      "integration": "整合后的项目",
+      "viewPlan": "查看方案",
+      "generateSkill": "生成技能",
+      "patterns": {
+        "plugin-system": {
+          "name": "插件系统",
+          "idea": "在 {second} 中使用 {first} 的插件系统。"
+        },
+        "pipeline-integration": {
+          "name": "CI/CD 流水线",
+          "idea": "通过 CI/CD 流水线连接 {first} 和 {second}。"
+        },
+        "micro-frontend": {
+          "name": "微前端",
+          "idea": "通过微前端架构整合 {first} 和 {second} 的界面。"
+        },
+        "api-gateway": {
+          "name": "API 网关",
+          "idea": "通过同一个 API 网关连接 {first} 和 {second} 的服务。"
+        },
+        "data-pipeline": {
+          "name": "数据流水线",
+          "idea": "整合 {first} 和 {second}，用于采集、处理和展示数据。"
+        },
+        "mcp-server": {
+          "name": "MCP 服务器",
+          "idea": "将 {first} 封装为 MCP 服务器，供 {second} 中的 AI 工具调用。"
+        },
+        "cross-platform": {
+          "name": "跨平台支持",
+          "idea": "适配 {first}，使其能在 {second} 支持的平台上运行。"
+        },
+        "template-generation": {
+          "name": "项目模板",
+          "idea": "从 {first} 提取模板，以便创建类似 {second} 的项目。"
+        }
+      }
+    },
+    "add": {
+      "title": "从 GitHub 添加内容",
+      "description": "选择要添加到此对话的文件或文件夹。",
+      "selectRepo": "选择仓库",
+      "loadingRepos": "正在加载仓库…",
+      "noRepos": "未找到仓库。粘贴 GitHub 链接即可打开仓库。",
+      "pasteUrl": "粘贴 GitHub 链接",
+      "openRepo": "打开仓库",
+      "connectHint": "连接 GitHub 账号以浏览仓库。",
+      "waiting": "正在等待 GitHub…",
+      "connect": "连接 GitHub",
+      "chooseHint": "选择仓库或粘贴 GitHub 链接以浏览文件。",
+      "goUp": "返回上级文件夹",
+      "emptyFolder": "此文件夹为空。请选择其他文件夹或仓库。",
+      "selectFiles": "选择要添加到此对话的文件。",
+      "selected": "已选项目数：{count}",
+      "capacity": "已用上下文：{percent}%",
+      "underOnePercent": "不到 1%",
+      "confirm": "添加到对话",
+      "invalidUrl": "GitHub 链接无效。请粘贴仓库、文件或文件夹链接。",
+      "loadFailed": "无法加载文件。请检查仓库访问权限后重试。",
+      "addFailed": "无法将文件添加到此对话。请检查所选文件后重试。"
+    },
+    "chartValue": "{date}：{value}",
+    "inputTokens": "输入词元数",
+    "outputTokens": "输出词元数",
+    "analytics": {
+      "overview": "概览",
+      "events": "事件",
+      "messageSent": "已发送消息",
+      "conversationCreated": "已创建对话",
+      "tokensUsed": "已使用词元",
+      "toolExecuted": "已运行工具",
+      "slashCommand": "斜杠命令",
+      "fileUploaded": "已上传文件",
+      "toolCalls": "工具调用次数",
+      "voiceInputs": "语音输入次数",
+      "streak": "连续活跃天数",
+      "dailyMessages": "日均消息数",
+      "dailyTokens": "日均词元数",
+      "activeDay": "最活跃日期",
+      "eventTypes": "事件类型数",
+      "byType": "按类型统计事件",
+      "messageTrend": "消息数趋势",
+      "tokenTrend": "输出词元数趋势",
+      "toolTrend": "工具调用次数趋势",
+      "errorTrend": "错误数趋势",
+      "emptyChart": "此时段内暂无活动。请选择更长的时段或开始对话。",
+      "emptyEvents": "暂无事件。发送消息后即可在此查看活动。"
+    },
+    "cost": {
+      "title": "费用概览",
+      "today": "今日词元用量",
+      "tokens": "词元",
+      "dailyLimit": "每日词元预算：{limit}",
+      "dailyWarning": "你已使用每日预算的 {percent}%。",
+      "monthlyWarning": "你已使用每月预算的 {percent}%。",
+      "lessThan": "低于 {amount}",
+      "budgetRatio": "{usage} / {limit}",
+      "budgetPercent": "{usage} / {limit}（{percent}%）",
+      "dailyBudget": "每日预算",
+      "monthlyBudget": "每月预算",
+      "totalCost": "总费用",
+      "sessions": "会话数",
+      "tokenTrend": "词元用量趋势",
+      "byModel": "按模型统计用量",
+      "settings": "预算设置",
+      "dailyTokenBudget": "每日词元预算",
+      "monthlyTokenBudget": "每月词元预算",
+      "noLimit": "不限",
+      "save": "保存预算"
+    }
   }
 }

@@ -2670,5 +2670,143 @@
       "dependencies": "依存関係をインストールできませんでした。ネットワーク接続を確認して、もう一度試してください。",
       "frame": "最初のフレームを保存できませんでした。出力フォルダーが書き込み可能であることを確認して、再試行してください。"
     }
+  },
+  "insights": {
+    "hub": {
+      "title": "GitHub ハブ",
+      "open": "GitHub に {name} を開く",
+      "select": "{name} を選択してください",
+      "watch": "{name}を見る",
+      "authorize": "GitHub アクセスを許可する",
+      "trending": "トレンド",
+      "myRepos": "私のリポジトリ",
+      "watched": "見た",
+      "integrations": "統合",
+      "week": "今週",
+      "month": "今月",
+      "allLanguages": "すべての言語",
+      "searchRepos": "GitHub リポジトリを検索",
+      "results": "結果: {count}。統合で比較するリポジトリを選択します。",
+      "authRequired": "リポジトリを表示するための GitHub アクセスを承認します。",
+      "authBrowser": "ブラウザで認証する",
+      "authHint": "アクセスを許可したら、ここに戻って更新してください。",
+      "loadRepos": "リポジトリをロードする",
+      "emptyWatch": "監視されているリポジトリはまだありません。トレンドまたは検索のリポジトリでベルを選択して監視します。",
+      "selectRepos": "トレンドまたは検索で少なくとも 2 つのリポジトリを選択します。",
+      "returnForIdeas": "次に、ここに戻って、それらを組み合わせる方法を確認してください。",
+      "analyze": "選択したリポジトリを分析します ({count})",
+      "ideas": "統合のアイデア",
+      "suggestions": "関連用語: {count}",
+      "score": "イノベーションスコア: {score}/10",
+      "integration": "結合プロジェクト",
+      "viewPlan": "プランを見る",
+      "generateSkill": "スキルを生成する",
+      "patterns": {
+        "plugin-system": {
+          "name": "プラグインシステム",
+          "idea": "{second} の {first} のプラグイン システムを使用します。"
+        },
+        "pipeline-integration": {
+          "name": "CI/CD パイプライン",
+          "idea": "CI/CD パイプラインで {first} と {second} を接続します。"
+        },
+        "micro-frontend": {
+          "name": "マイクロフロントエンド",
+          "idea": "マイクロ フロントエンドを使用して、{first} と {second} のインターフェイスを結合します。"
+        },
+        "api-gateway": {
+          "name": "API ゲートウェイ",
+          "idea": "{first} と {second} のサービスを 1 つの API ゲートウェイ経由で接続します。"
+        },
+        "data-pipeline": {
+          "name": "データパイプライン",
+          "idea": "{first} と {second} を組み合わせて、データを収集、処理、視覚化します。"
+        },
+        "mcp-server": {
+          "name": "MCP サーバー",
+          "idea": "{first} を MCP サーバーとして公開し、{second} の AI ツールが使用できるようにします。"
+        },
+        "cross-platform": {
+          "name": "クロスプラットフォームのサポート",
+          "idea": "{first} を、{second} でサポートされているプラ​​ットフォーム上で実行できるように調整します。"
+        },
+        "template-generation": {
+          "name": "プロジェクトテンプレート",
+          "idea": "{first} からテンプレートを抽出して、{second} のようなプロジェクトを開始します。"
+        }
+      }
+    },
+    "add": {
+      "title": "GitHub からコンテンツを追加",
+      "description": "このチャットに追加するファイルまたはフォルダーを選択してください。",
+      "selectRepo": "リポジトリを選択してください",
+      "loadingRepos": "リポジトリをロード中…",
+      "noRepos": "リポジトリが見つかりません。 GitHub URL を貼り付けて開きます。",
+      "pasteUrl": "GitHub URL を貼り付けてください",
+      "openRepo": "リポジトリを開く",
+      "connectHint": "GitHub アカウントに接続してリポジトリを参照します。",
+      "waiting": "GitHub を待っています…",
+      "connect": "GitHubを接続してください",
+      "chooseHint": "リポジトリを選択するか、GitHub URL を貼り付けてファイルを参照します。",
+      "goUp": "親フォルダーに移動",
+      "emptyFolder": "このフォルダーは空です。別のフォルダーまたはリポジトリを選択してください。",
+      "selectFiles": "このチャットに追加するファイルを選択してください。",
+      "selected": "選択されたアイテム: {count}",
+      "capacity": "使用されたコンテキスト: {percent}%",
+      "underOnePercent": "1%未満",
+      "confirm": "チャットに追加",
+      "invalidUrl": "この GitHub URL は無効です。リポジトリ、ファイル、またはフォルダーへのリンクを貼り付けます。",
+      "loadFailed": "ファイルをロードできませんでした。リポジトリへのアクセスを確認して、再試行してください。",
+      "addFailed": "このチャットにファイルを追加できませんでした。選択内容を確認して、再試行してください。"
+    },
+    "chartValue": "{date}: {value}",
+    "inputTokens": "入力トークン",
+    "outputTokens": "出力トークン",
+    "analytics": {
+      "overview": "概要",
+      "events": "イベント",
+      "messageSent": "メッセージが送信されました",
+      "conversationCreated": "会話が作成されました",
+      "tokensUsed": "使用されたトークン",
+      "toolExecuted": "ツールの実行",
+      "slashCommand": "スラッシュコマンド",
+      "fileUploaded": "ファイルがアップロードされました",
+      "toolCalls": "ツール呼び出し",
+      "voiceInputs": "音声入力",
+      "streak": "連続した活動日",
+      "dailyMessages": "1 日あたりの平均メッセージ",
+      "dailyTokens": "1 日あたりの平均トークン数",
+      "activeDay": "最も活動的な日",
+      "eventTypes": "イベントの種類",
+      "byType": "イベントの種類別",
+      "messageTrend": "時間の経過に伴うメッセージ",
+      "tokenTrend": "時間の経過に伴うトークンの出力",
+      "toolTrend": "時間の経過とともにツールが呼び出される",
+      "errorTrend": "時間の経過によるエラー",
+      "emptyChart": "この期間はアクティビティはありません。時間を長くしてみるか、チャットを開始してください。",
+      "emptyEvents": "まだイベントはありません。ここでアクティビティを確認するにはメッセージを送信してください。"
+    },
+    "cost": {
+      "title": "コストダッシュボード",
+      "today": "今日のトークンの使用状況",
+      "tokens": "トークン",
+      "dailyLimit": "1 日のトークン予算: {limit}",
+      "dailyWarning": "1 日の予算の {percent}% を使用しました。",
+      "monthlyWarning": "毎月の予算の {percent}% を使用しました。",
+      "lessThan": "{amount}未満",
+      "budgetRatio": "{usage} / {limit}",
+      "budgetPercent": "{usage} / {limit} ({percent}%)",
+      "dailyBudget": "1 日の予算",
+      "monthlyBudget": "月々の予算",
+      "totalCost": "総コスト",
+      "sessions": "セッション",
+      "tokenTrend": "トークンの使用量の推移",
+      "byModel": "機種別の使い方",
+      "settings": "予算設定",
+      "dailyTokenBudget": "1 日のトークンの予算",
+      "monthlyTokenBudget": "月間トークン予算",
+      "noLimit": "制限なし",
+      "save": "予算を節約する"
+    }
   }
 }

@@ -2670,5 +2670,143 @@
       "dependencies": "Could not install dependencies. Check your network connection and try again.",
       "frame": "Could not save the first frame. Check that the output folder is writable and try again."
     }
+  },
+  "insights": {
+    "hub": {
+      "title": "GitHub hub",
+      "open": "Open {name} on GitHub",
+      "select": "Select {name}",
+      "watch": "Watch {name}",
+      "authorize": "Authorize GitHub access",
+      "trending": "Trending",
+      "myRepos": "My repositories",
+      "watched": "Watched",
+      "integrations": "Integrations",
+      "week": "This week",
+      "month": "This month",
+      "allLanguages": "All languages",
+      "searchRepos": "Search GitHub repositories",
+      "results": "Results: {count}. Select repositories to compare in Integrations.",
+      "authRequired": "Authorize GitHub access to see your repositories.",
+      "authBrowser": "Authorize in browser",
+      "authHint": "After you authorize access, return here and refresh.",
+      "loadRepos": "Load my repositories",
+      "emptyWatch": "No watched repositories yet. Select the bell on a repository in Trending or Search to watch it.",
+      "selectRepos": "Select at least two repositories in Trending or Search.",
+      "returnForIdeas": "Then return here to see how you can combine them.",
+      "analyze": "Analyze selected repositories ({count})",
+      "ideas": "Integration ideas",
+      "suggestions": "Suggestions: {count}",
+      "score": "Innovation score: {score}/10",
+      "integration": "Combined project",
+      "viewPlan": "View plan",
+      "generateSkill": "Generate skill",
+      "patterns": {
+        "plugin-system": {
+          "name": "Plugin system",
+          "idea": "Use the plugin system from {first} in {second}."
+        },
+        "pipeline-integration": {
+          "name": "CI/CD pipeline",
+          "idea": "Connect {first} and {second} in a CI/CD pipeline."
+        },
+        "micro-frontend": {
+          "name": "Micro frontends",
+          "idea": "Combine the interfaces of {first} and {second} using micro frontends."
+        },
+        "api-gateway": {
+          "name": "API gateway",
+          "idea": "Connect services from {first} and {second} through one API gateway."
+        },
+        "data-pipeline": {
+          "name": "Data pipeline",
+          "idea": "Combine {first} and {second} to collect, process and visualize data."
+        },
+        "mcp-server": {
+          "name": "MCP server",
+          "idea": "Expose {first} as an MCP server so AI tools in {second} can use it."
+        },
+        "cross-platform": {
+          "name": "Cross-platform support",
+          "idea": "Adapt {first} to run on the platforms supported by {second}."
+        },
+        "template-generation": {
+          "name": "Project template",
+          "idea": "Extract a template from {first} to start projects like {second}."
+        }
+      }
+    },
+    "add": {
+      "title": "Add content from GitHub",
+      "description": "Choose files or folders to add to this chat.",
+      "selectRepo": "Select a repository",
+      "loadingRepos": "Loading repositories…",
+      "noRepos": "No repositories found. Paste a GitHub URL to open one.",
+      "pasteUrl": "Paste a GitHub URL",
+      "openRepo": "Open repository",
+      "connectHint": "Connect your GitHub account to browse repositories.",
+      "waiting": "Waiting for GitHub…",
+      "connect": "Connect GitHub",
+      "chooseHint": "Select a repository or paste a GitHub URL to browse files.",
+      "goUp": "Go to parent folder",
+      "emptyFolder": "This folder is empty. Choose another folder or repository.",
+      "selectFiles": "Select files to add to this chat.",
+      "selected": "Selected items: {count}",
+      "capacity": "Context used: {percent}%",
+      "underOnePercent": "Less than 1%",
+      "confirm": "Add to chat",
+      "invalidUrl": "This GitHub URL is not valid. Paste a link to a repository, file or folder.",
+      "loadFailed": "Could not load the files. Check repository access and try again.",
+      "addFailed": "Could not add the files to this chat. Check your selection and try again."
+    },
+    "chartValue": "{date}: {value}",
+    "inputTokens": "Input tokens",
+    "outputTokens": "Output tokens",
+    "analytics": {
+      "overview": "Overview",
+      "events": "Events",
+      "messageSent": "Message sent",
+      "conversationCreated": "Conversation created",
+      "tokensUsed": "Tokens used",
+      "toolExecuted": "Tool run",
+      "slashCommand": "Slash command",
+      "fileUploaded": "File uploaded",
+      "toolCalls": "Tool calls",
+      "voiceInputs": "Voice inputs",
+      "streak": "Consecutive active days",
+      "dailyMessages": "Average messages per day",
+      "dailyTokens": "Average tokens per day",
+      "activeDay": "Most active day",
+      "eventTypes": "Event types",
+      "byType": "Events by type",
+      "messageTrend": "Messages over time",
+      "tokenTrend": "Output tokens over time",
+      "toolTrend": "Tool calls over time",
+      "errorTrend": "Errors over time",
+      "emptyChart": "No activity in this period. Try a longer period or start a chat.",
+      "emptyEvents": "No events yet. Send a message to see activity here."
+    },
+    "cost": {
+      "title": "Cost dashboard",
+      "today": "Today’s token usage",
+      "tokens": "tokens",
+      "dailyLimit": "Daily token budget: {limit}",
+      "dailyWarning": "You have used {percent}% of your daily budget.",
+      "monthlyWarning": "You have used {percent}% of your monthly budget.",
+      "lessThan": "Less than {amount}",
+      "budgetRatio": "{usage} / {limit}",
+      "budgetPercent": "{usage} / {limit} ({percent}%)",
+      "dailyBudget": "Daily budget",
+      "monthlyBudget": "Monthly budget",
+      "totalCost": "Total cost",
+      "sessions": "Sessions",
+      "tokenTrend": "Token usage over time",
+      "byModel": "Usage by model",
+      "settings": "Budget settings",
+      "dailyTokenBudget": "Daily token budget",
+      "monthlyTokenBudget": "Monthly token budget",
+      "noLimit": "No limit",
+      "save": "Save budget"
+    }
   }
 }
