@@ -16,7 +16,9 @@ pub const DIRECTORY: &str = ".agents/experience";
 pub const MAX_FILE_BYTES: usize = 64 * 1024;
 pub const MAX_FRONTMATTER_BYTES: usize = 8 * 1024;
 pub const MAX_ENTRIES: usize = crate::services::memory_maintenance::LIMIT;
-pub const MAX_INDEX_BYTES: usize = 8 * 1024;
+/// A list longer than this is not sent: the first entries alphabetically are
+/// rarely the relevant ones, so the model searches the directory instead.
+pub const MAX_INDEX_BYTES: usize = 3 * 1024;
 /// The workspace root plus one entry per first-level child directory.
 pub const MAX_SCAN_DIRS: usize = 100;
 
@@ -255,40 +257,21 @@ pub fn index_line(entry: &Entry) -> String {
     )
 }
 
-/// Lines trimmed to `MAX_ENTRIES` and the block's `MAX_INDEX_BYTES` budget. A
-/// truncated list ends with a marker naming how many entries were omitted.
+/// Every entry's line when all of them fit `MAX_ENTRIES` and the block's
+/// `MAX_INDEX_BYTES` budget; otherwise one line with the count and where to
+/// search, since an arbitrary first part of the list costs every request
+/// without pointing at the entry the task needs.
 pub fn index_lines(entries: &[Entry]) -> Vec<String> {
     let lead = "# Experience\n".len() + crate::prompt::EXPERIENCE_LEAD_IN.len();
-    let mut lines = Vec::new();
-    let mut used = lead;
-    for entry in entries.iter().take(MAX_ENTRIES) {
-        let line = index_line(entry);
-        if used + 1 + line.len() > MAX_INDEX_BYTES {
-            break;
-        }
-        used += 1 + line.len();
-        lines.push(line);
-    }
-    if lines.len() == entries.len() {
+    let lines: Vec<String> = entries.iter().map(index_line).collect();
+    let used = lead + lines.iter().map(|line| 1 + line.len()).sum::<usize>();
+    if entries.len() <= MAX_ENTRIES && used <= MAX_INDEX_BYTES {
         return lines;
     }
-    loop {
-        let omitted = entries.len() - lines.len();
-        let marker = format!(
-            "[Experience index truncated: {omitted} entries omitted; list .agents/experience/ directly.]"
-        );
-        if used + 1 + marker.len() <= MAX_INDEX_BYTES {
-            lines.push(marker);
-            return lines;
-        }
-        match lines.pop() {
-            Some(line) => used -= 1 + line.len(),
-            None => {
-                lines.push(marker);
-                return lines;
-            }
-        }
-    }
+    vec![format!(
+        "[{} entries, too many to list. Grep .agents/experience/ for the symptom's key words before re-deriving a fix.]",
+        entries.len()
+    )]
 }
 
 /// `experience.enabled`, on unless the user turned it off.
@@ -537,9 +520,22 @@ mod tests {
     }
 
     #[test]
-    fn truncates_after_limit() {
+    fn a_list_over_budget_becomes_a_count_and_a_search_hint() {
         let ws = tempdir();
-        for index in 0..(MAX_ENTRIES + 1) {
+        for index in 0..3 {
+            write(
+                ws.path(),
+                &format!(".agents/experience/e{index:03}.md"),
+                &format!("entry-{index:03}"),
+                "symptom",
+                "body",
+            );
+        }
+        let lines = index_lines(&scan(ws.path()).entries);
+        assert_eq!(lines.len(), 3);
+        assert!(lines[0].starts_with("- .agents/experience/e000.md | entry-000: "));
+
+        for index in 3..(MAX_ENTRIES + 1) {
             write(
                 ws.path(),
                 &format!(".agents/experience/e{index:03}.md"),
@@ -549,15 +545,13 @@ mod tests {
             );
         }
         let scan = scan(ws.path());
-        assert_eq!(scan.entries.len(), MAX_ENTRIES + 1);
         let lines = index_lines(&scan.entries);
-        assert_eq!(lines.len(), MAX_ENTRIES + 1);
-        assert!(lines
-            .last()
-            .unwrap()
-            .starts_with("[Experience index truncated: 1 entries omitted"));
+        assert_eq!(lines, vec![format!(
+            "[{} entries, too many to list. Grep .agents/experience/ for the symptom's key words before re-deriving a fix.]",
+            MAX_ENTRIES + 1
+        )]);
         let reminder = crate::prompt::experience_reminder(&lines);
-        assert!(reminder.len() <= MAX_INDEX_BYTES + 64, "{}", reminder.len());
+        assert!(reminder.len() <= MAX_INDEX_BYTES, "{}", reminder.len());
     }
 
     #[test]
