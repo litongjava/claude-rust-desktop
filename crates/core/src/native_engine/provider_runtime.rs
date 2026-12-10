@@ -1028,10 +1028,10 @@ fn provider_decoder(
                 if state.finished { barrier = true; }
             }
         }
-        if !pending.iter().all(u8::is_ascii_whitespace) { Err(anyhow::anyhow!("Provider stream ended inside an SSE frame"))?; }
+        if !pending.iter().all(u8::is_ascii_whitespace) { Err(anyhow::Error::new(crate::performance::IncompleteStream("Provider stream ended inside an SSE frame")))?; }
         if !state.finished {
             if barrier {
-                Err(anyhow::anyhow!("Provider stream ended before completion"))?;
+                Err(anyhow::Error::new(crate::performance::IncompleteStream("Provider stream ended before completion")))?;
             }
         } else {
             if let Some(chunk) = state.complete(&api) { yield format!("data: {}\n\n", chunk); }

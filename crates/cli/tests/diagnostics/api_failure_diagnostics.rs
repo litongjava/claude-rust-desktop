@@ -1193,55 +1193,44 @@ async fn builtin_chat_retry_reports_one_logical_response_and_known_attempts() {
     assert_eq!(snapshot["status"], "completed");
 }
 
-async fn builtin_failure(reply: Reply) -> (Output, usize, Value, bool) {
-    let project = Project::new();
-    let fixture = fixture(vec![reply]).await;
-    project.configure_builtin(&fixture.base);
-    let output = execute(project.builtin_command(SESSION_MARKER)).await;
-    let requests = fixture.count();
-    let marker = project.workspace().join("marker.txt").exists();
-    let snapshots = persisted_snapshots(&project.data(), SESSION_MARKER);
-    let failure = snapshots
-        .iter()
-        .find_map(|snapshot| snapshot.get("failure").filter(|failure| !failure.is_null()))
-        .cloned()
-        .unwrap_or_else(|| panic!("no structured failure: {snapshots:?}"));
-    (output, requests, failure, marker)
-}
-
 #[tokio::test]
-async fn builtin_chat_reasoning_and_tool_only_failures_report_true_content() {
+async fn builtin_chat_reasoning_and_tool_only_closes_are_replayed_once() {
+    // A clean close before the completion marker is a disconnect. With only
+    // reasoning or an unfinished tool call received, nothing was committed,
+    // so the request is sent again once, as after a reset.
     for (name, reply) in [
         ("reasoning", Reply::BuiltinReasoningThenClose),
         ("tool", Reply::BuiltinToolThenClose),
     ] {
-        let (output, requests, failure, marker) = builtin_failure(reply).await;
+        let project = Project::new();
+        let fixture = fixture(vec![reply, Reply::BuiltinComplete]).await;
+        project.configure_builtin(&fixture.base);
+        let output = execute(project.builtin_command(SESSION_MARKER)).await;
         let text = combined_output(&output);
+        assert!(output.status.success(), "{name}: {text}");
+        assert_eq!(fixture.count(), 2, "{name}: one replay: {text}");
         assert!(
-            !output.status.success(),
-            "{name}: a pre-completion EOF fails"
+            !project.workspace().join("marker.txt").exists(),
+            "{name}: the unfinished tool call must not run"
         );
-        assert_eq!(requests, 1, "{name}: content must not be replayed: {text}");
-        for expected in [
-            "content_started=true",
-            "http=200",
-            "attempts=1",
-            "retries=0",
-        ] {
-            assert!(
-                text.contains(expected),
-                "{name}: missing {expected}: {text}"
-            );
-        }
-        assert_eq!(failure["contentStarted"], true, "{name}: {failure}");
-        assert_eq!(failure["http"], 200, "{name}: {failure}");
-        assert_eq!(failure["attempts"], 1, "{name}: {failure}");
-        assert!(!marker, "{name}: no tool may be dispatched");
         let events = stream_events(&output);
         assert!(
             events.iter().all(|event| event["type"] != "tool_start"),
             "{name}: no tool may be dispatched: {text}"
         );
+        let snapshots = persisted_snapshots(&project.data(), SESSION_MARKER);
+        let failure = snapshots
+            .iter()
+            .find_map(|snapshot| snapshot.get("failure").filter(|failure| !failure.is_null()))
+            .unwrap_or_else(|| panic!("{name}: no abandoned attempt: {snapshots:?}"));
+        assert_eq!(failure["contentStarted"], true, "{name}: {failure}");
+        assert_eq!(failure["class"], "transient", "{name}: {failure}");
+        assert_eq!(failure["http"], 200, "{name}: {failure}");
+        let result = stream_frames(&output)
+            .into_iter()
+            .find(|frame| frame["type"] == "result")
+            .unwrap();
+        assert_eq!(result["result"], "fixture answer", "{name}: {result}");
     }
 }
 

@@ -777,6 +777,7 @@ Windows ConPTY 使用独立数据目录重跑第 1、2、3、5、8 条。当前�
 - `cargo test --locked -p deepseek-code-core --lib openai_counted_stream_invalid_orchestration_fails_before_open`：内置 OpenCode Go 与直连 Chat 都在各自的全新进程中，经 `send_message_stream_counted` 使用损坏的 cwd `orchestration.toml`：返回真实 TOML 错误且本地服务收到 0 次 POST（`builtin_chat_invalid_orchestration_fails_before_open` 保持为对照）。
 - `cargo test --locked -p deepseek-code-cli --test diagnostics api_failure_diagnostics::post_content_`：第 19 条的开启/关闭、可重放边界与取消（见下方“第十三轮”）。
 - `cargo test --locked -p deepseek-code-core --test engine_failure post_content_recovery::post_content_recovery_receiver_close_cancels_backoff_open_and_read`：真实执行器在退避、替换开打与替换读取三个阶段遇到消费端关闭时立即返回 `interrupted`（见下方第 19 条）。
+- `cargo test --locked -p deepseek-code-core --test engine_failure post_content_recovery::a_stream_closed_`：内置 Chat 适配器在完成标记前被干净关闭时，按可恢复断流处理（`transient`）。只收到推理时重放一次并返回替换请求的回答；已输出正文时不重放，保留部分文本并以 `stream_error` 结束。CLI 侧 `--test diagnostics api_failure_diagnostics::builtin_chat_reasoning_and_tool_only_closes_are_replayed_once` 用真实进程覆盖只有推理和只有未完成工具调用两种情况：各发两次请求，工具不执行，最终 `result` 是第二次请求的回答。
 - `cargo test --locked -p deepseek-code-cli --test diagnostics background_failure_diagnostics::`：真实 supervisor 启动真实 CLI Worker，核对服务端请求数、任务输出（`/tasks show` 展示的内容）与会话快照三者一致；同一目标覆盖后台任务的认证错误与取消。
 
 以下终端步骤需要在真实 ConPTY 中手工执行，使用本次构建的 `dcl.exe`。原有的 `terminal_acceptance.py` 自动化脚本已在 2026-11-10 的开发支持目录清理中随证据删除，步骤本身仍然适用。

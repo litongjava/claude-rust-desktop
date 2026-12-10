@@ -10,7 +10,7 @@ pub mod retry_events;
 
 pub use request_failure::{
     find_failure, parse_failure_summary, sanitize_message, sanitize_remote_text, sanitized_chain,
-    AttemptBudget, FailureSummary, RequestFailure, RequestStage,
+    AttemptBudget, FailureSummary, IncompleteStream, RequestFailure, RequestStage,
 };
 pub(crate) use request_failure::sanitize_url;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,6 +116,9 @@ pub(crate) fn classify_raw(error: &anyhow::Error) -> ErrorClass {
         if is_transient_transport(http) {
             return ErrorClass::Transient;
         }
+    }
+    if request_failure::find_in_chain::<request_failure::IncompleteStream>(error).is_some() {
+        return ErrorClass::Transient;
     }
     ErrorClass::Permanent
 }

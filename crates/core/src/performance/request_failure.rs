@@ -545,13 +545,28 @@ fn stream_body_timeout_in_chain(error: &anyhow::Error) -> bool {
 /// (e.g. TCP reset, broken pipe, unexpected EOF, or incomplete hyper body).
 fn stream_body_disconnect_in_chain(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| {
-        cause.downcast_ref::<reqwest::Error>().is_some_and(|http| {
-            (http.is_body() || http.is_decode())
-                && !http.is_timeout()
-                && super::source_is_recoverable(http)
-        })
+        cause.is::<IncompleteStream>()
+            || cause.downcast_ref::<reqwest::Error>().is_some_and(|http| {
+                (http.is_body() || http.is_decode())
+                    && !http.is_timeout()
+                    && super::source_is_recoverable(http)
+            })
     })
 }
+
+/// The provider closed a streamed response body normally but before its
+/// completion marker. Nothing was refused: the connection ended early, as a
+/// reset would, so it is the same recoverable disconnect.
+#[derive(Debug, Clone, Copy)]
+pub struct IncompleteStream(pub &'static str);
+
+impl std::fmt::Display for IncompleteStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for IncompleteStream {}
 
 /// Join every cause into one sanitized line, dropping duplicate context.
 pub fn sanitized_chain(error: &anyhow::Error) -> String {

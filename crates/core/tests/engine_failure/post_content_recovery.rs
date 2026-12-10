@@ -537,3 +537,127 @@ async fn committed_text_disconnect_is_transient_and_does_not_replay() {
     assert_eq!(failure["stage"], "stream");
     assert_eq!(failure["contentStarted"], true);
 }
+
+/// A built-in provider on Chat Completions: its stream goes through the
+/// provider adapter, which reports a clean close before completion as an
+/// error of its own.
+fn builtin_chat_provider(base: &str) -> ResolvedProvider {
+    ResolvedProvider {
+        provider: serde_json::from_value(json!({
+            "id": "fixture", "name": "Fixture", "base_url": base,
+            "api_key": "fixture-key", "api_format": "openai",
+            "builtin_id": "openai",
+            "models": [], "enabled": true
+        }))
+        .unwrap(),
+        model: serde_json::from_value(json!({
+            "id": "fixture-model", "name": "Fixture", "enabled": true,
+            "max_tokens": 256, "context_window": 128000,
+            "supports_vision": false, "supports_web_search": false,
+            "api": "openai-completions"
+        }))
+        .unwrap(),
+    }
+}
+
+/// Serves `first` as the first response body, ended normally without a
+/// completion marker, and a complete answer to every later request.
+async fn clean_close_fixture(first: &'static str) -> (String, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let posts = Arc::new(AtomicUsize::new(0));
+    let counts = posts.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let counts = counts.clone();
+            tokio::spawn(async move {
+                if read_full_request(&mut socket).await.is_err() {
+                    return;
+                }
+                let post = counts.fetch_add(1, Ordering::SeqCst) + 1;
+                let parts: &[&str] = if post == 1 {
+                    &[first]
+                } else {
+                    &["data: {\"choices\":[{\"delta\":{\"content\":\"recovered answer\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"]
+                };
+                let _ = write_body(&mut socket, parts, true).await;
+                let _ = socket.shutdown().await;
+            });
+        }
+    });
+    (base, posts)
+}
+
+async fn run_clean_close(
+    base: &str,
+) -> (
+    anyhow::Result<(String, Option<String>)>,
+    Vec<serde_json::Value>,
+    Vec<serde_json::Value>,
+) {
+    let (tx, mut rx) = tokio::sync::mpsc::channel(256);
+    let cwd = std::env::current_dir().unwrap();
+    let mut executor = ToolLoopExecutor::new(
+        builtin_chat_provider(base),
+        vec![json!({"role": "user", "content": "answer please"})],
+        None,
+        256,
+        tx,
+        cwd.to_string_lossy().into_owned(),
+        ReasoningMode::Standard,
+    );
+    let collector = tokio::spawn(async move {
+        let mut retries = Vec::new();
+        let mut errors = Vec::new();
+        while let Some(event) = rx.recv().await {
+            match event {
+                EngineEvent::RequestAttempt(attempt)
+                    if attempt["outcome"] == "post_content_retry" =>
+                {
+                    retries.push(attempt)
+                }
+                EngineEvent::RequestSnapshot(snapshot) if snapshot["status"] == "error" => {
+                    errors.push(snapshot)
+                }
+                _ => {}
+            }
+        }
+        (retries, errors)
+    });
+    let result = tokio::time::timeout(Duration::from_secs(15), executor.execute())
+        .await
+        .expect("the turn should end promptly");
+    drop(executor);
+    let (retries, errors) = collector.await.unwrap();
+    (result, retries, errors)
+}
+
+#[tokio::test]
+async fn a_stream_closed_after_only_reasoning_is_replayed() {
+    let (base, posts) = clean_close_fixture(
+        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"thinking\"},\"finish_reason\":null}]}\n\n",
+    )
+    .await;
+    let (result, retries, _) = run_clean_close(&base).await;
+    let (text, _) = result.expect("the replacement request answers");
+    assert_eq!(posts.load(Ordering::SeqCst), 2);
+    assert_eq!(text, "recovered answer");
+    assert_eq!(retries.len(), 1);
+    assert_eq!(retries[0]["failure"]["class"], "transient");
+}
+
+#[tokio::test]
+async fn a_stream_closed_after_answer_text_is_not_replayed() {
+    let (base, posts) = clean_close_fixture(FIRST_TEXT).await;
+    let (result, retries, errors) = run_clean_close(&base).await;
+    let (text, stop) = result.expect("partial output is returned");
+    assert_eq!(posts.load(Ordering::SeqCst), 1);
+    assert_eq!(text, "stalled text");
+    assert_eq!(stop.as_deref(), Some("stream_error"));
+    assert!(retries.is_empty());
+    let failure = &errors.last().expect("error snapshot emitted")["failure"];
+    assert_eq!(failure["class"], "transient");
+}
