@@ -3112,11 +3112,8 @@ async fn post_content_disabled_matches_pre_c_snapshot_keys_and_stop_reason() {
             "{label}: the initial-leg stop reason was not preserved: {}",
             results[0]
         );
-        assert_eq!(
-            results[0]["result"], "Before \n\nAfter",
-            "{label}: {}",
-            results[0]
-        );
+        // The result is the reply after the last tool call.
+        assert_eq!(results[0]["result"], "After", "{label}: {}", results[0]);
 
         let snapshots = all_snapshots(&project.data(), SESSION_MARKER);
         assert_eq!(snapshots.len(), 2, "{label}: {snapshots:?}");
