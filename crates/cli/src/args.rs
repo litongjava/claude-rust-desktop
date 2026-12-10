@@ -434,6 +434,11 @@ impl From<RoleArg> for deepseek_code_core::super_agent::Role {
 pub enum Commands {
     /// List recorded HTTP requests for a session (plain text).
     Requests { session_id: String },
+    /// Sign in to an account on a dc-server and chat with it: server login URL | status | logout | chat [PROMPT].
+    Server {
+        #[command(subcommand)]
+        action: ServerCommands,
+    },
     /// Manage this application's Anthropic account without provider setup.
     Auth {
         #[command(subcommand)]
@@ -785,6 +790,37 @@ pub enum RemoteControlCommands {
         /// The token printed by `/remote-control listen`; asked for when omitted.
         #[arg(long, num_args = 0..=1, default_missing_value = "", env = "DCL_REMOTE_CONTROL_TOKEN", hide_env_values = true)]
         token: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum ServerCommands {
+    /// Sign in to an account on a dc-server; the password is read without echo.
+    Login {
+        /// The server address, such as https://dc.example.com.
+        server: String,
+        #[arg(long, short = 'u')]
+        username: Option<String>,
+        /// Read the password from the first line of standard input.
+        #[arg(long)]
+        password_stdin: bool,
+    },
+    /// Sign out on the server and forget the saved session.
+    Logout,
+    /// Show which server and account this computer is signed in to.
+    Status,
+    /// Chat with your account on the server; without PROMPT, read prompts line by line.
+    Chat {
+        prompt: Option<String>,
+        /// Continue a conversation instead of starting one.
+        #[arg(long)]
+        conversation: Option<String>,
+        /// Tool permission mode on the server, such as default or acceptEdits.
+        #[arg(long, value_name = "MODE")]
+        mode: Option<String>,
+        /// Model for this conversation, as provider::model on the server.
+        #[arg(long, value_name = "MODEL")]
+        chat_model: Option<String>,
     },
 }
 

@@ -31,6 +31,7 @@ macro_rules! command_println {
     }};
 }
 mod account_commands;
+mod server_account;
 mod agent_commands;
 mod alias_panel;
 mod alias_submission;
@@ -720,6 +721,7 @@ async fn run(cli: &mut Cli) -> Result<()> {
             | Commands::Applet { .. },
         ) => unreachable!("handled before startup"),
         Some(Commands::Auth { action }) => return account_commands::run(&paths, action).await,
+        Some(Commands::Server { action }) => return server_account::run(&paths, action).await,
         Some(Commands::Plugin { action }) => return plugins::run(&paths, action).await,
         Some(Commands::Update { url }) => {
             let update =
