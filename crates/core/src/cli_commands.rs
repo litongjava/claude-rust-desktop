@@ -126,12 +126,16 @@ pub fn canonical(command: &str) -> &str {
 /// Native dispatch roots that are not standalone entries in the help catalog.
 pub const DOCTOR_COMMAND: &str = "/doctor";
 pub const MCP_PROMPT_PREFIX: &str = "/mcp__";
+/// Settings commands that `/config` dispatches by name. They are no longer
+/// listed for discovery, but a project alias must not take their spelling.
+pub const CONFIG_COMMANDS: &[&str] = &["/autocompact", "/compact-reminder", "/compact-min"];
 
 /// A project alias must leave all built-in command spellings available.
 pub fn is_reserved(name: &str) -> bool {
     let command = format!("/{name}");
     command == DOCTOR_COMMAND
         || command.starts_with(MCP_PROMPT_PREFIX)
+        || CONFIG_COMMANDS.contains(&command.as_str())
         || canonical(&command) != command
         || COMMANDS
             .iter()
