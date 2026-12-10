@@ -184,6 +184,8 @@ struct InFlightWindow {
     shard_users: std::collections::HashSet<String>,
     /// Installed summary and host attachments, before the retained live suffix.
     boundary_len: usize,
+    /// Standalone host reminder, never a user-authored row.
+    reminder_row: Option<usize>,
 }
 
 type MessageAdditions = (Vec<String>, Vec<String>);
@@ -286,6 +288,8 @@ pub struct ToolLoopExecutor {
     context_reminders: Vec<String>,
     session_system_rules: String,
     session_reminders: crate::prompt::SessionReminders,
+    // None until the first binding is observed; Some(None) while suspended.
+    replay_project_index: Option<Option<std::path::PathBuf>>,
     in_flight_window: Option<InFlightWindow>,
     /// The first typed input in the active turn, including later steers.
     protected_input: Option<usize>,

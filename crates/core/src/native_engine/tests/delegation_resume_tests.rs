@@ -89,6 +89,50 @@ fn fixture() -> (
     let parent = store.create(&cwd, "fixture", "fixture").unwrap();
     (temp, context, store, parent, cwd)
 }
+
+#[tokio::test]
+async fn paused_project_memory_blocks_delegation_but_not_an_independent_session() {
+    use crate::services::memory_files::suspension_warning;
+
+    let (temp, context, store, parent, cwd) = fixture();
+    let (url, api, server) = endpoint().await;
+    let bound = crate::services::memory_files::FileMemory::session(&context, &parent).unwrap();
+    let host = owner(&context, &parent, &cwd, &url, Default::default());
+    let original = host.execute_delegated(&json!({"prompt":"original"})).await.unwrap();
+    let before = context.db.conversations().unwrap().len();
+    let git = std::process::Command::new("git")
+        .args(["init", "--separate-git-dir"])
+        .arg(temp.path().join("separate.git"))
+        .arg(&cwd)
+        .output().unwrap();
+    assert!(git.status.success(), "{}", String::from_utf8_lossy(&git.stderr));
+    let warning = suspension_warning(&context, &parent).unwrap().unwrap();
+
+    for input in [
+        json!({"prompt":"foreground"}),
+        json!({"prompt":"background", "run_in_background":true}),
+        json!({"prompt":"fork", "agent_type":"fork"}),
+        json!({"prompt":"worktree", "isolation":"worktree"}),
+        json!({"prompt":"resume", "resume":original["session_id"]}),
+    ] {
+        let error = host.execute_delegated(&input).await.unwrap_err();
+        assert!(error.to_string().contains(&warning), "{input}: {error:#}");
+    }
+    let script = json!({"script":"export const meta = {name:'test'}; await agent('inspect')"});
+    let error = host.execute_script_workflow(&script).await.unwrap_err();
+    assert!(error.to_string().contains(&warning), "{error:#}");
+    let error = host.run_builtin_inner("DeepSeekCode", &json!({"prompt":"inspect"}), cwd.to_str().unwrap(), true).await.unwrap_err();
+    assert!(error.to_string().contains(&warning), "{error:#}");
+
+    assert_eq!(api.requests.lock().unwrap().len(), 1);
+    assert_eq!(context.db.conversations().unwrap().len(), before);
+    let independent = store.create(&cwd, "fixture", "fixture").unwrap();
+    assert_ne!(crate::services::memory_files::FileMemory::session(&context, &independent).unwrap().scope, bound.scope);
+    assert!(suspension_warning(&context, &independent).unwrap().is_none());
+    assert_eq!(suspension_warning(&context, &parent).unwrap(), Some(warning));
+    server.abort();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn foreground_agent_executes_from_parent_on_default_worker_stack() {
     let (_temp, context, store, parent, cwd) = fixture();

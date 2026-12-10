@@ -495,6 +495,8 @@ cargo test --locked -p deepseek-code-cli --bin dcl -- monitor_events_are_queued_
 #### 文件记忆（独立 core 模块）
 
 - 在普通目录启动会话后，原地 `git clone` 或 `git init`。同轮工具续请求和 `--resume` 都应继续读写原目录的记忆；在同一目录另开会话则使用 Git 仓库的记忆，不复制旧条目。若 Git 公共目录位于工作区外，或已绑定 Git 的会话失去 `.git`，仍应要求显式重绑。见 core `file_memory_in_place_clone`、`file_memory_does_not_accept_a_git_directory_outside_the_bound_root` 和 CLI `tools_cli` 的 `memory_files::git_init_keeps_original_memory_on_resume_but_new_session_uses_git`。
+- **项目记忆暂停不等于会话只读。** 用 `cargo test --locked -p deepseek-code-cli --test worker_sessions prompt_submit_stability::memory_scope_resume::` 验证：原 Git 根变成含两个子仓库的普通目录后，`/resume ID` 仍能显示历史、提交新消息并在目标会话收到回复；`--print --resume ID` 只将警告写入 stderr，模型错误仍返回失败。检查实际模型请求保留历史问答，但不含旧项目、父目录或子仓库的索引。
+- 要改用某个受信任目录，先预览 `dcl memory files --session ID rebind --project-path PATH`，核对路径后在同一命令追加 `--confirm TOKEN`。运行 core 的 `services::memory_files::rebind::tests`：预览不写绑定，确认只改本会话的项目记忆，不切换工作目录、不复制笔记；错误确认码、越界目录和指向外部的 Git 元数据均不能重绑。
 
 修改 `crates/core/src/memory/files/` 后运行 `cargo test --locked -j 2 -p deepseek-code-core --lib memory::files::tests:: -- --nocapture`，并运行现有 `cargo test --locked -j 2 -p deepseek-code-core --test agent_memory -- memory_transfer:: dream::`、`cargo test --locked -j 2 -p deepseek-code-cli --test tools_cli peripheral::`。构建/测试命令使用任务指定的 run_checked.py 和共享 Cargo 队列；保留完整日志、真实退出码、实际测试名和数量。
 

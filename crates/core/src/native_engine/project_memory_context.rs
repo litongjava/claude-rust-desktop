@@ -155,7 +155,15 @@ impl ToolLoopExecutor {
         let Some(ExecutorHistory::Session(shard)) = &self.executor_history else {
             return Ok(false);
         };
-        let (changed, enabled) = crate::services::memory_files::prompt::Admission::refresh(shard)?;
+        let (changed, enabled, project) =
+            crate::services::memory_files::prompt::Admission::refresh(shard)?;
+        // A sibling request may have refreshed the durable receipt already.
+        // This executor must still discard its own former host attachments.
+        let binding_changed = self
+            .replay_project_index
+            .as_ref()
+            .is_some_and(|old| old != &project);
+        self.replay_project_index = Some(project);
         if !enabled {
             if let Some(block) = self.session_reminders.profile_memory.take() {
                 // The profile shares one reminder with the memory indexes.
@@ -187,7 +195,7 @@ impl ToolLoopExecutor {
                 }
             }
         }
-        Ok(changed)
+        Ok(changed || binding_changed)
     }
 
     pub(super) fn remove_compaction_indexes(&self, messages: &mut Vec<Value>) {

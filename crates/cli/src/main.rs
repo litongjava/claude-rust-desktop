@@ -1318,6 +1318,9 @@ async fn run(cli: &mut Cli) -> Result<()> {
             for warning in result.warnings {
                 eprintln!("SessionStart hook: {warning}");
             }
+            if resumed.is_some() {
+                repl::show_memory_warning(&context, &id)?;
+            }
             Ok::<(), anyhow::Error>(())
         };
         return tokio::select! { result = hook_progress::during(&id, true, work) => result, _ = crate::signals::interrupted() => anyhow::bail!("Setup hooks interrupted") };
@@ -1570,6 +1573,8 @@ async fn run(cli: &mut Cli) -> Result<()> {
                 };
                 repl::show_resumed(&session, display)?;
             }
+        } else if resumed.is_some() {
+            repl::show_memory_warning(&session.hook_service_context(), &session.id)?;
         }
         if session.is_missing_workspace() && !prompt.trim().is_empty() {
             command_eprintln!("{}", session.missing_workspace_notice("the prompt"));

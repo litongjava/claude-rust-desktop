@@ -87,7 +87,8 @@ pub(crate) fn replay(
     boundary: Option<&str>,
     messages: &[Value],
 ) -> Result<(Vec<String>, Vec<Entry>)> {
-    shard.read(|r| replay_at(shard, r, boundary, messages))
+    let project = crate::services::memory_files::prompt::project_index(shard)?;
+    shard.read(|r| replay_at(shard, r, boundary, messages, project.as_deref()))
 }
 
 pub(crate) fn replay_at(
@@ -95,10 +96,11 @@ pub(crate) fn replay_at(
     r: &crate::db::session_store::SessionRead<'_>,
     boundary: Option<&str>,
     messages: &[Value],
+    project: Option<&Path>,
 ) -> Result<(Vec<String>, Vec<Entry>)> {
     let mut saved = load(shard.scoped_stores().data_dir(), shard.id())?;
     let (index, receipts) =
-        crate::services::memory_files::prompt::replay_at(r, boundary, messages)?;
+        crate::services::memory_files::prompt::replay_at(r, boundary, messages, project)?;
     saved.extend(receipts);
     Ok((index, saved))
 }

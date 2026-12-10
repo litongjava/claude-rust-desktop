@@ -7,7 +7,7 @@ use anyhow::Result;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 struct Index {
@@ -100,6 +100,26 @@ impl Index {
 }
 
 impl IndexState {
+    // Filter both sides of a change before computing its delta: even a
+    // removal notice would disclose the former project's index path.
+    fn for_project(mut self, project: Option<&Path>) -> Self {
+        self.indexes
+            .retain(|i| i.scope != "project" || Some(i.path.as_path()) == project);
+        // Single-project receipts have no structured binding. Only trust a
+        // legacy reminder whose host header identifies the active index.
+        if let Some(first) = &self.first {
+            if !project.is_some_and(|path| {
+                first.starts_with(&format!(
+                    "<system-reminder>\n<project_memory>\nIndex: {}\n",
+                    xml(&path.to_string_lossy())
+                ))
+            }) {
+                self.first = None;
+            }
+        }
+        self
+    }
+
     fn with_session_dir(mut self, directory: &std::path::Path) -> Self {
         if self.session_index_path.is_some() {
             self.session_index_path = Some(directory.join("MEMORY.md"));
@@ -462,11 +482,14 @@ impl Admission {
         Ok(())
     }
 
-    /// Return whether indexes changed and whether the profile is still enabled.
-    pub(crate) fn refresh(shard: &SessionDb) -> Result<(bool, bool)> {
+    pub(crate) fn refresh(shard: &SessionDb) -> Result<(bool, bool, Option<PathBuf>)> {
         let indexes = Self::session(shard)?;
         let changed = shard.write(|w| w.refresh_resident_indexes(&indexes))?;
-        Ok((changed, indexes.config.profile_enabled))
+        Ok((
+            changed,
+            indexes.config.profile_enabled,
+            indexes.memory.prompt_project_index(),
+        ))
     }
 
     pub(crate) fn refresh_request(
@@ -486,6 +509,7 @@ impl Admission {
             INDEX.write(tx, &current)?;
             return Ok(!current.indexes.is_empty() || current.session_index_path.is_some());
         };
+        let previous = previous.for_project(self.memory.prompt_project_index().as_deref());
         if current.indexes == previous.indexes
             && current.session_index_path == previous.session_index_path
             && previous.first.is_none()
@@ -513,7 +537,23 @@ pub(crate) fn replay(
     boundary: Option<&str>,
     messages: &[Value],
 ) -> Result<(Vec<String>, Vec<Entry>)> {
-    shard.read(|r| replay_at(r, boundary, messages))
+    let project = project_index(shard)?;
+    shard.read(|r| replay_at(r, boundary, messages, project.as_deref()))
+}
+
+/// Resolve the live binding before opening the transaction used for replay.
+pub(crate) fn project_index(shard: &SessionDb) -> Result<Option<PathBuf>> {
+    let context = Admission::context(shard.scoped_stores())?;
+    let memory = FileMemory::from_session(&context, shard.clone(), None)?;
+    Ok(memory.prompt_project_index())
+}
+
+impl FileMemory {
+    pub(crate) fn prompt_project_index(&self) -> Option<PathBuf> {
+        self.suspension
+            .is_none()
+            .then(|| self.directory.join("MEMORY.md"))
+    }
 }
 
 /// The last observed set in this precise view, including a cut used by a
@@ -522,35 +562,44 @@ pub(crate) fn visible_indexes(
     r: &crate::db::session_store::SessionRead<'_>,
     boundary: Option<&str>,
     messages: &[Value],
+    project: Option<&Path>,
 ) -> Result<Vec<String>> {
     let prefix = r.setting(index_key(boundary))?.unwrap_or_default();
     for id in messages.iter().rev().filter_map(|m| m["id"].as_str()) {
         if let Some(state) = r.setting(change(id))?.filter(|s| s.epoch >= prefix.epoch) {
-            return Ok(state.render());
+            return Ok(state.for_project(project).render());
         }
     }
-    Ok(prefix.render())
+    Ok(prefix.for_project(project).render())
 }
 
 pub(crate) fn replay_at(
     r: &crate::db::session_store::SessionRead<'_>,
     boundary: Option<&str>,
     messages: &[Value],
+    project: Option<&Path>,
 ) -> Result<(Vec<String>, Vec<Entry>)> {
-    let mut state = r.setting(index_key(boundary))?.unwrap_or_default();
+    let mut state = r
+        .setting(index_key(boundary))?
+        .unwrap_or_default()
+        .for_project(project);
     let prefix = state.render();
     let mut entries = Vec::new();
     for row in messages.iter().filter(|m| m["role"] == "user") {
         let Some(id) = row["id"].as_str() else {
             continue;
         };
-        if let Some(summary) = r.setting(summary_index(id))?.filter(|summary| {
-            row["provider_content"]["compaction"] != true
-                || summary
-                    .indexes
-                    .iter()
-                    .any(|index| !index.excerpt.is_empty())
-        }) {
+        if let Some(summary) = r
+            .setting(summary_index(id))?
+            .map(|s| s.for_project(project))
+            .filter(|summary| {
+                row["provider_content"]["compaction"] != true
+                    || summary
+                        .indexes
+                        .iter()
+                        .any(|index| !index.excerpt.is_empty())
+            })
+        {
             // A summary whose indexes render nothing adds no context to replay.
             let blocks = summary.render();
             if !blocks.is_empty() {
@@ -566,6 +615,7 @@ pub(crate) fn replay_at(
             .setting(change(id))?
             .filter(|next| next.epoch >= state.epoch)
         {
+            let next = next.for_project(project);
             if let Some(block) = next.changed(&state) {
                 entries.push(Entry {
                     key: format!("message:{id}"),
@@ -583,6 +633,83 @@ pub(crate) fn replay_at(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resident_indexes_replay_only_the_current_project_without_rewriting_receipts() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let workspace = dir.path().join("project");
+        std::fs::create_dir(&workspace)?;
+        let ctx = crate::services::session_messages::context(&dir.path().join("runtime"))?;
+        let shard =
+            ctx.db
+                .create_code_session(&workspace, "m", "p", &uuid::Uuid::new_v4().to_string())?;
+        let snapshot = |binding: &str, row: &str| IndexState {
+            indexes: [("global", "shared"), ("team", "team"), ("project", binding)]
+                .into_iter()
+                .map(|(scope, directory)| Index {
+                    scope: scope.into(),
+                    path: Path::new(directory).join("MEMORY.md"),
+                    hash: row.into(),
+                    excerpt: format!("{directory}-{row}"),
+                })
+                .collect(),
+            session_index_path: Some("session/MEMORY.md".into()),
+            ..IndexState::default()
+        };
+        for boundary in [None, Some("boundary")] {
+            shard.write(|w| {
+                w.set_setting(index_key(boundary), &snapshot("former", "first"))?;
+                w.set_setting(change("one"), &snapshot("former", "edited"))?;
+                w.set_setting(summary_index("one"), &snapshot("former", "summary"))?;
+                w.set_setting(change("two"), &snapshot("next", "rebound"))
+            })?;
+            let messages = [
+                serde_json::json!({"role":"user", "id":"one", "content":"keep former-first"}),
+                serde_json::json!({"role":"user", "id":"two", "content":"keep next-rebound"}),
+            ];
+            for project in [
+                None,
+                Some(Path::new("next/MEMORY.md")),
+                Some(Path::new("former/MEMORY.md")),
+            ] {
+                shard.read(|r| {
+                    let (prefix, changes) = replay_at(r, boundary, &messages, project)?;
+                    let blocks = prefix
+                        .into_iter()
+                        .chain(changes.into_iter().flat_map(|c| c.blocks))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let former = project == Some(Path::new("former/MEMORY.md"));
+                    let former_path = Path::new("former").join("MEMORY.md");
+                    for marker in [
+                        "former-first",
+                        "former-edited",
+                        "former-summary",
+                        former_path.to_str().unwrap(),
+                    ] {
+                        assert_eq!(blocks.contains(marker), former, "{marker}: {blocks}");
+                    }
+                    assert_eq!(
+                        blocks.contains("next-rebound"),
+                        project == Some(Path::new("next/MEMORY.md"))
+                    );
+                    for marker in [
+                        "shared-first",
+                        "shared-edited",
+                        "team-summary",
+                        "session_memory_location",
+                    ] {
+                        assert!(blocks.contains(marker));
+                    }
+                    let summary_cut =
+                        visible_indexes(r, boundary, &messages[..1], project)?.join("\n");
+                    assert_eq!(summary_cut.contains("former-edited"), former);
+                    Ok(())
+                })?;
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn profile_memory_freezes_on_first_enabled_request_across_resume() -> Result<()> {

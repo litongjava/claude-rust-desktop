@@ -428,6 +428,17 @@ impl ToolLoopExecutor {
         cwd: &str,
         approved: bool,
     ) -> Result<Value> {
+        if tool_name == "DeepSeekCode" {
+            if let Some(parent) = self.conv_id.as_deref() {
+                let root = self
+                    .search_config_path
+                    .as_deref()
+                    .and_then(crate::data_layout::data_root_of)
+                    .ok_or_else(|| anyhow!("Runtime directory is unavailable"))?;
+                let context = crate::services::session_messages::context(root)?;
+                crate::native_engine::child_session::check_delegated_memory(&context, parent)?;
+            }
+        }
         if tool_name == "WebFetch" && is_http_fetch_input(tool_input) {
             return crate::tools::path_scope::with_permissions(
                 self.permission_manager.clone(),

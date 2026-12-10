@@ -1,6 +1,8 @@
 //! Host-bound project memories. Legacy SQLite remains an explicit archive, never
 //! an implicit source for prompt context. No model argument can select a scope.
 pub(crate) mod prompt;
+mod rebind;
+pub use rebind::rebind_session;
 use super::{
     memory_maintenance::{Candidate, Scope, LIMIT},
     ServiceContext,
@@ -27,6 +29,7 @@ pub struct FileMemory {
     pub directory: PathBuf,
     session: Option<SessionDb>,
     private_owner: Option<String>,
+    suspension: Option<String>,
 }
 
 const FILE_CONFIG: GlobalSetting<'static> = GlobalSetting::MachinePreference("memory.files.config");
@@ -92,7 +95,9 @@ pub fn initialize_startup_indexes(context: &ServiceContext, shard: &SessionDb) -
     }
     if config.project_enabled {
         let project = FileMemory::from_session(context, shard.clone(), None)?;
-        crate::memory::files::ensure_empty_index(&root, &project.directory)?;
+        if project.suspension.is_none() {
+            crate::memory::files::ensure_empty_index(&root, &project.directory)?;
+        }
     }
     if config.session_enabled {
         crate::memory::files::ensure_empty_index(&root, &shard.memory_directory())?;
@@ -116,6 +121,14 @@ fn team_directory(data: &Path, session: &str) -> Result<Option<PathBuf>> {
     let name = super::teams::sanitize_name(&team.name);
     ensure!(!name.is_empty() && name == team.name, "Invalid team name");
     Ok(Some(data.canonicalize()?.join("data/memory/teams").join(name)))
+}
+
+pub fn suspension_warning(context: &ServiceContext, id: &str) -> Result<Option<String>> {
+    let shard = context.db.open_session(id)?;
+    if shard.read(|r| r.setting(settings::MEMORY_SCOPE))?.is_none() {
+        return Ok(None);
+    }
+    Ok(FileMemory::from_session(context, shard, None)?.suspension)
 }
 
 fn private_roots(roots: &[PathBuf]) -> bool {
@@ -156,10 +169,19 @@ impl FileMemory {
 
     pub fn session(context: &ServiceContext, id: &str) -> Result<Self> {
         let shard = context.db.open_session(id)?;
-        Self::from_session(context, shard, None)
+        let memory = Self::from_session(context, shard, None)?;
+        memory.require_project()?;
+        Ok(memory)
     }
 
-    fn from_session(
+    fn require_project(&self) -> Result<()> {
+        if let Some(warning) = &self.suspension {
+            anyhow::bail!("{warning}");
+        }
+        Ok(())
+    }
+
+    pub(crate) fn from_session(
         context: &ServiceContext,
         shard: SessionDb,
         inherited: Option<&str>,
@@ -170,12 +192,14 @@ impl FileMemory {
             None,
         )?;
         let project_id = project.as_ref().map(|p| p.id.clone());
-        let roots: Vec<_> = project
+        let workspace_roots: Vec<_> = project
             .iter()
             .flat_map(|p| &p.folders)
             .map(|f| PathBuf::from(&f.path))
             .collect();
-        let private = private_roots(&roots);
+        let private = private_roots(&workspace_roots);
+        let selected = rebind::selected_root(&shard, &project_id)?;
+        let roots = selected.as_ref().map(std::slice::from_ref).unwrap_or(&workspace_roots);
         let mut private_owner = None;
         let saved = shard.read(|r| r.setting(settings::MEMORY_SCOPE))?;
         let scope = if private {
@@ -199,15 +223,33 @@ impl FileMemory {
             private_owner = Some(owner.to_owned());
             MemoryScope::private(owner)?
         } else {
-            let current = MemoryScope::project(&roots, true)?;
+            let current = if let Some(path) = &selected {
+                match rebind::target(path, &workspace_roots) {
+                    Ok((_, scope)) => scope,
+                    Err(error) => {
+                        let reason = format!("selected directory {path:?} is unavailable: {error}");
+                        return Self::paused(context, MemoryScope::project(&workspace_roots, true)?, shard, reason);
+                    }
+                }
+            } else {
+                MemoryScope::project(roots, true)?
+            };
             match &saved {
                 Some((id, key)) if id == &project_id => {
-                    current.retain_directory_binding(&roots, key)?
+                    current.retain_directory_binding(roots, key)?
                 }
                 _ => current,
             }
         };
         let binding = (project_id.clone(), scope.key().to_owned());
+        if let Some((_, key)) = saved.as_ref().filter(|(id, key)| id == &project_id && key != scope.key()) {
+            ensure!(!private && key.strip_prefix("v1-").is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())), "Invalid saved project memory binding");
+            let previous = MemoryScope::saved_root(roots, key)
+                .map(|p| format!("{p:?}"))
+                .unwrap_or_else(|| key.clone());
+            let reason = format!("saved scope {previous} no longer matches {roots:?}");
+            return Self::paused(context, scope, shard, reason);
+        }
         if saved.as_ref() != Some(&binding) {
             shard.write(|w| {
                 if let Some((project, key)) = w.setting(settings::MEMORY_SCOPE)? {
@@ -224,6 +266,13 @@ impl FileMemory {
         }
         let mut memory = Self::new(context, scope, Some(shard))?;
         memory.private_owner = private_owner;
+        Ok(memory)
+    }
+
+    fn paused(context: &ServiceContext, scope: MemoryScope, shard: SessionDb, reason: String) -> Result<Self> {
+        let warning = format!("Project memory is paused: {reason}. You can continue this conversation without project memory. To explicitly rebind, preview: dcl memory files --session {} rebind --project-path <directory>", shard.id());
+        let mut memory = Self::from_active_scope(context, scope, Some(shard))?;
+        memory.suspension = Some(warning);
         Ok(memory)
     }
 
@@ -283,6 +332,7 @@ impl FileMemory {
             directory,
             session,
             private_owner: None,
+            suspension: None,
         })
     }
 
@@ -303,8 +353,10 @@ impl FileMemory {
             ensure!(team.is_absolute(), "Team memory directory must be absolute");
             dirs.push(("team", team.to_owned()));
         }
-        dirs.push(("project", self.directory.clone()));
-        if let Some(agent) = agent {
+        if self.suspension.is_none() {
+            dirs.push(("project", self.directory.clone()));
+        }
+        if let Some(agent) = agent.filter(|_| self.suspension.is_none()) {
             ensure!(
                 !agent.is_empty()
                     && agent
@@ -334,7 +386,7 @@ impl FileMemory {
     }
 
     fn maintenance_directories(&self) -> Result<Vec<(&'static str, PathBuf)>> {
-        self.validate_scope()?;
+        ensure!(self.active(), "Local file memory is disabled");
         let session = self
             .session
             .as_ref()
@@ -348,7 +400,9 @@ impl FileMemory {
         } else {
             None
         };
-        let mut dirs = self.directories(team.as_deref(), None, &session.memory_directory())?;
+        let current = Self::from_session(&self.context, session.clone(), None)?;
+        let mut dirs = current.directories(team.as_deref(), None, &session.memory_directory())?;
+        dirs.retain(|(kind, _)| *kind != "project" || (self.suspension.is_none() && self.scope == current.scope));
         dirs.retain(|(kind, _)| match *kind {
             "global" => cfg.global_enabled,
             "team" => cfg.team_enabled,
@@ -451,8 +505,10 @@ impl FileMemory {
 
     fn validate_scope(&self) -> Result<()> {
         ensure!(self.active(), "Local file memory is disabled");
+        self.require_project()?;
         if let Some(id) = &self.session {
             let current = Self::from_session(&self.context, id.clone(), None)?;
+            current.require_project()?;
             ensure!(
                 current.scope.key() == self.scope.key(),
                 "Memory scope changed during the turn; restart the turn"
@@ -800,10 +856,10 @@ impl FileMemory {
         }
         let is_index = filename == "MEMORY.md";
         let current = Self::from_session(&self.context, session.clone(), None)?;
-        ensure!(
-            self.scope == current.scope,
-            "Memory scope changed during the turn"
-        );
+        if matches!(*scope, "project" | "subagent") {
+            current.require_project()?;
+            ensure!(self.scope == current.scope, "Memory scope changed during the turn");
+        }
         let store = if tool == "Read" || is_profile {
             None
         } else if *scope == "project" {
@@ -1308,7 +1364,7 @@ mod tests {
         shard.admit_prompt("next", None, "typed").unwrap();
         prompt::Admission::refresh(&shard).unwrap();
         let (prefix, entries) = replay(&shard);
-        assert!(prefix.unwrap().contains("SCOPE-A"));
+        assert!(prefix.iter().all(|block| !block.contains("SCOPE-A")));
         assert!(entries[0].blocks[0].contains("SCOPE-B"));
         compact(&shard);
         std::fs::write(second.directory.join("MEMORY.md"), "later edit").unwrap();
@@ -1805,6 +1861,40 @@ mod tests {
         assert!(format!("{error:#}").contains("explicitly rebind"));
         let (_, key) = session.read(|r| r.setting(settings::MEMORY_SCOPE))?.unwrap();
         assert_eq!(key, memory.scope.key());
+        Ok(())
+    }
+
+    #[test]
+    fn paused_memory_protects_both_projects_and_recovers_when_git_returns() -> Result<()> {
+        let (root, plain) = fixture();
+        let ws = root.path().join("workspace");
+        assert!(std::process::Command::new("git").arg("init").arg("-q").arg(&ws).status()?.success());
+        let id = crate::runtime::SessionStore::new(plain.context.db.clone()).create(&ws, "fixture", "fixture")?;
+        let git = FileMemory::session(&plain.context, &id)?;
+        let shard = git.session.as_ref().unwrap();
+        git.put("saved.md", &note("Original"), None)?;
+        let before = std::fs::read(git.directory.join("MEMORY.md"))?;
+        std::fs::rename(ws.join(".git"), root.path().join("previous.git"))?;
+        let paused = FileMemory::from_session(&plain.context, shard.clone(), None)?;
+        assert!(paused.suspension.as_deref().unwrap().contains(".git"));
+        initialize_startup_indexes(&plain.context, shard)?;
+        assert!(!plain.directory.join("MEMORY.md").exists());
+        for dir in [&git.directory, &plain.directory] {
+            for tool in ["Read", "Write"] {
+                let path = dir.join("saved.md");
+                assert!(paused.target(tool, &json!({"file_path":path}), "/").is_err());
+                assert!(paused.tool(tool, &json!({}), path.to_str().unwrap(), false).is_err());
+            }
+        }
+        assert!(git.tool("Read", &json!({}), "saved.md", true).is_err());
+        let local = shard.memory_directory().join("MEMORY.md");
+        assert!(paused.tool("Read", &json!({}), local.to_str().unwrap(), true).is_ok());
+        assert!(paused.listing("").is_err() && paused.put("extra.md", &note("No"), None).is_err());
+        assert_eq!(std::fs::read(git.directory.join("MEMORY.md"))?, before);
+        assert_eq!(shard.read(|r| r.setting(settings::MEMORY_SCOPE))?.unwrap().1, git.scope.key());
+        std::fs::rename(root.path().join("previous.git"), ws.join(".git"))?;
+        assert!(suspension_warning(&git.context, &id)?.is_none());
+        assert_eq!(FileMemory::session(&git.context, &id)?.listing("")?["items"][0]["id"], "saved.md");
         Ok(())
     }
 

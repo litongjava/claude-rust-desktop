@@ -26,6 +26,8 @@ use tokio::sync::Notify;
 
 #[path = "prompt_submit_stability/idle_compaction.rs"]
 mod idle_compaction;
+#[path = "prompt_submit_stability/memory_scope_resume.rs"]
+mod memory_scope_resume;
 #[path = "../support/web_fetch_http_prompt.rs"]
 mod web_fetch_http_prompt;
 

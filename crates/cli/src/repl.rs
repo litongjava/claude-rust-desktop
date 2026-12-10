@@ -83,7 +83,21 @@ pub fn show_resumed(session: &Session, display: HistoryDisplay) -> Result<()> {
     *crate::terminal::TURN_COMPLETION
         .lock()
         .unwrap_or_else(|e| e.into_inner()) = None;
-    draw_history(session, display)
+    draw_history(session, display)?;
+    if !session.is_missing_workspace() {
+        show_memory_warning(&session.hook_service_context(), &session.id)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn show_memory_warning(
+    context: &deepseek_code_core::services::ServiceContext,
+    session: &str,
+) -> Result<()> {
+    if let Some(warning) = deepseek_code_core::services::memory_files::suspension_warning(context, session)? {
+        eprintln!("{warning}");
+    }
+    Ok(())
 }
 
 pub(crate) fn refresh_transcript(session: &Session, layout_changed: bool) -> Result<()> {

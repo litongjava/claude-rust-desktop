@@ -107,6 +107,37 @@ impl MemoryScope {
     pub fn key(&self) -> &str {
         &self.key
     }
+
+    /// Older bindings stored only a digest. Name the old root only if it hashes exactly.
+    pub(crate) fn saved_root(roots: &[PathBuf], saved: &str) -> Option<PathBuf> {
+        let [root] = roots else { return None };
+        let root = root.canonicalize().ok()?;
+        [(GIT, root.join(".git")), (DIR, root)]
+            .into_iter()
+            .find(|(kind, path)| Self::from_identity(path_identity(kind, path)).key == saved)
+            .map(|(_, path)| path)
+    }
+
+    /// Choosing a subdirectory may narrow a trusted workspace, never extend it via a gitfile.
+    pub(crate) fn git_directory_is_within(
+        &self,
+        selected: &Path,
+        trusted_roots: &[PathBuf],
+    ) -> Result<bool> {
+        if !self.identity.starts_with(GIT) {
+            return Ok(true);
+        }
+        for arg in ["--git-dir", "--git-common-dir"] {
+            let dir = git_path(selected, arg)?;
+            if !trusted_roots
+                .iter()
+                .any(|root| dunce::simplified(&dir).starts_with(dunce::simplified(root)))
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
 }
 
 fn append(output: &mut Vec<u8>, bytes: &[u8]) {
@@ -134,51 +165,48 @@ fn root_identity(root: &Path) -> Result<Vec<u8>> {
     let boundary = root.ancestors().any(|p| is_git_boundary(&p.join(".git")))
         || (root.join("HEAD").is_file() && root.join("objects").is_dir());
     let path = if boundary {
-        let mut command = Command::new("git");
-        command
-            .args(["--no-optional-locks", "-C"])
-            .arg(&root)
-            .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
-            .env("GIT_OPTIONAL_LOCKS", "0")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env(
-                "GIT_CONFIG_GLOBAL",
-                if cfg!(windows) { "NUL" } else { "/dev/null" },
-            );
-        // A parent CLI's Git overrides must not redirect identity to its repo.
-        for (key, _) in std::env::vars_os() {
-            if key.to_string_lossy().starts_with("GIT_") {
-                command.env_remove(key);
-            }
-        }
-        command
-            .env("GIT_OPTIONAL_LOCKS", "0")
-            .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env(
-                "GIT_CONFIG_GLOBAL",
-                if cfg!(windows) { "NUL" } else { "/dev/null" },
-            );
-        let output = command.output()?;
-        if !output.status.success() {
-            return Err(invalid("Git common directory could not be resolved"));
-        }
-        let mut bytes = output.stdout;
-        if bytes.last() == Some(&b'\n') {
-            bytes.pop();
-        }
-        if bytes.last() == Some(&b'\r') {
-            bytes.pop();
-        }
-        let common = output_path(bytes)?;
-        if !common.is_absolute() || !common.is_dir() {
-            return Err(invalid("invalid Git common directory"));
-        }
-        common.canonicalize()?
+        git_path(&root, "--git-common-dir")?
     } else {
         root
     };
     reject_network(&path)?;
     Ok(path_identity(if boundary { GIT } else { DIR }, &path))
+}
+
+fn git_path(root: &Path, arg: &str) -> Result<PathBuf> {
+    let mut command = Command::new("git");
+    // A parent CLI's Git overrides must not redirect identity to its repo.
+    for (key, _) in std::env::vars_os() {
+        if key.to_string_lossy().starts_with("GIT_") {
+            command.env_remove(key);
+        }
+    }
+    let output = command
+        .args(["--no-optional-locks", "-C"])
+        .arg(root)
+        .args(["rev-parse", "--path-format=absolute", arg])
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        )
+        .output()?;
+    if !output.status.success() {
+        return Err(invalid("Git common directory could not be resolved"));
+    }
+    let mut bytes = output.stdout;
+    if bytes.last() == Some(&b'\n') {
+        bytes.pop();
+    }
+    if bytes.last() == Some(&b'\r') {
+        bytes.pop();
+    }
+    let path = output_path(bytes)?;
+    if !path.is_absolute() || !path.is_dir() {
+        return Err(invalid("invalid Git common directory"));
+    }
+    Ok(path.canonicalize()?)
 }
 
 fn is_git_boundary(path: &Path) -> bool {

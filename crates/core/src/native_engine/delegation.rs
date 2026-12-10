@@ -496,6 +496,7 @@ impl ToolLoopExecutor {
         // The owner must still be admitted to dispatch a continuation, even
         // though the retained child uses its own launch-time transport.
         self.provider.current()?;
+        crate::native_engine::child_session::check_delegated_memory(&context, &parent)?;
         let policy = self.child_owner_policy();
         let mut entry = {
             let manager = match &self.provider_manager {
@@ -1280,6 +1281,7 @@ impl ToolLoopExecutor {
                 .db
                 .conversation_metadata(parent)?
                 .context("Parent session not found")?;
+            crate::native_engine::child_session::check_delegated_memory(&context, parent)?;
             let workspaces_root = if parent_row.project_id.as_deref().is_none_or(str::is_empty) {
                 // The engine may use a private root outside data_dir/workspaces.
                 std::path::Path::new(&self.workspace_cwd)

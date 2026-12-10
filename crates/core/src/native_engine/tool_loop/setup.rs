@@ -88,6 +88,7 @@ impl ToolLoopExecutor {
             context_reminders: Vec::new(),
             session_system_rules: String::new(),
             session_reminders: Default::default(),
+            replay_project_index: None,
             in_flight_window: None,
             protected_input,
             pending_inputs: Vec::new(),
@@ -364,6 +365,7 @@ impl ToolLoopExecutor {
     }
 
     pub fn with_file_memory(mut self, memory: crate::services::memory_files::FileMemory) -> Self {
+        self.replay_project_index = Some(memory.prompt_project_index());
         self.file_memory = Some(memory);
         self
     }

@@ -40,6 +40,29 @@ struct ExplicitHistory {
     rendered_len: usize,
 }
 
+// An in-flight boundary is already rendered. Replace only the host-owned row,
+// not a matching quotation in its summary or retained conversation.
+fn replace_live_reminders(
+    rows: &mut Vec<Value>,
+    boundary_len: &mut usize,
+    reminder_row: &mut Option<usize>,
+    reminders: &[String],
+) -> Result<()> {
+    if let Some(at) = reminder_row.take() {
+        rows.remove(at);
+        *boundary_len -= 1;
+    }
+    if let Some((offset, reminder)) =
+        project_memory_context::boundary_reminders(reminders, &rows[0]["provider_content"])
+    {
+        let at = if offset == 0 { 0 } else { *boundary_len };
+        rows.insert(at, serde_json::to_value(reminder)?);
+        *reminder_row = Some(at);
+        *boundary_len += 1;
+    }
+    Ok(())
+}
+
 pub(super) enum MidTurnCompact {
     /// Mid-turn auto-compact is active and checked; context is below threshold.
     Managed,
@@ -219,11 +242,19 @@ impl ToolLoopExecutor {
         Option<ExplicitHistory>,
     )> {
         self.flush_replay_segment(shard, None)?;
+        let project = crate::services::memory_files::prompt::project_index(shard)?;
         let (mut messages, boundary, (index, entries), (protected, pending), cut) =
             shard.read(|r| {
                 let (mut messages, boundary) =
                     r.model_history(&self.provider.provider.api_format)?;
+                let mut live_indexes = None;
                 if let Some(window) = &mut self.in_flight_window {
+                    live_indexes = Some(crate::services::memory_files::prompt::visible_indexes(
+                        r,
+                        boundary.as_deref(),
+                        &messages,
+                        project.as_deref(),
+                    )?);
                     let mut live = self.messages.clone();
                     for mut row in messages {
                         if row["role"] == "user"
@@ -245,12 +276,16 @@ impl ToolLoopExecutor {
                     }
                     messages = live;
                 }
-                let context = crate::services::turn_context::replay_at(
+                let mut context = crate::services::turn_context::replay_at(
                     shard,
                     r,
                     boundary.as_deref(),
                     &messages,
+                    project.as_deref(),
                 )?;
+                if let Some(indexes) = live_indexes {
+                    context.0 = indexes;
+                }
                 let protection = r.protected_inputs(&messages)?;
                 let cut = (capture_cut && self.in_flight_window.is_none())
                     .then(|| {
@@ -295,11 +330,20 @@ impl ToolLoopExecutor {
         if boundary.is_some() {
             self.session_reminders.git = None;
         }
+        let indexes_changed = self.session_reminders.resident_indexes != index;
         self.session_reminders.resident_indexes = index;
         self.session_reminders.skills =
             crate::services::turn_context::invoked_skills_reminder(&entries, &messages);
         self.context_reminders =
             crate::prompt::first_message_reminders(self.session_reminders.clone());
+        if let Some(window) = self.in_flight_window.as_mut().filter(|_| indexes_changed) {
+            replace_live_reminders(
+                &mut messages,
+                &mut window.boundary_len,
+                &mut window.reminder_row,
+                &self.context_reminders,
+            )?;
+        }
         self.turn_context = entries;
         let previous = std::mem::replace(&mut self.messages, messages);
         let explicit = explicit_len.map(|rendered_len| ExplicitHistory {
@@ -1433,16 +1477,14 @@ impl ToolLoopExecutor {
                 ) {
                     live.push(crate::services::compaction::git_row(git));
                 }
-                if let Some((at, reminders)) = project_memory_context::boundary_reminders(
+                let mut reminder_row = None;
+                let mut boundary_len = live.len();
+                replace_live_reminders(
+                    &mut live,
+                    &mut boundary_len,
+                    &mut reminder_row,
                     &self.context_reminders,
-                    &live[0]["provider_content"],
-                ) {
-                    live.insert(
-                        if at == 0 { 0 } else { live.len() },
-                        serde_json::to_value(reminders)?,
-                    );
-                }
-                let boundary_len = live.len();
+                )?;
                 live.extend(rows.into_iter().skip(explicit.rendered_len));
                 *window = live
                     .iter()
@@ -1457,8 +1499,10 @@ impl ToolLoopExecutor {
                         .filter_map(|row| row["id"].as_str().map(str::to_owned))
                         .collect(),
                     boundary_len,
+                    reminder_row,
                 });
                 state.boundary_len = boundary_len;
+                state.reminder_row = reminder_row;
                 self.messages = live;
                 gate.committed();
                 return Ok(true);
@@ -1520,13 +1564,17 @@ impl ToolLoopExecutor {
         let protected = self.protected_input;
         let cut = protected.unwrap_or(rows.len()).min(rows.len());
         let prefix_index = match &self.executor_history {
-            Some(ExecutorHistory::Session(shard)) => shard.read(|r| {
-                crate::services::memory_files::prompt::visible_indexes(
-                    r,
-                    self.context_boundary_id.as_deref(),
-                    &self.messages,
-                )
-            })?,
+            Some(ExecutorHistory::Session(shard)) => {
+                let project = crate::services::memory_files::prompt::project_index(shard)?;
+                shard.read(|r| {
+                    crate::services::memory_files::prompt::visible_indexes(
+                        r,
+                        self.context_boundary_id.as_deref(),
+                        &self.messages,
+                        project.as_deref(),
+                    )
+                })?
+            }
             _ => self.session_reminders.resident_indexes.clone(),
         };
         // Repack the classified host prefix, not the first user's own text.
@@ -1656,6 +1704,21 @@ fn snapshot_system_prompt(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replacing_live_memory_keeps_the_summary_and_identical_user_quote() -> Result<()> {
+        let old = "<system-reminder>\n<project_memory>\nold\n</project_memory>\n</system-reminder>";
+        let summary = json!({"role":"user","content":"summary"});
+        let quote = json!({"role":"user","content":old});
+        let mut rows = vec![summary.clone(), quote.clone()];
+        let (mut len, mut at) = (1, None);
+        replace_live_reminders(&mut rows, &mut len, &mut at, &[old.into()])?;
+        assert_eq!((len, at), (2, Some(0)));
+        replace_live_reminders(&mut rows, &mut len, &mut at, &[])?;
+        assert_eq!((len, at), (1, None));
+        assert_eq!(rows, vec![summary, quote]);
+        Ok(())
+    }
 
     #[test]
     fn summary_header_restores_the_main_prompt_including_an_explicitly_absent_prompt() {

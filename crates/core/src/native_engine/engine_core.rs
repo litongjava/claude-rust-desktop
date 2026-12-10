@@ -1913,7 +1913,7 @@ impl QueryEngine {
         let memory_context = plugin_context.clone();
         let (file_memory, resident_indexes, turn_context) = {
             use crate::services::memory_files::FileMemory;
-            let memory = Some(FileMemory::session(&memory_context, memory_session.id())?);
+            let memory = Some(FileMemory::from_session(&memory_context, memory_session.clone(), None)?);
             if applied_compaction.is_none() {
                 crate::services::memory_files::prompt::Admission::ensure_first_prefix(
                     &memory_session,

@@ -20,6 +20,14 @@ use std::path::{Path, PathBuf};
 #[error("Child session still has an active execution; stop it before resuming")]
 pub(crate) struct ActiveChildExecution;
 
+/// A delegated session resolves its own project index, even without memory tools.
+pub(super) fn check_delegated_memory(context: &ServiceContext, parent: &str) -> Result<()> {
+    if let Some(warning) = crate::services::memory_files::suspension_warning(context, parent)? {
+        anyhow::bail!("Cannot start or resume a child session. {warning}");
+    }
+    Ok(())
+}
+
 /// Prefix of the durable ownership record written for every launched child.
 pub const OWNER_KEY_PREFIX: &str = "child-owner.";
 
@@ -208,6 +216,7 @@ pub(crate) async fn prepare_child_session(
         .transpose()?;
     let parent = require_session(&context, &spawn.parent_session_id, "Parent session")?;
     ensure!(!parent.archived, "Parent session is archived");
+    check_delegated_memory(&context, &spawn.parent_session_id)?;
     ensure!(
         spawn.resume_session.as_deref() != Some(spawn.parent_session_id.as_str()),
         "A session cannot resume itself"

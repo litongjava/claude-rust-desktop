@@ -1471,6 +1471,15 @@ mod tests {
 
 #[derive(Debug, Subcommand)]
 pub enum FileMemoryCommands {
+    /// Preview a new memory binding for --session without changing its workspace or files.
+    Rebind {
+        /// Explicit project root or directory within the session's trusted workspace.
+        #[arg(long)]
+        project_path: PathBuf,
+        /// Apply the exact binding returned by the preview.
+        #[arg(long)]
+        confirm: Option<String>,
+    },
     /// Preview catalog pointer repairs; pass the returned token to apply that exact preview.
     Repair {
         #[arg(long)]
