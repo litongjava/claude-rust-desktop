@@ -314,20 +314,7 @@ async fn scenario(protocol: &'static str, plan: bool) {
     ]);
     }
     let expected_requests = calls.len() + 1;
-    let mock = Arc::new(Mock {
-        protocol,
-        calls,
-        requests: Mutex::new(vec![]),
-    });
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    let app = Router::new()
-        .route("/v1/chat/completions", post(respond))
-        .route("/v1/messages", post(respond))
-        .with_state(mock.clone());
-    let _server = Server(tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    }));
+    let (mock, base, _server) = serve(protocol, calls).await;
     run(
         &paths.data_dir,
         &workspace,
@@ -476,4 +463,97 @@ async fn file_memory_cli_anthropic_index_tools_and_resume() {
 #[tokio::test]
 async fn file_memory_cli_plan_reads_but_cannot_edit() {
     scenario("openai", true).await;
+}
+
+async fn serve(
+    protocol: &'static str,
+    calls: Vec<(&'static str, Value)>,
+) -> (Arc<Mock>, String, Server) {
+    let mock = Arc::new(Mock {
+        protocol,
+        calls,
+        requests: Mutex::new(vec![]),
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = Router::new()
+        .route("/v1/chat/completions", post(respond))
+        .route("/v1/messages", post(respond))
+        .with_state(mock.clone());
+    let server = Server(tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    }));
+    (mock, base, server)
+}
+
+#[tokio::test]
+async fn git_init_keeps_original_memory_on_resume_but_new_session_uses_git() {
+    use std::fs;
+
+    let root = tempfile::tempdir().unwrap();
+    let workspace = root.path().join("project");
+    fs::create_dir(&workspace).unwrap();
+    let paths = RuntimePaths::new(root.path().join("data")).unwrap();
+    let context = ServiceContext::open(paths.clone(), Arc::new(EnvironmentCredentials)).unwrap();
+    let memory_dir = || {
+        FileMemory::workspace(&context, &workspace)
+            .unwrap()
+            .directory
+    };
+    let plain = memory_dir();
+    fs::create_dir_all(&plain).unwrap();
+    fs::write(plain.join("MEMORY.md"), "plain-before-init").unwrap();
+    let (mock, base, _server) = serve(
+        "openai",
+        vec![(
+            "Bash",
+            json!({"command":"git init -q && git rev-parse --is-inside-work-tree"}),
+        )],
+    )
+    .await;
+    let turn = |resume| {
+        run(
+            &paths.data_dir,
+            &workspace,
+            &base,
+            "openai",
+            "bypassPermissions",
+            resume,
+            false,
+        )
+    };
+    turn(None).await;
+    assert!(workspace.join(".git/HEAD").is_file());
+    {
+        let requests = mock.requests.lock().unwrap();
+        assert_eq!(
+            requests.len(),
+            2,
+            "expected the worker to continue after Bash"
+        );
+        assert!(first_user_text(&requests[0]).contains("plain-before-init"));
+        assert!(requests[1]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["role"] == "tool" && m["content"].to_string().contains("true")));
+    }
+
+    let git = memory_dir();
+    assert_ne!(plain, git);
+    fs::create_dir_all(&git).unwrap();
+    fs::write(git.join("MEMORY.md"), "git-only-index").unwrap();
+    fs::write(plain.join("MEMORY.md"), "plain-after-init").unwrap();
+    let id = context.db.latest_code(&workspace).unwrap().unwrap().id;
+    turn(Some(&id)).await;
+    turn(None).await;
+
+    let requests = mock.requests.lock().unwrap();
+    assert_eq!(requests.len(), 4);
+    let resumed = requests[2]["messages"].to_string();
+    assert!(resumed.contains("plain-before-init") && resumed.contains("plain-after-init"));
+    assert!(!resumed.contains("git-only-index"));
+    let fresh = first_user_text(&requests[3]);
+    assert!(fresh.contains("git-only-index"));
+    assert!(!fresh.contains("plain-after-init") && !fresh.contains("plain-before-init"));
 }

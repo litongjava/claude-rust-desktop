@@ -490,6 +490,8 @@ cargo test --locked -p deepseek-code-cli --bin dcl -- monitor_events_are_queued_
 
 #### 文件记忆（独立 core 模块）
 
+- 在普通目录启动会话后，原地 `git clone` 或 `git init`。同轮工具续请求和 `--resume` 都应继续读写原目录的记忆；在同一目录另开会话则使用 Git 仓库的记忆，不复制旧条目。若 Git 公共目录位于工作区外，或已绑定 Git 的会话失去 `.git`，仍应要求显式重绑。见 core `file_memory_in_place_clone`、`file_memory_does_not_accept_a_git_directory_outside_the_bound_root` 和 CLI `tools_cli` 的 `memory_files::git_init_keeps_original_memory_on_resume_but_new_session_uses_git`。
+
 修改 `crates/core/src/memory/files/` 后运行 `cargo test --locked -j 2 -p deepseek-code-core --lib memory::files::tests:: -- --nocapture`，并运行现有 `cargo test --locked -j 2 -p deepseek-code-core --test agent_memory -- memory_transfer:: dream::`、`cargo test --locked -j 2 -p deepseek-code-cli --test tools_cli peripheral::`。构建/测试命令使用任务指定的 run_checked.py 和共享 Cargo 队列；保留完整日志、真实退出码、实际测试名和数量。
 
 - `scope_git_common_directory_shares_worktrees_and_subdirectories`：临时 Git 元数据夹具，只读 rev-parse；同仓库 worktree/子目录同 key，不同 clone 不同 key。`scope_non_git_multi_root_private_and_trust_are_explicit` 覆盖非 Git、多根去重/排序与 trust，`default_home_and_empty_workspace_use_persistent_private_owner` 覆盖默认 Home/空工作区及 owner 隔离；Unix 另测非 UTF-8 路径无 lossy 碰撞。

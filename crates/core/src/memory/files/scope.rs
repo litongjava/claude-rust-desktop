@@ -5,6 +5,9 @@ use std::{
     process::Command,
 };
 
+const DIR: &[u8] = b"dir-v1\0";
+const GIT: &[u8] = b"git-v1\0";
+
 /// Construct only from host-authorized roots, never a model-supplied path/key.
 /// Identity is immutable; a host workspace move must resolve and rebind again.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -56,6 +59,25 @@ impl MemoryScope {
         Ok(Self::from_identity(identity))
     }
 
+    /// An in-place init/clone must not change an existing session's memory directory.
+    pub(crate) fn retain_directory_binding(self, roots: &[PathBuf], saved: &str) -> Result<Self> {
+        let [root] = roots else { return Ok(self) };
+        if self.key == saved || !self.identity.starts_with(GIT) {
+            return Ok(self);
+        }
+        let root = root.canonicalize()?;
+        // Compare against root/.git itself, not its link target or an ancestor's repo.
+        if self.identity != path_identity(GIT, &root.join(".git")) {
+            return Ok(self);
+        }
+        let directory = Self::from_identity(path_identity(DIR, &root));
+        Ok(if directory.key == saved {
+            directory
+        } else {
+            self
+        })
+    }
+
     /// Pass the persistent private workspace owner (parent for owned children).
     pub fn private(owner: &str) -> Result<Self> {
         if owner.is_empty()
@@ -90,6 +112,12 @@ impl MemoryScope {
 fn append(output: &mut Vec<u8>, bytes: &[u8]) {
     output.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
     output.extend_from_slice(bytes);
+}
+
+fn path_identity(kind: &[u8], path: &Path) -> Vec<u8> {
+    let mut identity = kind.to_vec();
+    append(&mut identity, &native_path(path));
+    identity
 }
 
 fn root_identity(root: &Path) -> Result<Vec<u8>> {
@@ -150,13 +178,7 @@ fn root_identity(root: &Path) -> Result<Vec<u8>> {
         root
     };
     reject_network(&path)?;
-    let mut identity = if boundary {
-        b"git-v1\0".to_vec()
-    } else {
-        b"dir-v1\0".to_vec()
-    };
-    append(&mut identity, &native_path(&path));
-    Ok(identity)
+    Ok(path_identity(if boundary { GIT } else { DIR }, &path))
 }
 
 fn is_git_boundary(path: &Path) -> bool {

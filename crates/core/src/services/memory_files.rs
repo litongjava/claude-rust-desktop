@@ -177,6 +177,7 @@ impl FileMemory {
             .collect();
         let private = private_roots(&roots);
         let mut private_owner = None;
+        let saved = shard.read(|r| r.setting(settings::MEMORY_SCOPE))?;
         let scope = if private {
             let saved = shard.read(|r| r.setting(settings::MEMORY_OWNER))?;
             let default_owner = if roots.is_empty() {
@@ -198,10 +199,15 @@ impl FileMemory {
             private_owner = Some(owner.to_owned());
             MemoryScope::private(owner)?
         } else {
-            MemoryScope::project(&roots, true)?
+            let current = MemoryScope::project(&roots, true)?;
+            match &saved {
+                Some((id, key)) if id == &project_id => {
+                    current.retain_directory_binding(&roots, key)?
+                }
+                _ => current,
+            }
         };
         let binding = (project_id.clone(), scope.key().to_owned());
-        let saved = shard.read(|r| r.setting(settings::MEMORY_SCOPE))?;
         if saved.as_ref() != Some(&binding) {
             shard.write(|w| {
                 if let Some((project, key)) = w.setting(settings::MEMORY_SCOPE)? {
@@ -1737,6 +1743,71 @@ mod tests {
             .unwrap()
             .unwrap());
     }
+    #[test]
+    fn file_memory_in_place_clone_keeps_only_the_existing_session_binding() -> Result<()> {
+        let (root, memory) = fixture();
+        let workspace = root.path().join("workspace");
+        let session = memory.session.as_ref().unwrap();
+        let entry = memory.put("fact.md", &note("Before Git"), None)?;
+        session.admit_prompt("Clone here", None, "typed")?;
+        let origin = root.path().join("origin.git");
+        assert!(std::process::Command::new("git")
+            .args(["init", "--quiet", "--bare"])
+            .arg(&origin)
+            .status()?
+            .success());
+        assert!(std::process::Command::new("git")
+            .args(["clone", "--quiet"])
+            .arg(&origin)
+            .arg(&workspace)
+            .status()?
+            .success());
+
+        prompt::Admission::refresh(session)?;
+        memory.put("fact.md", &note("Same turn"), entry["version"].as_str())?;
+        let resumed = FileMemory::session(&memory.context, session.id())?;
+        assert_eq!(resumed.directory, memory.directory);
+        assert!(resumed.listing("")?["items"][0]["content"]
+            .as_str()
+            .unwrap()
+            .ends_with("\nSame turn\n"));
+
+        let sessions = crate::runtime::SessionStore::new(memory.context.db.clone());
+        let new_id = sessions.create(&workspace, "fixture", "fixture")?;
+        let fresh = FileMemory::session(&memory.context, &new_id)?;
+        assert_eq!(
+            fresh.scope,
+            FileMemory::workspace(&memory.context, &workspace)?.scope
+        );
+        assert_ne!(fresh.scope, resumed.scope);
+        assert!(fresh.listing("")?["items"].as_array().unwrap().is_empty());
+
+        std::fs::rename(workspace.join(".git"), root.path().join("saved.git"))?;
+        let error = fresh.listing("").unwrap_err();
+        assert!(format!("{error:#}").contains("explicitly rebind"));
+        Ok(())
+    }
+
+    #[test]
+    fn file_memory_does_not_accept_a_git_directory_outside_the_bound_root() -> Result<()> {
+        let (root, memory) = fixture();
+        let workspace = root.path().join("workspace");
+        assert!(std::process::Command::new("git")
+            .args(["init", "--quiet", "--separate-git-dir"])
+            .arg(root.path().join("external.git"))
+            .arg(workspace)
+            .status()?
+            .success());
+        let session = memory.session.as_ref().unwrap();
+        let error = FileMemory::session(&memory.context, session.id())
+            .err()
+            .unwrap();
+        assert!(format!("{error:#}").contains("explicitly rebind"));
+        let (_, key) = session.read(|r| r.setting(settings::MEMORY_SCOPE))?.unwrap();
+        assert_eq!(key, memory.scope.key());
+        Ok(())
+    }
+
     #[test]
     fn file_memory_sessions_share_git_worktrees_and_rebind_explicit_multi_root() {
         let (root, fixture) = fixture();
