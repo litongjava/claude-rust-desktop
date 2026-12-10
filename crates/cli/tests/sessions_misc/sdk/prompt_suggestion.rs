@@ -195,13 +195,20 @@ impl Endpoint {
         };
         assert!(!body["tools"].as_array().unwrap().is_empty());
         let messages = body[key].as_array().unwrap();
-        let appended = messages.last().unwrap();
+        let [.., reply, appended] = messages.as_slice() else {
+            panic!("suggestion lacks its appended messages: {messages:?}");
+        };
+        // The turn's final answer is appended before the instruction: the
+        // captured body is the request, which does not contain it yet.
+        assert_eq!(reply["role"], "assistant");
+        assert!(reply.to_string().contains("main reply"), "{reply}");
+        assert!(!reply.to_string().contains("cache_control"));
         assert_eq!(appended["role"], "user");
         assert!(appended.to_string().contains("2–12"));
         assert!(!appended.to_string().contains("cache_control"));
-        // Remove only the newly serialized array element from the raw HTTP
+        // Remove only the newly serialized array elements from the raw HTTP
         // bytes. All original punctuation, ordering and escaping must survive.
-        let suffix = format!(",{appended}");
+        let suffix = format!(",{reply},{appended}");
         assert_eq!(suggestion.matches(&suffix).count(), 1);
         assert_eq!(
             suggestion.replacen(&suffix, "", 1).as_bytes(),

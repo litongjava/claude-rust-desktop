@@ -42,6 +42,28 @@ impl WireRequest {
         Ok(())
     }
 
+    /// Append the model's reply to this request as an assistant message, so a
+    /// follow-up sees the turn's final answer and not just the request for it.
+    pub fn append_assistant_text(&mut self, text: &str) -> Result<()> {
+        let message = match self.api.as_str() {
+            "openai-completions" | "anthropic-messages" => {
+                json!({"role":"assistant","content":text})
+            }
+            "openai-responses" => {
+                json!({"role":"assistant","content":[{"type":"output_text","text":text}]})
+            }
+            "google-generative-ai" => json!({"role":"model","parts":[{"text":text}]}),
+            "bedrock-converse-stream" => json!({"role":"assistant","content":[{"text":text}]}),
+            api => anyhow::bail!("Unknown follow-up protocol {api}"),
+        };
+        let key = self.messages_key();
+        self.body[key]
+            .as_array_mut()
+            .context("Missing wire message list")?
+            .push(message);
+        Ok(())
+    }
+
     pub(super) fn allow_text_summary(&mut self) {
         let body = &mut self.body;
         if let Some(fields) = body.as_object_mut() {
