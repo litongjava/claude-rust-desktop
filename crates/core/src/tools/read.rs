@@ -136,10 +136,11 @@ fn execute_multi(
                 }
                 succeeded += 1;
                 sections.push(format!("=== {display_path} ===\n{content}"));
+                // The text is already in the combined `content`; a copy here
+                // would reach the model a second time as metadata.
                 let mut row = json!({
                     "file_path": display_path,
                     "ok": true,
-                    "content": content,
                 });
                 if let Some(lines) = val.get("lines") {
                     row["lines"] = lines.clone();
@@ -1705,6 +1706,12 @@ mod tests {
         assert_eq!(files[0]["ok"], true);
         assert_eq!(files[1]["ok"], false);
         assert_eq!(files[2]["ok"], true);
+        // Each file's text appears once, in the combined content.
+        assert!(files.iter().all(|file| file.get("content").is_none()));
+        assert_eq!(
+            serde_json::to_string(&res).unwrap().matches("beta").count(),
+            1
+        );
 
         // Reject combining file_path and files.
         assert!(execute(
