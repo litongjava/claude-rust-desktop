@@ -44,6 +44,12 @@ fn is_effort_rejection(error: &anyhow::Error) -> bool {
     .any(|needle| text.contains(needle))
 }
 
+/// Models (by endpoint and model id) that refused a summary without
+/// reasoning during this process.
+static OFF_REFUSED: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashSet<(String, String)>>,
+> = std::sync::LazyLock::new(Default::default);
+
 pub(super) fn is_http_fetch_input(input: &Value) -> bool {
     input["url"]
         .as_str()
@@ -146,34 +152,51 @@ async fn deliver_web_page(
         "Web page {} (title: {})\n\n<page>\n{}\n</page>\n\n{}",
         page["url"], page["title"], content, prompt
     );
-    // Deep reasoning would spend the output budget on reasoning tokens.
-    let mut summary_provider = provider.clone();
-    summary_provider.model.effort = Some("off".into());
-    let summary = match crate::native_engine::generation::generate_with_budget(
-        summary_provider,
-        system,
-        &request,
-        WEB_FETCH_SUMMARY_MAX_TOKENS,
-        options.clone().with_purpose("web_fetch"),
-    )
-    .await
+    // Deep reasoning would spend the output budget on reasoning tokens, so the
+    // summary asks for none, then for little, and only then falls back to
+    // the session's own effort. A model that refused "off" once is asked
+    // for "low" first from then on, so it is not refused on every page.
+    let key = (
+        provider.provider.base_url.clone(),
+        provider.model.id.clone(),
+    );
+    let off_refused = || OFF_REFUSED.lock().map_or(false, |set| set.contains(&key));
+    let mut efforts: Vec<Option<String>> = Vec::new();
+    for effort in [
+        (!off_refused()).then(|| Some("off".to_owned())),
+        Some(Some("low".to_owned())),
+        Some(provider.model.effort.clone()),
+    ]
+    .into_iter()
+    .flatten()
     {
-        // A provider that rejects the no-reasoning parameters still deserves
-        // one summary attempt with the session's configured effort.
-        Err(error)
-            if provider.model.effort.as_deref() != Some("off") && is_effort_rejection(&error) =>
-        {
-            crate::native_engine::generation::generate_with_budget(
-                provider.clone(),
-                system,
-                &request,
-                WEB_FETCH_SUMMARY_MAX_TOKENS,
-                options.with_purpose("web_fetch"),
-            )
-            .await
+        if !efforts.contains(&effort) {
+            efforts.push(effort);
         }
-        result => result,
-    };
+    }
+    let mut summary = Err(anyhow::anyhow!("No summary attempt was made"));
+    for (index, effort) in efforts.iter().enumerate() {
+        let mut summary_provider = provider.clone();
+        summary_provider.model.effort = effort.clone();
+        summary = crate::native_engine::generation::generate_with_budget(
+            summary_provider,
+            system,
+            &request,
+            WEB_FETCH_SUMMARY_MAX_TOKENS,
+            options.clone().with_purpose("web_fetch"),
+        )
+        .await;
+        match &summary {
+            Err(error) if index + 1 < efforts.len() && is_effort_rejection(error) => {
+                if effort.as_deref() == Some("off") {
+                    if let Ok(mut set) = OFF_REFUSED.lock() {
+                        set.insert(key.clone());
+                    }
+                }
+            }
+            _ => break,
+        }
+    }
     match summary {
         Ok(answer) => {
             let mut result = json!({
@@ -457,7 +480,7 @@ mod web_fetch_with_prompt_tests {
     }
 
     #[tokio::test]
-    async fn a_rejected_reasoning_parameter_is_retried_with_the_configured_effort() {
+    async fn a_refused_no_reasoning_summary_retries_low_and_remembers_it() {
         let body = "a".repeat(20_001);
         let calls = Arc::new(AtomicUsize::new(0));
         let requests = llm_requests();
@@ -503,12 +526,65 @@ mod web_fetch_with_prompt_tests {
         assert_eq!(result["result"], "page summary");
         assert_eq!(result["summarized"], true);
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+        // The next page goes straight to the effort that was accepted.
+        fetch_page(&format!("{base}/page"), &provider(&base), None)
+            .await
+            .unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
         let requests = requests.lock().unwrap();
         assert_eq!(requests[0]["reasoning_effort"], "none");
+        assert_eq!(requests[1]["reasoning_effort"], "low", "{}", requests[1]);
+        assert_eq!(requests[2]["reasoning_effort"], "low", "{}", requests[2]);
+    }
+
+    #[tokio::test]
+    async fn a_model_that_refuses_low_effort_gets_the_configured_effort() {
+        let body = "a".repeat(20_001);
+        let requests = llm_requests();
+        let server_requests = requests.clone();
+        let base = serve(
+            Router::new()
+                .route(
+                    "/page",
+                    get({
+                        let body = body.clone();
+                        move || {
+                            let body = body.clone();
+                            async move { body }
+                        }
+                    }),
+                )
+                .route(
+                    "/v1/chat/completions",
+                    post(move |Json(request): Json<Value>| {
+                        server_requests.lock().unwrap().push(request.clone());
+                        async move {
+                            if request.get("reasoning_effort").is_some() {
+                                (
+                                    axum::http::StatusCode::BAD_REQUEST,
+                                    Json(json!({"error":{"message":"reasoning_effort is not supported"}})),
+                                )
+                            } else {
+                                (
+                                    axum::http::StatusCode::OK,
+                                    completion("page summary", "stop"),
+                                )
+                            }
+                        }
+                    }),
+                ),
+        )
+        .await;
+        let result = fetch_page(&format!("{base}/page"), &provider(&base), None)
+            .await
+            .expect("the configured effort is the last attempt");
+        assert_eq!(result["result"], "page summary");
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 3);
         assert!(
-            requests[1].get("reasoning_effort").is_none(),
-            "the retry must use the configured effort, which is unset: {}",
-            requests[1]
+            requests[2].get("reasoning_effort").is_none(),
+            "{}",
+            requests[2]
         );
     }
 
