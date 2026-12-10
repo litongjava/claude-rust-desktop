@@ -90,7 +90,7 @@ describe('independent DeepSeek search settings', () => {
     await user.click(screen.getByRole('button', { name: '联网搜索' }));
     expect(await screen.findByRole('heading', { name: 'DeepSeek 联网搜索' })).toBeInTheDocument();
     await waitFor(() => expect(getSearchSettings).toHaveBeenCalledTimes(1));
-    expect(screen.queryByRole('button', { name: '服务与团队' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '服务与团队' })).toBeInTheDocument();
     await act(async () => useUIStore.setState({ language: 'en' }));
     expect(screen.getByRole('button', { name: 'Web search' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'DeepSeek web search' })).toBeInTheDocument();

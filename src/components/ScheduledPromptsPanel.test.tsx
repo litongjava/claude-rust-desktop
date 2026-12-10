@@ -22,10 +22,10 @@ it('creating a schedule does not start a model host and only trusted projects ar
   render(<ScheduledPromptsPanel />);
   await screen.findByRole('option',{name:'Trusted'});
   expect(screen.queryByRole('option',{name:'Untrusted'})).not.toBeInTheDocument();
-  fireEvent.change(screen.getByLabelText('定时任务项目'),{target:{value:'trusted'}});
-  fireEvent.change(screen.getByLabelText('定时提示词'),{target:{value:'Summarize the release'}});
-  fireEvent.click(screen.getByText('创建定时任务'));
+  fireEvent.change(screen.getByLabelText('Scheduled prompt project'),{target:{value:'trusted'}});
+  fireEvent.change(screen.getByLabelText('Prompt'),{target:{value:'Summarize the release'}});
+  fireEvent.click(screen.getByText('Create scheduled prompt'));
   await waitFor(()=>expect(invoke).toHaveBeenCalledWith('peripheral_command',{request:{action:'cron',project_id:'trusted',operation:{operation:'create',schedule:'0 9 * * *',prompt:'Summarize the release'}}}));
   expect(vi.mocked(invoke).mock.calls.some(([,args])=>(args as any).request.action==='cron_start')).toBe(false);
-  expect(screen.getByText('启动定时宿主')).toBeDisabled();
+  expect(screen.getByText('Start scheduler')).toBeDisabled();
 });

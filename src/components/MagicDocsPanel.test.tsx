@@ -9,10 +9,10 @@ beforeEach(()=>{vi.mocked(invoke).mockReset().mockResolvedValue(snapshot);});
 it('shows both document versions and only applies after the explicit action',async()=>{
   render(<MagicDocsPanel />);
   await screen.findByText('Project');
-  fireEvent.change(screen.getByLabelText('文档项目'),{target:{value:'p'}});
+  fireEvent.change(screen.getByLabelText('Document project'),{target:{value:'p'}});
   expect(await screen.findByText('Original text')).toBeInTheDocument();
   expect(screen.getByText('Revised text')).toBeInTheDocument();
   expect(invoke).not.toHaveBeenCalledWith('peripheral_command',{request:{action:'magic',project_id:'p',operation:{action:'apply',id:'preview'}}});
-  fireEvent.click(screen.getByText('确认应用此预览'));
+  fireEvent.click(screen.getByText('Apply this preview'));
   await waitFor(()=>expect(invoke).toHaveBeenCalledWith('peripheral_command',{request:{action:'magic',project_id:'p',operation:{action:'apply',id:'preview'}}}));
 });

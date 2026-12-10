@@ -23,6 +23,7 @@ vi.mock('../api', () => ({
 vi.mock('./ProviderSettings', () => ({ default: () => null }));
 vi.mock('./ShellSettings', () => ({ default: () => null }));
 vi.mock('./McpSettingsPage', () => ({ default: () => <h2>MCP Servers</h2> }));
+vi.mock('./ServicesSettings', () => ({ default: () => <p>Services content</p> }));
 vi.mock('./TaskList', () => ({ default: ({ onAdd }: { onAdd: () => void }) => <button onClick={onAdd}>Add task</button> }));
 vi.mock('./NewTaskModal', () => ({ default: ({ open, onClose }: { open: boolean; onClose: () => void }) => open ? <div role="dialog" aria-label="New task"><button onClick={onClose}>Close task</button></div> : null }));
 
@@ -84,6 +85,13 @@ describe('general preferences', () => {
     fireEvent.click(screen.getByRole('button', { name: en.tasks.title }));
     expect(screen.getByRole('note')).toHaveTextContent(en.tasks.desktopOnly);
     expect(screen.queryByRole('button', { name: 'Add task' })).not.toBeInTheDocument();
+  });
+
+  it('opens services and team from its navigation item', async () => {
+    await renderSettings();
+    fireEvent.click(screen.getByRole('button', { name: en.services.nav }));
+    expect(screen.getByRole('heading', { name: en.services.nav })).toBeInTheDocument();
+    expect(screen.getByText('Services content')).toBeInTheDocument();
   });
 
   it('opens and closes the task editor from the tasks tab', async () => {

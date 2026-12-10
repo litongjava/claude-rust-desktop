@@ -1,13 +1,16 @@
 import React, { useEffect, useState } from 'react';
 import { invokeDesktop as invoke } from '../platform/native';
+import { useI18n } from '../hooks/useI18n';
 
 interface Suggestion { id: string; intent: string; tools: string[]; occurrences: number; success_rate: number; score: number; accepted: boolean; skill_markdown: string }
 interface Experience { id: string; success: boolean; tools_used: string[]; feedback: number | null }
 interface Snapshot { enabled: boolean; experiences: Experience[]; suggestions: Suggestion[] }
 interface Router { enabled: boolean; provider_id: string; model_id: string }
 const command = <T,>(request: Record<string, unknown>) => invoke<T>('peripheral_command', { request });
+const button = 'btn btn-secondary';
 
 export default function LearningPanel() {
+  const { t } = useI18n();
   const [snapshot, setSnapshot] = useState<Snapshot>({ enabled: false, experiences: [], suggestions: [] });
   const [router, setRouter] = useState<Router>({ enabled: false, provider_id: '', model_id: '' });
   const [error, setError] = useState('');
@@ -28,32 +31,37 @@ export default function LearningPanel() {
     const link = document.createElement('a'); link.href = url; link.download = 'SKILL.md'; link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
-  return <section className="space-y-3 border border-deepseek-border rounded p-4">
-    <h3 className="font-semibold">学习与性能</h3>
-    <p>启用后仅记录工具名称、耗时及结果。建议需审核，不会自动执行或扩大权限。</p>
-    <div className="flex gap-3">
-      <button disabled={busy} onClick={() => run({ action: 'learning_configure', enabled: true }, '已启用学习记录')}>启用学习记录</button>
-      <button disabled={busy} onClick={() => run({ action: 'learning_configure', enabled: false }, '已停止学习记录')}>停止学习记录</button>
-      <button disabled={busy} onClick={() => refresh().catch(e => setError(String(e)))}>刷新</button>
+  return <section className="space-y-3 text-[13px]">
+    <p className="text-deepseek-textSecondary">{t('services.learning.description')}</p>
+    <div className="flex flex-wrap gap-2">
+      <button className={button} disabled={busy} onClick={() => run({ action: 'learning_configure', enabled: true }, t('services.learning.enabled'))}>{t('services.learning.enable')}</button>
+      <button className={button} disabled={busy} onClick={() => run({ action: 'learning_configure', enabled: false }, t('services.learning.disabled'))}>{t('services.learning.disable')}</button>
+      <button className={button} disabled={busy} onClick={() => refresh().catch(e => setError(String(e)))}>{t('services.refresh')}</button>
     </div>
-    {error && <p role="alert">{error}</p>}{message && <p role="status">{message}</p>}
-    <p>已记录 {snapshot.experiences.length} 次；发现 {snapshot.suggestions.length} 个重复工作流。</p>
-    {snapshot.suggestions.map(s => <article key={s.id} className="border border-deepseek-border rounded p-3 space-y-2">
-      <p>{s.intent}：{s.tools.join(' → ')}；{s.occurrences} 次，成功率 {Math.round(s.success_rate * 100)}%</p>
-      <details><summary>预览技能建议</summary><pre className="whitespace-pre-wrap">{s.skill_markdown}</pre></details>
-      <button disabled={busy || s.accepted} onClick={() => run({ action: 'learning_accept', id: s.id }, '已接受建议，可下载并审核安装')}>{s.accepted ? '已接受' : '接受建议'}</button>
-      <button onClick={() => download(s)}>下载 SKILL.md</button>
+    {error && <p role="alert" className="text-red-500">{error}</p>}{message && <p role="status">{message}</p>}
+    <p>{t('services.learning.counts', { runs: snapshot.experiences.length, workflows: snapshot.suggestions.length })}</p>
+    {snapshot.suggestions.map(s => <article key={s.id} className="space-y-2 rounded-lg border border-deepseek-border p-3">
+      <p>{t('services.learning.suggestion', { intent: s.intent, tools: s.tools.join(' → '), count: s.occurrences, rate: Math.round(s.success_rate * 100) })}</p>
+      <details><summary>{t('services.learning.previewSkill')}</summary><pre className="whitespace-pre-wrap">{s.skill_markdown}</pre></details>
+      <div className="flex flex-wrap gap-2">
+        <button className={button} disabled={busy || s.accepted} onClick={() => run({ action: 'learning_accept', id: s.id }, t('services.learning.acceptedMessage'))}>{s.accepted ? t('services.learning.accepted') : t('services.learning.accept')}</button>
+        <button className={button} onClick={() => download(s)}>{t('services.learning.download')}</button>
+      </div>
     </article>)}
-    <details><summary>最近执行反馈</summary>{snapshot.experiences.slice(-20).map(e => <div key={e.id} className="my-2">
-      <span>{e.tools_used.join(' → ') || '无工具'} · {e.success ? '成功' : '失败或取消'} · 反馈 {e.feedback ?? '未评分'} </span>
-      <button disabled={busy} onClick={() => run({ action: 'learning_feedback', id: e.id, rating: 1 }, '已保存反馈')}>有帮助</button>
-      <button disabled={busy} onClick={() => run({ action: 'learning_feedback', id: e.id, rating: 0 }, '已保存反馈')}>无帮助</button>
+    <details><summary>{t('services.learning.recent')}</summary>{snapshot.experiences.slice(-20).map(e => <div key={e.id} className="my-2 flex flex-wrap items-center gap-2">
+      <span>{t('services.learning.run', {
+        tools: e.tools_used.join(' → ') || t('services.learning.noTools'),
+        result: e.success ? t('services.learning.succeeded') : t('services.learning.failed'),
+        feedback: e.feedback ?? t('services.learning.unrated'),
+      })}</span>
+      <button className={button} disabled={busy} onClick={() => run({ action: 'learning_feedback', id: e.id, rating: 1 }, t('services.learning.feedbackSaved'))}>{t('services.learning.helpful')}</button>
+      <button className={button} disabled={busy} onClick={() => run({ action: 'learning_feedback', id: e.id, rating: 0 }, t('services.learning.feedbackSaved'))}>{t('services.learning.notHelpful')}</button>
     </div>)}</details>
-    <h4 className="font-semibold">简单请求模型路由</h4>
-    <p>仅对新会话的简短文本生效，目标必须是已有且启用的模型。</p>
-    <label className="block"><input type="checkbox" checked={router.enabled} onChange={e => setRouter({ ...router, enabled: e.target.checked })} />启用路由</label>
-    <label className="block">Provider ID<input className="bg-deepseek-input border rounded p-1 ml-2" value={router.provider_id} onChange={e => setRouter({ ...router, provider_id: e.target.value })} /></label>
-    <label className="block">Model ID<input className="bg-deepseek-input border rounded p-1 ml-2" value={router.model_id} onChange={e => setRouter({ ...router, model_id: e.target.value })} /></label>
-    <button disabled={busy} onClick={() => run({ action: 'performance_configure', config: router }, '已保存路由设置')}>保存路由设置</button>
+    <h4 className="pt-2 font-medium">{t('services.learning.routerTitle')}</h4>
+    <p className="text-deepseek-textSecondary">{t('services.learning.routerDescription')}</p>
+    <label className="flex items-center gap-2"><input type="checkbox" checked={router.enabled} onChange={e => setRouter({ ...router, enabled: e.target.checked })} />{t('services.learning.routerEnable')}</label>
+    <label className="grid gap-1 text-deepseek-textSecondary">{t('services.providerId')}<input className="field-control" value={router.provider_id} onChange={e => setRouter({ ...router, provider_id: e.target.value })} /></label>
+    <label className="grid gap-1 text-deepseek-textSecondary">{t('services.modelId')}<input className="field-control" value={router.model_id} onChange={e => setRouter({ ...router, model_id: e.target.value })} /></label>
+    <button className="btn btn-primary" disabled={busy} onClick={() => run({ action: 'performance_configure', config: router }, t('services.learning.routerSaved'))}>{t('services.learning.routerSave')}</button>
   </section>;
 }

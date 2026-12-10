@@ -3,11 +3,12 @@ import ServerAccountPanel from '../features/accounts/ServerAccountPanel';
 import { serverAccount } from '../services/bridgeConnection';
 import { loginEnabled } from '../utils/login';
 import React, { useState, useEffect } from 'react';
-import { ArrowLeft, ChevronRight, Smartphone, MonitorIcon, LogOut, MoreHorizontal, Check, X, Puzzle, Globe, Clock, Settings, Cpu, UserRound, Info, BarChart3 } from 'lucide-react';
+import { ArrowLeft, ChevronRight, Smartphone, MonitorIcon, LogOut, MoreHorizontal, Check, X, Puzzle, Globe, Clock, Settings, Cpu, UserRound, Info, BarChart3, Users } from 'lucide-react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { getUserProfile, updateUserProfile, getUserUsage, getGatewayUsage, getSessions, deleteSession, logoutOtherSessions, changePassword, deleteAccount, logout, getProviderModels } from '../api';
 import ProviderSettings from './ProviderSettings';
 import SearchSettings from './SearchSettings';
+import ServicesSettings from './ServicesSettings';
 import CustomizePage from './CustomizePage';
 import TaskList from './TaskList';
 import NewTaskModal from './NewTaskModal';
@@ -29,9 +30,9 @@ const WORK_OPTIONS = [
   { value: '其他', key: 'other' },
 ];
 
-type Tab = 'about' | 'general' | 'account' | 'usage' | 'models' | 'search' | 'customize' | 'tasks';
+type Tab = 'about' | 'general' | 'account' | 'usage' | 'models' | 'search' | 'customize' | 'tasks' | 'services';
 
-const VALID_TABS: Tab[] = ['about', 'general', 'account', 'usage', 'models', 'search', 'customize', 'tasks'];
+const VALID_TABS: Tab[] = ['about', 'general', 'account', 'usage', 'models', 'search', 'customize', 'tasks', 'services'];
 
 const SettingsPage = ({ onCreateWithDeepSeek }: { onCreateWithDeepSeek?: () => void }) => {
   const { t, locale } = useI18n();
@@ -310,6 +311,7 @@ const SettingsPage = ({ onCreateWithDeepSeek }: { onCreateWithDeepSeek?: () => v
     { id: 'usage' as const, label: t('settings.usage'), icon: BarChart3, visible: !isSelfHostedMode },
     { id: 'customize' as const, label: t('customize.title'), icon: Puzzle, visible: true },
     { id: 'tasks' as const, label: t('tasks.title'), icon: Clock, visible: true },
+    { id: 'services' as const, label: t('services.nav'), icon: Users, visible: true },
     { id: 'about' as const, label: t('settings.about'), icon: Info, visible: true },
   ];
   const activeNav = navItems.find(item => item.id === tab);
@@ -344,6 +346,7 @@ const SettingsPage = ({ onCreateWithDeepSeek }: { onCreateWithDeepSeek?: () => v
             {tab === 'about' && renderAbout()}
             {tab === 'models' && <ProviderSettings />}
             {tab === 'search' && <SearchSettings />}
+            {tab === 'services' && <ServicesSettings />}
             {tab === 'account' && renderAccount()}
             {tab === 'usage' && renderUsage()}
             {tab === 'tasks' && (

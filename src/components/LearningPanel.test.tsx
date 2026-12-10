@@ -12,11 +12,11 @@ it('shows opt-in state and sends feedback without executing suggested tools', as
     return {};
   });
   render(<LearningPanel />);
-  await screen.findByText(/已记录 1 次/);
-  fireEvent.click(screen.getByText('启用学习记录'));
+  await screen.findByText(/1 runs recorded/);
+  fireEvent.click(screen.getByText('Turn on learning'));
   await waitFor(() => expect(invoke).toHaveBeenCalledWith('peripheral_command', { request: { action: 'learning_configure', enabled: true } }));
   await screen.findByRole('status');
-  fireEvent.click(screen.getByText('无帮助'));
+  fireEvent.click(screen.getByText('Not helpful'));
   await waitFor(() => expect(invoke).toHaveBeenCalledWith('peripheral_command', { request: { action: 'learning_feedback', id: 'e1', rating: 0 } }));
   expect(vi.mocked(invoke).mock.calls.every(([name]) => name === 'peripheral_command')).toBe(true);
 });
