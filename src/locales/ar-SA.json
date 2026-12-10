@@ -2910,5 +2910,105 @@
       "executing": "تنفيذ",
       "synthesizing": "الجمع بين النتائج"
     }
+  },
+  "imIntegration": {
+    "title": "تكامل المراسلة الفورية",
+    "platform": {
+      "feishu": "Feishu",
+      "wechat": "WeChat",
+      "dingtalk": "DingTalk",
+      "lark_bridge": "Lark Bridge"
+    },
+    "fields": {
+      "botToken": "رمز بوت",
+      "optionalWebhook": "عنوان URL للخطاف على الويب (اختياري)",
+      "webhook": "عنوان URL للويب هوك",
+      "optionalToken": "الرمز المميز (اختياري)",
+      "verificationToken": "رمز التحقق",
+      "corpSecret": "CorpSecret أو الرمز المميز",
+      "accessToken": "رمز الوصول أو السر",
+      "chatId": "معرف الدردشة",
+      "message": "اكتب رسالة"
+    },
+    "connecting": "جارٍ الاتصال…",
+    "connectionError": "خطأ في الاتصال",
+    "notRunning": "لا يعمل",
+    "tabs": {
+      "config": "إعدادات",
+      "stats": "إحصائيات",
+      "permissions": "الأذونات",
+      "logs": "سجلات"
+    },
+    "access": {
+      "mode": "وضع الإذن",
+      "open": {
+        "label": "الوصول المفتوح",
+        "description": "يمكن لأي شخص استخدام البوت."
+      },
+      "whitelist": {
+        "label": "القائمة المسموح بها",
+        "description": "يمكن للمستخدمين الموجودين في القائمة فقط استخدام الروبوت."
+      },
+      "pairing_code": {
+        "label": "رمز الاقتران",
+        "description": "يحتاج المستخدمون إلى رمز الاقتران لاستخدام الروبوت."
+      }
+    },
+    "qrSetup": "تواصل مع رمز الاستجابة السريعة",
+    "manualSetup": "الإعداد اليدوي",
+    "qrAlt": "رمز الاستجابة السريعة لـ {platform}",
+    "qrEmpty": "قم بإنشاء رمز الاستجابة السريعة للاتصال.",
+    "generateQr": "توليد رمز الاستجابة السريعة",
+    "confirmWechat": "تم مسح الكود. قم بتأكيد تسجيل الدخول في WeChat على هاتفك.",
+    "connectedAccount": "متصل كـ {name}",
+    "scanWith": "امسح هذا الرمز ضوئيًا باستخدام {platform} لتخويل الاتصال.",
+    "disconnectWechat": "افصل WeChat",
+    "cancelScan": "إلغاء الفحص",
+    "sendMessage": "أرسل رسالة",
+    "totalMessages": "إجمالي الرسائل",
+    "updatedAt": "تم التحديث في {time}",
+    "generatePairing": "إنشاء رمز الاقتران",
+    "copyPairing": "انسخ رمز الاقتران",
+    "pendingRequests": "طلبات الاقتران المعلقة",
+    "approveRequest": "الموافقة على الطلب من {name}",
+    "rejectRequest": "رفض الطلب من {name}",
+    "logsEmpty": "لم يتم تسجيل أي أخطاء. تحقق هنا إذا فشل الاتصال أو الرسالة.",
+    "showAllLogs": "إظهار كافة الإدخالات {count}",
+    "bridge": {
+      "detecting": "أبحث عن جسر جاري...",
+      "checkingCredentials": "جارٍ التحقق من بيانات اعتماد Feishu...",
+      "credentialsReady": "أوراق اعتماد Feishu جاهزة",
+      "credentialId": "معرف التطبيق: {id}",
+      "tenant": "المستأجر: {tenant}",
+      "connectCredentials": "اتصل بـ Feishu باستخدام بيانات الاعتماد هذه",
+      "openLink": "افتح هذا الرابط في Feishu لتخويل الاتصال.",
+      "generatingQr": "جارٍ إنشاء رمز التفويض...",
+      "authorized": "اكتمل التفويض",
+      "noCredentials": "لم يتم العثور على بيانات اعتماد Feishu",
+      "credentialsHint": "أنشئ تطبيقًا على Feishu Open Platform أو استخدم بيانات الاعتماد من جسر موجود.",
+      "authorizeQr": "تفويض Feishu برمز الاستجابة السريعة",
+      "processId": "معرف العملية",
+      "appId": "معرف التطبيق",
+      "start": "ابدأ الجسر",
+      "stop": "توقف الجسر",
+      "notStarted": "الجسر لا يعمل. ابدأ تشغيله لإدارة الاتصال."
+    },
+    "webhookAddress": "عنوان URL لرد اتصال Webhook",
+    "webhookHint": "لتلقي الرسائل، قم بتعيين عنوان URL هذا كرد اتصال عبر الويب على نظام المراسلة الأساسي الخاص بك.",
+    "errors": {
+      "bridgeStart": "لا يمكن أن يبدأ الجسر. تحقق من تكوينه وحاول مرة أخرى.",
+      "bridgeStop": "الجسر لا يمكن أن يتوقف. قم بتحديث حالته وحاول مرة أخرى.",
+      "auth": "فشل ترخيص Feishu. ابدأ التفويض مرة أخرى للحصول على رمز جديد.",
+      "connect": "تعذر الاتصال بـ {platform}. تحقق من بيانات الاعتماد وحاول مرة أخرى.",
+      "disconnect": "لا يمكن قطع الاتصال بـ {platform}. تحقق من حالة الاتصال وحاول مرة أخرى.",
+      "send": "تعذر إرسال الرسالة إلى {platform}. تحقق من معرف الدردشة وحاول مرة أخرى.",
+      "wechatLogin": "تعذر تسجيل الدخول إلى WeChat. قم بإنشاء رمز QR جديد وقم بمسحه ضوئيًا مرة أخرى.",
+      "qr": "تعذر إنشاء رمز الاستجابة السريعة لـ {platform}. حاول توليدها مرة أخرى.",
+      "permissions": "لا يمكن تغيير أذونات {platform}. حدد الوضع مرة أخرى.",
+      "pairingCode": "تعذر إنشاء رمز الاقتران لـ {platform}. حاول توليدها مرة أخرى.",
+      "approve": "تعذرت الموافقة على طلب الاقتران {platform}. تحقق من الطلبات المعلقة وحاول مرة أخرى.",
+      "reject": "تعذر رفض طلب الاقتران {platform}. تحقق من الطلبات المعلقة وحاول مرة أخرى.",
+      "withDetail": "{message} التفاصيل: {detail}"
+    }
   }
 }

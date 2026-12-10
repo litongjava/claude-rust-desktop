@@ -2910,5 +2910,105 @@
       "executing": "Executing",
       "synthesizing": "Combining results"
     }
+  },
+  "imIntegration": {
+    "title": "IM integration",
+    "platform": {
+      "feishu": "Feishu",
+      "wechat": "WeChat",
+      "dingtalk": "DingTalk",
+      "lark_bridge": "Lark Bridge"
+    },
+    "fields": {
+      "botToken": "Bot token",
+      "optionalWebhook": "Webhook URL (optional)",
+      "webhook": "Webhook URL",
+      "optionalToken": "Token (optional)",
+      "verificationToken": "Verification token",
+      "corpSecret": "CorpSecret or token",
+      "accessToken": "Access token or secret",
+      "chatId": "Chat ID",
+      "message": "Write a message"
+    },
+    "connecting": "Connecting…",
+    "connectionError": "Connection error",
+    "notRunning": "Not running",
+    "tabs": {
+      "config": "Configuration",
+      "stats": "Statistics",
+      "permissions": "Permissions",
+      "logs": "Logs"
+    },
+    "access": {
+      "mode": "Permission mode",
+      "open": {
+        "label": "Open access",
+        "description": "Anyone can use the bot."
+      },
+      "whitelist": {
+        "label": "Allowlist",
+        "description": "Only users on the list can use the bot."
+      },
+      "pairing_code": {
+        "label": "Pairing code",
+        "description": "Users need a pairing code to use the bot."
+      }
+    },
+    "qrSetup": "Connect with a QR code",
+    "manualSetup": "Manual setup",
+    "qrAlt": "QR code for {platform}",
+    "qrEmpty": "Generate a QR code to connect.",
+    "generateQr": "Generate QR code",
+    "confirmWechat": "Code scanned. Confirm the sign-in in WeChat on your phone.",
+    "connectedAccount": "Connected as {name}",
+    "scanWith": "Scan this code with {platform} to authorize the connection.",
+    "disconnectWechat": "Disconnect WeChat",
+    "cancelScan": "Cancel scan",
+    "sendMessage": "Send message",
+    "totalMessages": "Total messages",
+    "updatedAt": "Updated at {time}",
+    "generatePairing": "Generate pairing code",
+    "copyPairing": "Copy pairing code",
+    "pendingRequests": "Pending pairing requests",
+    "approveRequest": "Approve request from {name}",
+    "rejectRequest": "Reject request from {name}",
+    "logsEmpty": "No errors logged. Check here if a connection or message fails.",
+    "showAllLogs": "Show all {count} entries",
+    "bridge": {
+      "detecting": "Looking for a running bridge…",
+      "checkingCredentials": "Checking Feishu credentials…",
+      "credentialsReady": "Feishu credentials are ready",
+      "credentialId": "App ID: {id}",
+      "tenant": "Tenant: {tenant}",
+      "connectCredentials": "Connect to Feishu with these credentials",
+      "openLink": "Open this link in Feishu to authorize the connection.",
+      "generatingQr": "Generating an authorization code…",
+      "authorized": "Authorization complete",
+      "noCredentials": "No Feishu credentials found",
+      "credentialsHint": "Create an app on the Feishu Open Platform or use credentials from an existing bridge.",
+      "authorizeQr": "Authorize Feishu with a QR code",
+      "processId": "Process ID",
+      "appId": "App ID",
+      "start": "Start bridge",
+      "stop": "Stop bridge",
+      "notStarted": "The bridge is not running. Start it to manage the connection."
+    },
+    "webhookAddress": "Webhook callback URL",
+    "webhookHint": "To receive messages, set this URL as the webhook callback on your messaging platform.",
+    "errors": {
+      "bridgeStart": "The bridge could not start. Check its configuration and try again.",
+      "bridgeStop": "The bridge could not stop. Refresh its status and try again.",
+      "auth": "Feishu authorization failed. Start authorization again to get a new code.",
+      "connect": "Could not connect to {platform}. Check the credentials and try again.",
+      "disconnect": "Could not disconnect from {platform}. Check the connection status and try again.",
+      "send": "Could not send the message to {platform}. Check the chat ID and try again.",
+      "wechatLogin": "Could not sign in to WeChat. Generate a new QR code and scan it again.",
+      "qr": "Could not generate a QR code for {platform}. Try generating it again.",
+      "permissions": "Could not change permissions for {platform}. Select the mode again.",
+      "pairingCode": "Could not generate a pairing code for {platform}. Try generating it again.",
+      "approve": "Could not approve the {platform} pairing request. Check pending requests and try again.",
+      "reject": "Could not reject the {platform} pairing request. Check pending requests and try again.",
+      "withDetail": "{message} Details: {detail}"
+    }
   }
 }

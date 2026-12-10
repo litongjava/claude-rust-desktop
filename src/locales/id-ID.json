@@ -2910,5 +2910,105 @@
       "executing": "Eksekusi",
       "synthesizing": "Menggabungkan hasil"
     }
+  },
+  "imIntegration": {
+    "title": "Integrasi pesan instan",
+    "platform": {
+      "feishu": "Feishu",
+      "wechat": "WeChat",
+      "dingtalk": "DingTalk",
+      "lark_bridge": "Lark Bridge"
+    },
+    "fields": {
+      "botToken": "Token bot",
+      "optionalWebhook": "URL webhook (opsional)",
+      "webhook": "URL kait web",
+      "optionalToken": "Token (opsional)",
+      "verificationToken": "Token verifikasi",
+      "corpSecret": "CorpSecret atau token",
+      "accessToken": "Akses token atau rahasia",
+      "chatId": "ID Obrolan",
+      "message": "Tulis pesan"
+    },
+    "connecting": "Menghubungkan…",
+    "connectionError": "Kesalahan koneksi",
+    "notRunning": "Tidak berjalan",
+    "tabs": {
+      "config": "Konfigurasi",
+      "stats": "Statistik",
+      "permissions": "Izin",
+      "logs": "Log"
+    },
+    "access": {
+      "mode": "Modus izin",
+      "open": {
+        "label": "Akses terbuka",
+        "description": "Siapa pun dapat menggunakan bot."
+      },
+      "whitelist": {
+        "label": "Daftar yang diizinkan",
+        "description": "Hanya pengguna dalam daftar yang dapat menggunakan bot."
+      },
+      "pairing_code": {
+        "label": "Kode berpasangan",
+        "description": "Pengguna memerlukan kode penyandingan untuk menggunakan bot."
+      }
+    },
+    "qrSetup": "Terhubung dengan kode QR",
+    "manualSetup": "Pengaturan manual",
+    "qrAlt": "Kode QR untuk {platform}",
+    "qrEmpty": "Hasilkan kode QR untuk terhubung.",
+    "generateQr": "Hasilkan kode QR",
+    "confirmWechat": "Kode dipindai. Konfirmasikan masuk ke WeChat di ponsel Anda.",
+    "connectedAccount": "Terhubung sebagai {name}",
+    "scanWith": "Pindai kode ini dengan {platform} untuk mengotorisasi koneksi.",
+    "disconnectWechat": "Putuskan sambungan WeChat",
+    "cancelScan": "Batalkan pemindaian",
+    "sendMessage": "Kirim pesan",
+    "totalMessages": "Jumlah pesan",
+    "updatedAt": "Diperbarui pada {time}",
+    "generatePairing": "Hasilkan kode penyandingan",
+    "copyPairing": "Salin kode penyandingan",
+    "pendingRequests": "Permintaan penyandingan tertunda",
+    "approveRequest": "Setujui permintaan dari {name}",
+    "rejectRequest": "Tolak permintaan dari {name}",
+    "logsEmpty": "Tidak ada kesalahan yang dicatat. Periksa di sini jika koneksi atau pesan gagal.",
+    "showAllLogs": "Tampilkan semua {count} entri",
+    "bridge": {
+      "detecting": "Mencari jembatan lari…",
+      "checkingCredentials": "Memeriksa kredensial Feishu…",
+      "credentialsReady": "Kredensial Feishu sudah siap",
+      "credentialId": "ID Aplikasi: {id}",
+      "tenant": "Penyewa: {tenant}",
+      "connectCredentials": "Hubungkan ke Feishu dengan kredensial ini",
+      "openLink": "Buka tautan ini di Feishu untuk mengotorisasi koneksi.",
+      "generatingQr": "Membuat kode otorisasi…",
+      "authorized": "Otorisasi selesai",
+      "noCredentials": "Tidak ada kredensial Feishu yang ditemukan",
+      "credentialsHint": "Buat aplikasi di Platform Terbuka Feishu atau gunakan kredensial dari jembatan yang ada.",
+      "authorizeQr": "Otorisasi Feishu dengan kode QR",
+      "processId": "ID Proses",
+      "appId": "ID Aplikasi",
+      "start": "Mulai jembatan",
+      "stop": "Hentikan jembatan",
+      "notStarted": "Jembatan tidak berjalan. Mulai untuk mengelola koneksi."
+    },
+    "webhookAddress": "URL panggilan balik webhook",
+    "webhookHint": "Untuk menerima pesan, setel URL ini sebagai panggilan balik webhook di platform perpesanan Anda.",
+    "errors": {
+      "bridgeStart": "Jembatan tidak dapat dimulai. Periksa konfigurasinya dan coba lagi.",
+      "bridgeStop": "Jembatan itu tidak bisa berhenti. Segarkan statusnya dan coba lagi.",
+      "auth": "Otorisasi Feishu gagal. Mulai otorisasi lagi untuk mendapatkan kode baru.",
+      "connect": "Tidak dapat terhubung ke {platform}. Periksa kredensialnya dan coba lagi.",
+      "disconnect": "Tidak dapat memutuskan sambungan dari {platform}. Periksa status koneksi dan coba lagi.",
+      "send": "Tidak dapat mengirim pesan ke {platform}. Periksa ID obrolan dan coba lagi.",
+      "wechatLogin": "Tidak dapat masuk ke WeChat. Buat kode QR baru dan pindai lagi.",
+      "qr": "Tidak dapat membuat kode QR untuk {platform}. Coba buat lagi.",
+      "permissions": "Tidak dapat mengubah izin untuk {platform}. Pilih mode lagi.",
+      "pairingCode": "Tidak dapat membuat kode penyandingan untuk {platform}. Coba buat lagi.",
+      "approve": "Tidak dapat menyetujui permintaan penyandingan {platform}. Periksa permintaan yang tertunda dan coba lagi.",
+      "reject": "Tidak dapat menolak permintaan penyandingan {platform}. Periksa permintaan yang tertunda dan coba lagi.",
+      "withDetail": "{message} Detail: {detail}"
+    }
   }
 }

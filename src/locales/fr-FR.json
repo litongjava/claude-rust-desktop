@@ -2910,5 +2910,105 @@
       "executing": "Exécution",
       "synthesizing": "Combinaison des résultats"
     }
+  },
+  "imIntegration": {
+    "title": "Intégration de la messagerie instantanée",
+    "platform": {
+      "feishu": "Feishu",
+      "wechat": "WeChat",
+      "dingtalk": "DingTalk",
+      "lark_bridge": "Lark Bridge"
+    },
+    "fields": {
+      "botToken": "Jeton de robot",
+      "optionalWebhook": "URL du webhook (facultatif)",
+      "webhook": "URL du webhook",
+      "optionalToken": "Jeton (facultatif)",
+      "verificationToken": "Jeton de vérification",
+      "corpSecret": "CorpSecret ou jeton",
+      "accessToken": "Jeton d'accès ou secret",
+      "chatId": "Identifiant de discussion",
+      "message": "Écrire un message"
+    },
+    "connecting": "De liaison…",
+    "connectionError": "Erreur de connexion",
+    "notRunning": "Ne fonctionne pas",
+    "tabs": {
+      "config": "Configuration",
+      "stats": "Statistiques",
+      "permissions": "Autorisations",
+      "logs": "Journaux"
+    },
+    "access": {
+      "mode": "Mode autorisation",
+      "open": {
+        "label": "Accès ouvert",
+        "description": "Tout le monde peut utiliser le bot."
+      },
+      "whitelist": {
+        "label": "Liste verte",
+        "description": "Seuls les utilisateurs de la liste peuvent utiliser le bot."
+      },
+      "pairing_code": {
+        "label": "Code d'appariement",
+        "description": "Les utilisateurs ont besoin d'un code de couplage pour utiliser le bot."
+      }
+    },
+    "qrSetup": "Connectez-vous avec un code QR",
+    "manualSetup": "Configuration manuelle",
+    "qrAlt": "Code QR pour {platform}",
+    "qrEmpty": "Générez un code QR pour vous connecter.",
+    "generateQr": "Générer un code QR",
+    "confirmWechat": "Code scanné. Confirmez la connexion à WeChat sur votre téléphone.",
+    "connectedAccount": "Connecté en tant que {name}",
+    "scanWith": "Scannez ce code avec {platform} pour autoriser la connexion.",
+    "disconnectWechat": "Déconnecter WeChat",
+    "cancelScan": "Annuler l'analyse",
+    "sendMessage": "Envoyer un message",
+    "totalMessages": "Total des messages",
+    "updatedAt": "Mis à jour à {time}",
+    "generatePairing": "Générer le code d'appariement",
+    "copyPairing": "Copier le code d'association",
+    "pendingRequests": "Demandes d'association en attente",
+    "approveRequest": "Approuver la demande de {name}",
+    "rejectRequest": "Rejeter la demande de {name}",
+    "logsEmpty": "Aucune erreur enregistrée. Vérifiez ici si une connexion ou un message échoue.",
+    "showAllLogs": "Afficher toutes les {count} entrées",
+    "bridge": {
+      "detecting": "À la recherche d’un pont roulant…",
+      "checkingCredentials": "Vérification des informations d'identification Feishu…",
+      "credentialsReady": "Les informations d'identification Feishu sont prêtes",
+      "credentialId": "Identifiant de l'application : {id}",
+      "tenant": "Locataire : {tenant}",
+      "connectCredentials": "Connectez-vous à Feishu avec ces identifiants",
+      "openLink": "Ouvrez ce lien dans Feishu pour autoriser la connexion.",
+      "generatingQr": "Génération d'un code d'autorisation…",
+      "authorized": "Autorisation terminée",
+      "noCredentials": "Aucune information d'identification Feishu trouvée",
+      "credentialsHint": "Créez une application sur la plateforme ouverte Feishu ou utilisez les informations d'identification d'un pont existant.",
+      "authorizeQr": "Autorisez Feishu avec un code QR",
+      "processId": "ID de processus",
+      "appId": "Identifiant de l'application",
+      "start": "Pont de départ",
+      "stop": "Pont d'arrêt",
+      "notStarted": "Le pont ne fonctionne pas. Démarrez-le pour gérer la connexion."
+    },
+    "webhookAddress": "URL de rappel du webhook",
+    "webhookHint": "Pour recevoir des messages, définissez cette URL comme rappel du webhook sur votre plateforme de messagerie.",
+    "errors": {
+      "bridgeStart": "Le pont n'a pas pu démarrer. Vérifiez sa configuration et réessayez.",
+      "bridgeStop": "Le pont ne pouvait pas s'arrêter. Actualisez son statut et réessayez.",
+      "auth": "L'autorisation Feishu a échoué. Recommencez l'autorisation pour obtenir un nouveau code.",
+      "connect": "Impossible de se connecter à {platform}. Vérifiez les informations d'identification et réessayez.",
+      "disconnect": "Impossible de se déconnecter de {platform}. Vérifiez l'état de la connexion et réessayez.",
+      "send": "Impossible d'envoyer le message à {platform}. Vérifiez l'ID de chat et réessayez.",
+      "wechatLogin": "Impossible de se connecter à WeChat. Générez un nouveau code QR et scannez-le à nouveau.",
+      "qr": "Impossible de générer un code QR pour {platform}. Essayez de le générer à nouveau.",
+      "permissions": "Impossible de modifier les autorisations pour {platform}. Sélectionnez à nouveau le mode.",
+      "pairingCode": "Impossible de générer un code d'association pour {platform}. Essayez de le générer à nouveau.",
+      "approve": "Impossible d'approuver la demande d'association {platform}. Vérifiez les demandes en attente et réessayez.",
+      "reject": "Impossible de rejeter la demande d'association {platform}. Vérifiez les demandes en attente et réessayez.",
+      "withDetail": "{message} Détails : {detail}"
+    }
   }
 }

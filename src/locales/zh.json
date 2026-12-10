@@ -2910,5 +2910,105 @@
       "executing": "正在执行",
       "synthesizing": "正在汇总结果"
     }
+  },
+  "imIntegration": {
+    "title": "即时通讯集成",
+    "platform": {
+      "feishu": "飞书",
+      "wechat": "微信",
+      "dingtalk": "钉钉",
+      "lark_bridge": "飞书 Bridge"
+    },
+    "fields": {
+      "botToken": "机器人令牌",
+      "optionalWebhook": "Webhook URL（可选）",
+      "webhook": "Webhook URL",
+      "optionalToken": "令牌（可选）",
+      "verificationToken": "验证令牌",
+      "corpSecret": "CorpSecret 或令牌",
+      "accessToken": "访问令牌或密钥",
+      "chatId": "聊天 ID",
+      "message": "输入消息内容"
+    },
+    "connecting": "正在连接…",
+    "connectionError": "连接出错",
+    "notRunning": "未运行",
+    "tabs": {
+      "config": "配置",
+      "stats": "统计",
+      "permissions": "权限",
+      "logs": "日志"
+    },
+    "access": {
+      "mode": "权限模式",
+      "open": {
+        "label": "开放访问",
+        "description": "任何人都可以使用机器人。"
+      },
+      "whitelist": {
+        "label": "允许名单",
+        "description": "只有名单中的用户可以使用机器人。"
+      },
+      "pairing_code": {
+        "label": "配对码",
+        "description": "用户需要配对码才能使用机器人。"
+      }
+    },
+    "qrSetup": "扫码连接",
+    "manualSetup": "手动配置",
+    "qrAlt": "{platform}授权二维码",
+    "qrEmpty": "生成二维码后即可扫码连接。",
+    "generateQr": "生成二维码",
+    "confirmWechat": "已扫码。请在手机微信上确认登录。",
+    "connectedAccount": "已连接账号：{name}",
+    "scanWith": "使用{platform}扫描此二维码以授权连接。",
+    "disconnectWechat": "断开微信连接",
+    "cancelScan": "取消扫码",
+    "sendMessage": "发送消息",
+    "totalMessages": "消息总数",
+    "updatedAt": "更新于 {time}",
+    "generatePairing": "生成配对码",
+    "copyPairing": "复制配对码",
+    "pendingRequests": "待审核的配对请求",
+    "approveRequest": "批准 {name} 的请求",
+    "rejectRequest": "拒绝 {name} 的请求",
+    "logsEmpty": "暂无错误日志。如果连接或发送消息失败，请在此查看。",
+    "showAllLogs": "查看全部 {count} 条日志",
+    "bridge": {
+      "detecting": "正在查找运行中的桥接服务…",
+      "checkingCredentials": "正在检查飞书凭证…",
+      "credentialsReady": "飞书凭证已就绪",
+      "credentialId": "应用 ID：{id}",
+      "tenant": "租户：{tenant}",
+      "connectCredentials": "使用这些凭证连接飞书",
+      "openLink": "在飞书中打开此链接以授权连接。",
+      "generatingQr": "正在生成授权二维码…",
+      "authorized": "授权完成",
+      "noCredentials": "未找到飞书凭证",
+      "credentialsHint": "在飞书开放平台创建应用，或使用已有桥接服务的凭证。",
+      "authorizeQr": "扫码授权飞书",
+      "processId": "进程 ID",
+      "appId": "应用 ID",
+      "start": "启动桥接服务",
+      "stop": "停止桥接服务",
+      "notStarted": "桥接服务未运行。启动后即可管理连接。"
+    },
+    "webhookAddress": "Webhook 回调地址",
+    "webhookHint": "将此地址设为即时通讯平台的 Webhook 回调地址，即可接收消息。",
+    "errors": {
+      "bridgeStart": "无法启动桥接服务。请检查配置后重试。",
+      "bridgeStop": "无法停止桥接服务。请刷新状态后重试。",
+      "auth": "飞书授权失败。请重新授权以获取新二维码。",
+      "connect": "无法连接{platform}。请检查凭证后重试。",
+      "disconnect": "无法断开与{platform}的连接。请检查连接状态后重试。",
+      "send": "无法将消息发送至{platform}。请检查聊天 ID 后重试。",
+      "wechatLogin": "无法登录微信。请重新生成二维码并扫码。",
+      "qr": "无法生成{platform}二维码。请重新生成。",
+      "permissions": "无法更改{platform}的权限。请重新选择权限模式。",
+      "pairingCode": "无法生成{platform}配对码。请重新生成。",
+      "approve": "无法批准{platform}配对请求。请检查待审核请求后重试。",
+      "reject": "无法拒绝{platform}配对请求。请检查待审核请求后重试。",
+      "withDetail": "{message} 详情：{detail}"
+    }
   }
 }

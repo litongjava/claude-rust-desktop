@@ -2910,5 +2910,105 @@
       "executing": "Uitvoeren",
       "synthesizing": "Resultaten combineren"
     }
+  },
+  "imIntegration": {
+    "title": "Integratie met chatdiensten",
+    "platform": {
+      "feishu": "Feishu",
+      "wechat": "WeChat",
+      "dingtalk": "DingTalk",
+      "lark_bridge": "Lark Bridge"
+    },
+    "fields": {
+      "botToken": "Bot-token",
+      "optionalWebhook": "Webhook-URL (optioneel)",
+      "webhook": "Webhook-URL",
+      "optionalToken": "Token (optioneel)",
+      "verificationToken": "Verificatietoken",
+      "corpSecret": "CorpSecret of token",
+      "accessToken": "Toegangstoken of geheim",
+      "chatId": "Chat-ID",
+      "message": "Schrijf een bericht"
+    },
+    "connecting": "Verbinden…",
+    "connectionError": "Verbindingsfout",
+    "notRunning": "Niet actief",
+    "tabs": {
+      "config": "Configuratie",
+      "stats": "Statistieken",
+      "permissions": "Machtigingen",
+      "logs": "Logboeken"
+    },
+    "access": {
+      "mode": "Toestemmingsmodus",
+      "open": {
+        "label": "Open toegang",
+        "description": "Iedereen kan de bot gebruiken."
+      },
+      "whitelist": {
+        "label": "Toelatingslijst",
+        "description": "Alleen gebruikers op de lijst kunnen de bot gebruiken."
+      },
+      "pairing_code": {
+        "label": "Koppelingscode",
+        "description": "Gebruikers hebben een koppelingscode nodig om de bot te gebruiken."
+      }
+    },
+    "qrSetup": "Maak verbinding met een QR-code",
+    "manualSetup": "Handmatige installatie",
+    "qrAlt": "QR-code voor {platform}",
+    "qrEmpty": "Genereer een QR-code om verbinding te maken.",
+    "generateQr": "QR-code genereren",
+    "confirmWechat": "Code gescand. Bevestig de aanmelding in WeChat op uw telefoon.",
+    "connectedAccount": "Verbonden als {name}",
+    "scanWith": "Scan deze code met {platform} om de verbinding te autoriseren.",
+    "disconnectWechat": "Ontkoppel WeChat",
+    "cancelScan": "Scan annuleren",
+    "sendMessage": "Bericht verzenden",
+    "totalMessages": "Totaal aantal berichten",
+    "updatedAt": "Bijgewerkt op {time}",
+    "generatePairing": "Koppelingscode genereren",
+    "copyPairing": "Kopieer de koppelingscode",
+    "pendingRequests": "Koppelingsverzoeken in behandeling",
+    "approveRequest": "Aanvraag van {name} goedkeuren",
+    "rejectRequest": "Verzoek van {name} afwijzen",
+    "logsEmpty": "Geen fouten geregistreerd. Controleer hier of een verbinding of bericht mislukt.",
+    "showAllLogs": "Toon alle {count} vermeldingen",
+    "bridge": {
+      "detecting": "Op zoek naar een loopbrug...",
+      "checkingCredentials": "Feishu-inloggegevens controleren...",
+      "credentialsReady": "Feishu-referenties zijn gereed",
+      "credentialId": "App-ID: {id}",
+      "tenant": "Huurder: {tenant}",
+      "connectCredentials": "Maak verbinding met Feishu met deze inloggegevens",
+      "openLink": "Open deze link in Feishu om de verbinding te autoriseren.",
+      "generatingQr": "Een autorisatiecode genereren…",
+      "authorized": "Autorisatie voltooid",
+      "noCredentials": "Geen Feishu-inloggegevens gevonden",
+      "credentialsHint": "Maak een app op het Feishu Open Platform of gebruik inloggegevens van een bestaande bridge.",
+      "authorizeQr": "Autoriseer Feishu met een QR-code",
+      "processId": "Proces-ID",
+      "appId": "App-ID",
+      "start": "Brug beginnen",
+      "stop": "Stop brug",
+      "notStarted": "De brug loopt niet. Start het om de verbinding te beheren."
+    },
+    "webhookAddress": "Webhook-callback-URL",
+    "webhookHint": "Om berichten te ontvangen, stelt u deze URL in als de webhook-callback op uw berichtenplatform.",
+    "errors": {
+      "bridgeStart": "De brug kon niet starten. Controleer de configuratie en probeer het opnieuw.",
+      "bridgeStop": "De brug kon niet stoppen. Vernieuw de status en probeer het opnieuw.",
+      "auth": "Feishu-autorisatie is mislukt. Start de autorisatie opnieuw om een ​​nieuwe code te krijgen.",
+      "connect": "Kan geen verbinding maken met {platform}. Controleer de inloggegevens en probeer het opnieuw.",
+      "disconnect": "Kan de verbinding met {platform} niet verbreken. Controleer de verbindingsstatus en probeer het opnieuw.",
+      "send": "Kan het bericht niet verzenden naar {platform}. Controleer de chat-ID en probeer het opnieuw.",
+      "wechatLogin": "Kan niet inloggen bij WeChat. Genereer een nieuwe QR-code en scan deze opnieuw.",
+      "qr": "Kan geen QR-code genereren voor {platform}. Probeer het opnieuw te genereren.",
+      "permissions": "Kan de rechten voor {platform} niet wijzigen. Selecteer de modus opnieuw.",
+      "pairingCode": "Kan geen koppelingscode genereren voor {platform}. Probeer het opnieuw te genereren.",
+      "approve": "Kan het koppelingsverzoek {platform} niet goedkeuren. Controleer openstaande verzoeken en probeer het opnieuw.",
+      "reject": "Kan het koppelingsverzoek {platform} niet weigeren. Controleer openstaande verzoeken en probeer het opnieuw.",
+      "withDetail": "{message} Details: {detail}"
+    }
   }
 }

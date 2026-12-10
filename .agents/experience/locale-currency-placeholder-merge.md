@@ -26,3 +26,5 @@ For the empty Indonesian result, supplying `Pantau {name}` for just that key let
 The merge completed for the admin pages. Comparing all 190 English keys against each of the 20 registered locales found no blank values or differences in the multiset of `{parameter}` names, including the two amounts in the combined spending limit.
 
 The same comparison passed for all 110 insights keys in all 20 registered locales after filling the eight Traditional Chinese values.
+
+For the IM panel, the service returned an empty Traditional Chinese translation for the pairing approval label containing `{name}`. Supplying the approval, rejection and error-detail templates before retrying let the merger finish; all 80 new values in all 20 catalogs retained their parameters. This check does not catch mistranslated product names: the French output translated Lark Bridge as a physical bridge. Check platform labels against the product names separately.

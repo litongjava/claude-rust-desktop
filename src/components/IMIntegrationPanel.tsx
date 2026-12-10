@@ -32,14 +32,14 @@ type PanelTab = 'config' | 'stats' | 'permissions' | 'logs';
 
 interface PlatformField {
   key: string;
-  label: string;
-  placeholder: string;
+  labelKey: string;
+  example?: string;
+  placeholderKey?: string;
   type?: string;
 }
 
 interface PlatformMeta {
   key: PlatformKey;
-  label: string;
   color: string;
   bgColor: string;
   borderColor: string;
@@ -51,59 +51,54 @@ interface PlatformMeta {
 const PLATFORMS: PlatformMeta[] = [
   {
     key: 'telegram',
-    label: 'Telegram',
     color: 'text-[#2AABEE]',
     bgColor: 'bg-[#2AABEE]/5',
     borderColor: 'border-[#2AABEE]/20',
     accentColor: '#2AABEE',
     lightBg: 'bg-[#2AABEE]/10',
     fields: [
-      { key: 'token', label: 'Bot Token', placeholder: '123456:ABC-DEF...' },
-      { key: 'webhook_url', label: 'Webhook URL (可选)', placeholder: 'https://your-server.com/webhook' },
+      { key: 'token', labelKey: 'botToken', example: '123456:ABC-DEF...' },
+      { key: 'webhook_url', labelKey: 'optionalWebhook', example: 'https://your-server.com/webhook' },
     ],
   },
   {
     key: 'feishu',
-    label: '飞书',
     color: 'text-[#3370FF]',
     bgColor: 'bg-[#3370FF]/5',
     borderColor: 'border-[#3370FF]/20',
     accentColor: '#3370FF',
     lightBg: 'bg-[#3370FF]/10',
     fields: [
-      { key: 'webhook_url', label: 'Webhook URL', placeholder: 'https://open.feishu.cn/open-apis/bot/v2/hook/...' },
-      { key: 'token', label: 'Token (可选)', placeholder: 'Verification token' },
+      { key: 'webhook_url', labelKey: 'webhook', example: 'https://open.feishu.cn/open-apis/bot/v2/hook/...' },
+      { key: 'token', labelKey: 'optionalToken', placeholderKey: 'verificationToken' },
     ],
   },
   {
     key: 'wechat',
-    label: '微信',
     color: 'text-[#07C160]',
     bgColor: 'bg-[#07C160]/5',
     borderColor: 'border-[#07C160]/20',
     accentColor: '#07C160',
     lightBg: 'bg-[#07C160]/10',
     fields: [
-      { key: 'webhook_url', label: 'Webhook URL', placeholder: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...' },
-      { key: 'token', label: 'Token (可选)', placeholder: 'CorpSecret / Token' },
+      { key: 'webhook_url', labelKey: 'webhook', example: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...' },
+      { key: 'token', labelKey: 'optionalToken', placeholderKey: 'corpSecret' },
     ],
   },
   {
     key: 'dingtalk',
-    label: '钉钉',
     color: 'text-[#0089FF]',
     bgColor: 'bg-[#0089FF]/5',
     borderColor: 'border-[#0089FF]/20',
     accentColor: '#0089FF',
     lightBg: 'bg-[#0089FF]/10',
     fields: [
-      { key: 'webhook_url', label: 'Webhook URL', placeholder: 'https://oapi.dingtalk.com/robot/send?access_token=...' },
-      { key: 'token', label: 'Token (可选)', placeholder: 'Access Token / Secret' },
+      { key: 'webhook_url', labelKey: 'webhook', example: 'https://oapi.dingtalk.com/robot/send?access_token=...' },
+      { key: 'token', labelKey: 'optionalToken', placeholderKey: 'accessToken' },
     ],
   },
   {
     key: 'lark_bridge',
-    label: '飞书 Bridge',
     color: 'text-[#3370FF]',
     bgColor: 'bg-[#3370FF]/5',
     borderColor: 'border-[#3370FF]/20',
@@ -115,28 +110,28 @@ const PLATFORMS: PlatformMeta[] = [
 
 const STATUS_CONFIG: Record<string, { label: string; color: string; bg: string; border: string; icon: React.ReactNode }> = {
   connected: {
-    label: '已连接',
+    label: 'customize.connected',
     color: 'text-green-500',
     bg: 'bg-green-500/10',
     border: 'border-green-500/20',
     icon: <CheckCircle2 size={12} />,
   },
   connecting: {
-    label: '连接中',
+    label: 'imIntegration.connecting',
     color: 'text-amber-500',
     bg: 'bg-amber-500/10',
     border: 'border-amber-500/20',
     icon: <Loader2 size={12} className="animate-spin" />,
   },
   disconnected: {
-    label: '已断开',
+    label: 'mcp.disconnected',
     color: 'text-deepseek-textSecondary',
     bg: 'bg-deepseek-hover',
     border: 'border-deepseek-border',
     icon: <Unlink size={12} />,
   },
   error: {
-    label: '连接错误',
+    label: 'imIntegration.connectionError',
     color: 'text-red-500',
     bg: 'bg-red-500/10',
     border: 'border-red-500/20',
@@ -144,33 +139,22 @@ const STATUS_CONFIG: Record<string, { label: string; color: string; bg: string; 
   },
 };
 
-const PERMISSION_MODE_CONFIG: Record<ImPermissionMode, { label: string; desc: string; icon: React.ReactNode }> = {
-  open: {
-    label: '开放模式',
-    desc: '任何人都可以使用',
-    icon: <Unlock size={14} />,
-  },
-  whitelist: {
-    label: '白名单',
-    desc: '仅允许指定用户',
-    icon: <Shield size={14} />,
-  },
-  pairing_code: {
-    label: '配对码',
-    desc: '需要配对码验证',
-    icon: <KeyRound size={14} />,
-  },
+const PERMISSION_ICONS: Record<ImPermissionMode, React.ReactNode> = {
+  open: <Unlock size={14} />,
+  whitelist: <Shield size={14} />,
+  pairing_code: <KeyRound size={14} />,
 };
 
-const TAB_CONFIG: Record<PanelTab, { label: string; icon: React.ReactNode }> = {
-  config: { label: '配置', icon: <Settings size={13} /> },
-  stats: { label: '统计', icon: <BarChart3 size={13} /> },
-  permissions: { label: '权限', icon: <Shield size={13} /> },
-  logs: { label: '日志', icon: <FileText size={13} /> },
+const TAB_ICONS: Record<PanelTab, React.ReactNode> = {
+  config: <Settings size={13} />,
+  stats: <BarChart3 size={13} />,
+  permissions: <Shield size={13} />,
+  logs: <FileText size={13} />,
 };
 
 const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
+  const platformName = (key: PlatformKey) => key === 'telegram' ? 'Telegram' : t(`imIntegration.platform.${key}`);
   const [connections, setConnections] = useState<ImConnectionInfo[]>([]);
   const [connectionStatuses, setConnectionStatuses] = useState<Record<string, ImConnectionStatus>>({});
   const [messageStats, setMessageStats] = useState<Record<string, ImMessageStats>>({});
@@ -222,7 +206,8 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
     loadCredentials();
   }, []);
   const [copied, setCopied] = useState<Record<string, boolean>>({});
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ key: string; platform?: PlatformKey; detail?: string } | null>(null);
+  const errorMessage = error && t(`imIntegration.errors.${error.key}`, error.platform ? { platform: platformName(error.platform) } : undefined);
   const [showAllLogs, setShowAllLogs] = useState<Record<string, boolean>>({});
   const pollingRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -247,7 +232,7 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
       await new Promise(r => setTimeout(r, 3000));
       await loadBridgeStatus();
     } catch (e: unknown) {
-      setError(`Bridge start failed: ${e?.toString() || 'Unknown error'}`);
+      setError({ key: 'bridgeStart', detail: e?.toString() });
     } finally {
       setBridgeActionLoading(false);
     }
@@ -261,7 +246,7 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
       await new Promise(r => setTimeout(r, 2000));
       await loadBridgeStatus();
     } catch (e: unknown) {
-      setError(`Bridge stop failed: ${e?.toString() || 'Unknown error'}`);
+      setError({ key: 'bridgeStop', detail: e?.toString() });
     } finally {
       setBridgeActionLoading(false);
     }
@@ -302,7 +287,7 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
       // Timeout after 10 minutes
       setTimeout(() => { clearInterval(poll); setQrAuthStatus('failed'); }, 600000);
     } catch (e: unknown) {
-      setError(`Auth failed: ${e?.toString() || 'Unknown error'}`);
+      setError({ key: 'auth', detail: e?.toString() });
       setQrAuthStatus('failed');
     } finally {
       setQrAuthLoading(false);
@@ -439,7 +424,7 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
       await loadConnections();
       await loadConnectionStatuses();
     } catch (e: unknown) {
-      setError(`${platform}: ${e?.toString() || '连接失败'}`);
+      setError({ key: 'connect', platform, detail: e?.toString() });
     } finally {
       setLoading(prev => ({ ...prev, [platform]: false }));
     }
@@ -453,7 +438,7 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
       await loadConnections();
       await loadConnectionStatuses();
     } catch (e: unknown) {
-      setError(`${platform}: ${e?.toString() || '断开失败'}`);
+      setError({ key: 'disconnect', platform, detail: e?.toString() });
     } finally {
       setLoading(prev => ({ ...prev, [platform]: false }));
     }
@@ -471,7 +456,7 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
         [platform]: { chatId: prev[platform].chatId, message: '' },
       }));
     } catch (e: unknown) {
-      setError(`${platform}: ${e?.toString() || '发送失败'}`);
+      setError({ key: 'send', platform, detail: e?.toString() });
     } finally {
       setSending(prev => ({ ...prev, [platform]: false }));
     }
@@ -496,7 +481,8 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
         }
         const res = await startImChannelLogin('wechat');
         if (res.status !== 'ok') {
-          throw new Error(res.message || '启动微信扫码登录失败');
+          setError({ key: 'wechatLogin', detail: res.message });
+          return;
         }
         const st = res.auth_state ?? null;
         setWechatLoginState(st);
@@ -531,7 +517,7 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
               if (cur.state === 'connected') {
                 setError(null);
               } else if (cur.state === 'error') {
-                setError(`wechat: ${cur.message}`);
+                setError({ key: 'wechatLogin', detail: cur.message });
               }
             }
           } catch {
@@ -543,7 +529,7 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
       const result = await imAPI.generateQrCode(platform);
       setQrCodeUrl(prev => ({ ...prev, [platform]: result.qr_url }));
     } catch (e: unknown) {
-      setError(`${platform}: ${e?.toString() || '生成二维码失败'}`);
+      setError({ key: 'qr', platform, detail: e?.toString() });
     } finally {
       setLoading(prev => ({ ...prev, [`${platform}_qr`]: false }));
     }
@@ -555,7 +541,7 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
       await imAPI.setPermissionMode(platform, mode);
       setPermissionModes(prev => ({ ...prev, [platform]: mode }));
     } catch (e: unknown) {
-      setError(`${platform}: ${e?.toString() || '设置权限模式失败'}`);
+      setError({ key: 'permissions', platform, detail: e?.toString() });
     } finally {
       setLoading(prev => ({ ...prev, [`${platform}_perm`]: false }));
     }
@@ -567,7 +553,7 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
       const result = await imAPI.generatePairingCode(platform, 'current_user');
       setPairingCode(prev => ({ ...prev, [platform]: result.code }));
     } catch (e: unknown) {
-      setError(`${platform}: ${e?.toString() || '生成配对码失败'}`);
+      setError({ key: 'pairingCode', platform, detail: e?.toString() });
     } finally {
       setLoading(prev => ({ ...prev, [`${platform}_pair`]: false }));
     }
@@ -579,7 +565,7 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
       await imAPI.approvePairingRequest(platform, userId);
       await loadPairingRequests();
     } catch (e: unknown) {
-      setError(`${platform}: ${e?.toString() || '批准请求失败'}`);
+      setError({ key: 'approve', platform, detail: e?.toString() });
     } finally {
       setLoading(prev => ({ ...prev, [`${platform}_approve_${userId}`]: false }));
     }
@@ -591,7 +577,7 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
       await imAPI.rejectPairingRequest(platform, userId);
       await loadPairingRequests();
     } catch (e: unknown) {
-      setError(`${platform}: ${e?.toString() || '拒绝请求失败'}`);
+      setError({ key: 'reject', platform, detail: e?.toString() });
     } finally {
       setLoading(prev => ({ ...prev, [`${platform}_reject_${userId}`]: false }));
     }
@@ -640,7 +626,7 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
             : 'bg-deepseek-hover text-deepseek-textSecondary border-deepseek-border'
         }`}>
           {running ? <CheckCircle2 size={12} /> : <Unlink size={12} />}
-          {running ? '已连接' : '未运行'}
+          {running ? t('customize.connected') : t('imIntegration.notRunning')}
         </span>
       );
     }
@@ -651,7 +637,7 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
     return (
       <span className={`flex items-center gap-1 text-[11px] font-medium px-2 py-0.5 rounded-full ${config.bg} ${config.color} ${config.border} border`}>
         {config.icon}
-        {config.label}
+        {t(config.label)}
       </span>
     );
   };
@@ -675,7 +661,7 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
             }`}
           >
             <QrCode size={12} />
-            扫码接入
+            {t('imIntegration.qrSetup')}
           </button>
           <button
             onClick={() => setMode(platformKey, 'manual')}
@@ -686,7 +672,7 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
             }`}
           >
             <KeyRound size={12} />
-            手动配置
+            {t('imIntegration.manualSetup')}
           </button>
         </div>
 
@@ -699,7 +685,7 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
                     {qrCodeSvg[platformKey] ? (
                       <img
                         src={qrCodeSvg[platformKey]}
-                        alt={`${platformMeta.label} QR`}
+                        alt={t('imIntegration.qrAlt', { platform: platformName(platformKey) })}
                         className="w-full h-full object-contain"
                       />
                     ) : (
@@ -713,24 +699,24 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
               ) : (
                 <div className="w-40 h-40 rounded-xl border-2 border-dashed border-deepseek-border bg-deepseek-hover flex flex-col items-center justify-center gap-2">
                   <QrCode size={32} className="text-deepseek-textSecondary/40" />
-                  <span className="text-[10px] text-deepseek-textSecondary">点击生成二维码</span>
+                  <span className="text-[10px] text-deepseek-textSecondary">{t('imIntegration.qrEmpty')}</span>
                 </div>
               )}
               <button
                 onClick={() => handleGenerateQr(platformKey)}
                 disabled={qrLoading}
-                className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-deepseek-hover border border-deepseek-border text-deepseek-text text-[11px] font-medium hover:bg-deepseek-btnHover transition-colors disabled:opacity-50"
+                className="btn btn-secondary gap-1.5 text-[11px]"
               >
                 {qrLoading ? <Loader2 size={12} className="animate-spin" /> : <RefreshCw size={12} />}
-                生成二维码
+                {t('imIntegration.generateQr')}
               </button>
               {qrCodeUrl[platformKey] && (
                 <p className="text-[10px] text-deepseek-textSecondary text-center">
                   {platformKey === 'wechat' && wechatLoginState?.state === 'qr_scanned'
-                    ? '已扫码，请在手机微信上点击确认登录…'
+                    ? t('imIntegration.confirmWechat')
                     : platformKey === 'wechat' && wechatLoginState?.state === 'connected'
-                      ? `✅ 已连接账号：${wechatLoginState.display_name || wechatLoginState.account_id}`
-                      : `请使用${platformMeta.label}扫描二维码完成授权`}
+                      ? t('imIntegration.connectedAccount', { name: wechatLoginState.display_name || wechatLoginState.account_id })
+                      : t('imIntegration.scanWith', { platform: platformName(platformKey) })}
                 </p>
               )}
               {platformKey === 'wechat' && wechatLoginState?.state === 'connected' && (
@@ -740,9 +726,9 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
                     setQrCodeSvg(prev => { const n = { ...prev }; delete n.wechat; return n; });
                     setQrCodeUrl(prev => { const n = { ...prev }; delete n.wechat; return n; });
                   })}
-                  className="text-[10px] text-red-400 hover:underline"
+                  className="btn btn-secondary text-[10px]"
                 >
-                  断开微信连接
+                  {t('imIntegration.disconnectWechat')}
                 </button>
               )}
               {platformKey === 'wechat' && wechatPollRef.current !== null && (
@@ -755,9 +741,9 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
                     void cancelImChannelLogin('wechat');
                     setWechatLoginState({ state: 'disconnected' });
                   }}
-                  className="text-[10px] text-deepseek-textSecondary hover:underline"
+                  className="btn btn-secondary text-[10px]"
                 >
-                  取消扫码
+                  {t('imIntegration.cancelScan')}
                 </button>
               )}
             </div>
@@ -766,16 +752,17 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
           <div className="space-y-2.5">
             {platformMeta.fields.map((field: PlatformField) => (
               <div key={field.key}>
-                <label className="block text-[11px] font-medium text-deepseek-textSecondary mb-1.5">
-                  {field.label}
+                <label htmlFor={`im-${platformKey}-${field.key}`} className="block text-[11px] font-medium text-deepseek-textSecondary mb-1.5">
+                  {t(`imIntegration.fields.${field.labelKey}`)}
                 </label>
                 <input
+                  id={`im-${platformKey}-${field.key}`}
                   type={field.type || 'text'}
                   value={configForms[platformKey][field.key] || ''}
                   onChange={e => handleConfigChange(platformKey, field.key, e.target.value)}
-                  placeholder={field.placeholder}
+                  placeholder={field.placeholderKey ? t(`imIntegration.fields.${field.placeholderKey}`) : field.example}
                   disabled={connected}
-                  className="w-full px-3 py-2 rounded-lg bg-deepseek-bg border border-deepseek-border text-[12px] text-deepseek-text placeholder:text-deepseek-textSecondary/40 focus:outline-none focus:border-blue-500/50 disabled:opacity-50 transition-colors"
+                  className="field-control w-full text-[12px]"
                 />
               </div>
             ))}
@@ -785,19 +772,19 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
                 <button
                   onClick={() => handleDisconnect(platformKey)}
                   disabled={isLoading}
-                  className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-red-500/10 border border-red-500/20 text-red-400 text-[12px] font-medium hover:bg-red-500/20 transition-colors disabled:opacity-50"
+                  className="btn btn-secondary gap-1.5 text-[12px]"
                 >
                   <Unlink size={12} />
-                  断开连接
+                  {t('customize.disconnect')}
                 </button>
               ) : (
                 <button
                   onClick={() => handleConnect(platformKey)}
                   disabled={isLoading}
-                  className="flex items-center gap-1.5 px-3 py-2 rounded-lg bg-blue-500/10 border border-blue-500/20 text-blue-400 text-[12px] font-medium hover:bg-blue-500/20 transition-colors disabled:opacity-50"
+                  className="btn btn-primary gap-1.5 text-[12px]"
                 >
                   <Link2 size={12} />
-                  连接
+                  {t('customize.connect')}
                 </button>
               )}
             </div>
@@ -806,21 +793,23 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
 
         {connected && (
           <div className="space-y-2.5 pt-2 border-t border-deepseek-border/30">
-            <div className="text-[11px] font-medium text-deepseek-textSecondary mb-1">发送消息</div>
+            <div className="text-[11px] font-medium text-deepseek-textSecondary mb-1">{t('imIntegration.sendMessage')}</div>
             <input
               type="text"
               value={sendForms[platformKey].chatId}
               onChange={e => handleSendFormChange(platformKey, 'chatId', e.target.value)}
-              placeholder="Chat ID"
-              className="w-full px-3 py-2 rounded-lg bg-deepseek-bg border border-deepseek-border text-[12px] text-deepseek-text placeholder:text-deepseek-textSecondary/40 focus:outline-none focus:border-blue-500/50 transition-colors"
+              placeholder={t('imIntegration.fields.chatId')}
+              aria-label={t('imIntegration.fields.chatId')}
+              className="field-control w-full text-[12px]"
             />
             <div className="flex gap-2">
               <input
                 type="text"
                 value={sendForms[platformKey].message}
                 onChange={e => handleSendFormChange(platformKey, 'message', e.target.value)}
-                placeholder="输入消息内容..."
-                className="flex-1 px-3 py-2 rounded-lg bg-deepseek-bg border border-deepseek-border text-[12px] text-deepseek-text placeholder:text-deepseek-textSecondary/40 focus:outline-none focus:border-blue-500/50 transition-colors"
+                placeholder={t('imIntegration.fields.message')}
+                aria-label={t('imIntegration.fields.message')}
+                className="field-control flex-1 text-[12px]"
                 onKeyDown={e => {
                   if (e.key === 'Enter' && !e.shiftKey) {
                     e.preventDefault();
@@ -831,7 +820,8 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
               <button
                 onClick={() => handleSendMessage(platformKey)}
                 disabled={sending[platformKey] || !sendForms[platformKey].chatId.trim() || !sendForms[platformKey].message.trim()}
-                className="flex items-center justify-center w-9 h-9 rounded-lg bg-blue-500/10 border border-blue-500/20 text-blue-400 hover:bg-blue-500/20 transition-colors disabled:opacity-50"
+                aria-label={t('imIntegration.sendMessage')}
+                className="btn btn-primary w-9 h-9"
               >
                 {sending[platformKey] ? <Loader2 size={14} className="animate-spin" /> : <Send size={14} />}
               </button>
@@ -852,14 +842,14 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
           <div className={`rounded-lg border ${platformMeta.borderColor} ${platformMeta.bgColor} p-3`}>
             <div className="flex items-center gap-1.5 mb-1.5">
               <MessageSquare size={12} className={platformMeta.color} />
-              <span className="text-[10px] text-deepseek-textSecondary font-medium">今日消息</span>
+              <span className="text-[10px] text-deepseek-textSecondary font-medium">{t('adminPages.dashboard.messages')}</span>
             </div>
             <span className="text-[20px] font-bold text-deepseek-text">{stats?.today_messages ?? 0}</span>
           </div>
           <div className={`rounded-lg border ${platformMeta.borderColor} ${platformMeta.bgColor} p-3`}>
             <div className="flex items-center gap-1.5 mb-1.5">
               <Users size={12} className={platformMeta.color} />
-              <span className="text-[10px] text-deepseek-textSecondary font-medium">活跃用户</span>
+              <span className="text-[10px] text-deepseek-textSecondary font-medium">{t('adminPages.dashboard.activeUsers')}</span>
             </div>
             <span className="text-[20px] font-bold text-deepseek-text">{stats?.active_users ?? 0}</span>
           </div>
@@ -868,14 +858,14 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-1.5">
               <BarChart3 size={12} className={platformMeta.color} />
-              <span className="text-[10px] text-deepseek-textSecondary font-medium">总消息数</span>
+              <span className="text-[10px] text-deepseek-textSecondary font-medium">{t('imIntegration.totalMessages')}</span>
             </div>
             <span className="text-[16px] font-semibold text-deepseek-text">{stats?.total_messages ?? 0}</span>
           </div>
         </div>
         {stats?.updated_at && (
           <p className="text-[10px] text-deepseek-textSecondary/60 text-right">
-            更新于 {new Date(stats.updated_at).toLocaleTimeString()}
+            {t('imIntegration.updatedAt', { time: new Date(stats.updated_at).toLocaleTimeString(locale) })}
           </p>
         )}
       </div>
@@ -893,10 +883,9 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
     return (
       <div className="space-y-3 animate-fade-in">
         <div className="space-y-1.5">
-          <label className="text-[11px] font-medium text-deepseek-textSecondary">权限模式</label>
+          <label className="text-[11px] font-medium text-deepseek-textSecondary">{t('imIntegration.access.mode')}</label>
           <div className="space-y-1.5">
-            {(Object.keys(PERMISSION_MODE_CONFIG) as ImPermissionMode[]).map(mode => {
-              const config = PERMISSION_MODE_CONFIG[mode];
+            {(Object.keys(PERMISSION_ICONS) as ImPermissionMode[]).map(mode => {
               const isActive = currentMode === mode;
               return (
                 <button
@@ -910,13 +899,13 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
                   }`}
                 >
                   <div className={`${isActive ? platformMeta.color : 'text-deepseek-textSecondary'}`}>
-                    {config.icon}
+                    {PERMISSION_ICONS[mode]}
                   </div>
                   <div className="flex-1 min-w-0">
                     <div className={`text-[12px] font-medium ${isActive ? 'text-deepseek-text' : 'text-deepseek-textSecondary'}`}>
-                      {config.label}
+                      {t(`imIntegration.access.${mode}.label`)}
                     </div>
-                    <div className="text-[10px] text-deepseek-textSecondary/70">{config.desc}</div>
+                    <div className="text-[10px] text-deepseek-textSecondary/70">{t(`imIntegration.access.${mode}.description`)}</div>
                   </div>
                   {isActive && <CheckCircle2 size={14} className={platformMeta.color} />}
                 </button>
@@ -928,14 +917,14 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
         {currentMode === 'pairing_code' && (
           <div className="space-y-2 pt-2 border-t border-deepseek-border/30">
             <div className="flex items-center justify-between">
-              <label className="text-[11px] font-medium text-deepseek-textSecondary">配对码</label>
+              <label className="text-[11px] font-medium text-deepseek-textSecondary">{t('imIntegration.access.pairing_code.label')}</label>
               <button
                 onClick={() => handleGeneratePairingCode(platformKey)}
                 disabled={pairLoading}
-                className="flex items-center gap-1 px-2 py-1 rounded-md bg-deepseek-hover border border-deepseek-border text-deepseek-text text-[10px] hover:bg-deepseek-btnHover transition-colors disabled:opacity-50"
+                className="btn btn-secondary gap-1 text-[10px]"
               >
                 {pairLoading ? <Loader2 size={10} className="animate-spin" /> : <RefreshCw size={10} />}
-                生成
+                {t('imIntegration.generatePairing')}
               </button>
             </div>
             {code && (
@@ -945,7 +934,8 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
                 </div>
                 <button
                   onClick={() => copyToClipboard(code, `${platformKey}_pair`)}
-                  className="p-2 rounded-lg bg-deepseek-hover border border-deepseek-border text-deepseek-textSecondary hover:text-deepseek-text transition-colors"
+                  aria-label={t('imIntegration.copyPairing')}
+                  className="btn btn-secondary p-2"
                 >
                   {copied[`${platformKey}_pair`] ? <Check size={14} className="text-green-500" /> : <Copy size={14} />}
                 </button>
@@ -957,7 +947,7 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
         {requests.length > 0 && (
           <div className="space-y-2 pt-2 border-t border-deepseek-border/30">
             <div className="flex items-center justify-between">
-              <label className="text-[11px] font-medium text-deepseek-textSecondary">待审核请求</label>
+              <label className="text-[11px] font-medium text-deepseek-textSecondary">{t('imIntegration.pendingRequests')}</label>
               <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-amber-500/10 text-amber-500 font-medium">
                 {requests.length}
               </span>
@@ -971,21 +961,23 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
                   <div className="flex-1 min-w-0">
                     <div className="text-[11px] font-medium text-deepseek-text truncate">{req.user_name || req.user_id}</div>
                     <div className="text-[9px] text-deepseek-textSecondary/60">
-                      {new Date(req.created_at).toLocaleString()}
+                      {new Date(req.created_at).toLocaleString(locale)}
                     </div>
                   </div>
                   <div className="flex items-center gap-1">
                     <button
                       onClick={() => handleApproveRequest(platformKey, req.user_id)}
                       disabled={loading[`${platformKey}_approve_${req.user_id}`]}
-                      className="p-1 rounded-md bg-green-500/10 text-green-500 hover:bg-green-500/20 transition-colors disabled:opacity-50"
+                      aria-label={t('imIntegration.approveRequest', { name: req.user_name || req.user_id })}
+                      className="btn btn-primary p-1"
                     >
                       {loading[`${platformKey}_approve_${req.user_id}`] ? <Loader2 size={12} className="animate-spin" /> : <UserCheck size={12} />}
                     </button>
                     <button
                       onClick={() => handleRejectRequest(platformKey, req.user_id)}
                       disabled={loading[`${platformKey}_reject_${req.user_id}`]}
-                      className="p-1 rounded-md bg-red-500/10 text-red-500 hover:bg-red-500/20 transition-colors disabled:opacity-50"
+                      aria-label={t('imIntegration.rejectRequest', { name: req.user_name || req.user_id })}
+                      className="btn btn-secondary p-1"
                     >
                       {loading[`${platformKey}_reject_${req.user_id}`] ? <Loader2 size={12} className="animate-spin" /> : <UserX size={12} />}
                     </button>
@@ -1010,7 +1002,7 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
         {logs.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-6 gap-2">
             <CheckCircle2 size={24} className="text-green-500/40" />
-            <span className="text-[11px] text-deepseek-textSecondary">暂无错误日志</span>
+            <span className="text-[11px] text-deepseek-textSecondary">{t('imIntegration.logsEmpty')}</span>
           </div>
         ) : (
           <>
@@ -1025,7 +1017,7 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
                         <div className="text-[10px] text-deepseek-textSecondary/60 mt-0.5 line-clamp-2">{log.details}</div>
                       )}
                       <div className="text-[9px] text-deepseek-textSecondary/40 mt-1">
-                        {new Date(log.created_at).toLocaleString()}
+                        {new Date(log.created_at).toLocaleString(locale)}
                       </div>
                     </div>
                   </div>
@@ -1035,10 +1027,10 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
             {logs.length > 3 && (
               <button
                 onClick={() => setShowAllLogs(prev => ({ ...prev, [platformKey]: !prev[platformKey] }))}
-                className="w-full flex items-center justify-center gap-1 py-1.5 text-[10px] text-deepseek-textSecondary hover:text-deepseek-text transition-colors"
+                className="btn btn-secondary w-full gap-1 text-[10px]"
               >
                 {showAll ? <EyeOff size={10} /> : <Eye size={10} />}
-                {showAll ? '收起' : `查看全部 ${logs.length} 条`}
+                {showAll ? t('sidebar.showLess') : t('imIntegration.showAllLogs', { count: logs.length })}
               </button>
             )}
           </>
@@ -1058,21 +1050,22 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
               <path d="M8 13h5"/>
             </svg>
           </div>
-          <span className="text-[14px] font-medium text-deepseek-text">{t('sidebar.imIntegration')}</span>
+          <h2 className="text-[14px] font-medium text-deepseek-text">{t('imIntegration.title')}</h2>
         </div>
         <button
           onClick={onClose}
-          className="p-1.5 rounded-lg hover:bg-deepseek-hover text-deepseek-textSecondary hover:text-deepseek-text transition-colors"
+          aria-label={t('common.close')}
+          className="btn btn-secondary p-1.5"
         >
           <X size={16} />
         </button>
       </div>
 
       <div className="flex-1 overflow-y-auto p-4 space-y-3 sidebar-scroll">
-        {error && (
-          <div className="px-3 py-2.5 rounded-lg bg-red-500/10 border border-red-500/20 text-red-400 text-[12px] flex items-center justify-between animate-fade-in">
-            <span>{error}</span>
-            <button onClick={() => setError(null)} className="text-red-400 hover:text-red-300 p-0.5">
+        {errorMessage && (
+          <div role="alert" className="px-3 py-2.5 rounded-lg bg-red-500/10 border border-red-500/20 text-red-400 text-[12px] flex items-center justify-between animate-fade-in">
+            <span>{error?.detail ? t('imIntegration.errors.withDetail', { message: errorMessage, detail: error.detail }) : errorMessage}</span>
+            <button onClick={() => setError(null)} aria-label={t('sidebar.dismissError')} className="btn btn-secondary p-0.5">
               <X size={12} />
             </button>
           </div>
@@ -1088,6 +1081,8 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
           return (
             <div
               key={platform.key}
+              role="group"
+              aria-labelledby={`im-name-${platform.key}`}
               className={`rounded-xl border transition-all duration-300 overflow-hidden ${
                 connected
                   ? `${platform.borderColor} ${platform.bgColor}`
@@ -1101,7 +1096,7 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
                 <div className="flex items-center gap-3">
                   <PlatformIcon platform={platform.key} size={28} />
                   <div className="flex flex-col gap-0.5">
-                    <span className="text-[13px] font-semibold text-deepseek-text">{platform.label}</span>
+                    <span id={`im-name-${platform.key}`} className="text-[13px] font-semibold text-deepseek-text">{platformName(platform.key)}</span>
                     {renderStatusBadge(platform.key)}
                   </div>
                 </div>
@@ -1121,8 +1116,7 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
               >
                 <div className="px-4 pb-4 border-t border-deepseek-border/40">
                   <div className="flex gap-0.5 py-2 -mx-1 overflow-x-auto">
-                    {(Object.keys(TAB_CONFIG) as PanelTab[]).map(tab => {
-                      const tabConfig = TAB_CONFIG[tab];
+                    {(Object.keys(TAB_ICONS) as PanelTab[]).map(tab => {
                       const isActive = currentTab === tab;
                       return (
                         <button
@@ -1137,8 +1131,8 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
                               : 'text-deepseek-textSecondary hover:text-deepseek-text hover:bg-deepseek-hover'
                           }`}
                         >
-                          {tabConfig.icon}
-                          {tabConfig.label}
+                          {TAB_ICONS[tab]}
+                          {t(`imIntegration.tabs.${tab}`)}
                         </button>
                       );
                     })}
@@ -1151,7 +1145,7 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
                         {bridgeLoading ? (
                           <div className="flex items-center justify-center py-8 text-deepseek-textSecondary">
                             <Loader2 size={16} className="animate-spin mr-2" />
-                            <span className="text-[12px]">检测 bridge 中...</span>
+                            <span className="text-[12px]">{t('imIntegration.bridge.detecting')}</span>
                           </div>
                         ) : (
                           <>
@@ -1159,20 +1153,20 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
                             {credentialLoading ? (
                               <div className="flex items-center justify-center py-4 text-[12px] text-deepseek-textSecondary">
                                 <Loader2 size={14} className="animate-spin mr-2" />
-                                检测飞书凭证中...
+                                {t('imIntegration.bridge.checkingCredentials')}
                               </div>
                             ) : bridgeCredentials ? (
                               <div className="rounded-xl border border-green-500/20 bg-green-500/5 p-4 space-y-2">
                                 <div className="flex items-center gap-2">
                                   <CheckCircle2 size={16} className="text-green-500" />
-                                  <span className="text-[13px] font-semibold text-deepseek-text">飞书凭证已就绪</span>
+                                  <span className="text-[13px] font-semibold text-deepseek-text">{t('imIntegration.bridge.credentialsReady')}</span>
                                 </div>
                                 <div className="text-[11px] text-deepseek-textSecondary space-y-1">
-                                  <div>App ID: <span className="font-mono text-deepseek-text">{bridgeCredentials.app_id}</span></div>
-                                  <div>租户: {bridgeCredentials.tenant}</div>
+                                  <div><span className="font-mono text-deepseek-text">{t('imIntegration.bridge.credentialId', { id: bridgeCredentials.app_id })}</span></div>
+                                  <div>{t('imIntegration.bridge.tenant', { tenant: bridgeCredentials.tenant })}</div>
                                 </div>
                                 <button
-                                  className="flex items-center gap-1.5 px-4 py-2 bg-[#3370FF] text-white text-[12px] font-medium rounded-lg hover:bg-[#3370FF]/90 transition-colors"
+                                  className="btn btn-primary gap-1.5 text-[12px]"
                                   onClick={() => {
                                     imAPI.connectPlatform('feishu', {
                                       webhook_url: '',
@@ -1184,20 +1178,20 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
                                     }).then(() => {
                                       setFeishuConnected(true);
                                       loadConnectionStatuses();
-                                    }).catch((e: any) => setError(`连接失败: ${e?.toString() || '未知错误'}`));
+                                    }).catch((e: unknown) => setError({ key: 'connect', platform: 'feishu', detail: e?.toString() }));
                                   }}
                                 >
                                   <Send size={14} />
-                                  使用此凭证连接飞书
+                                  {t('imIntegration.bridge.connectCredentials')}
                                 </button>
                               </div>
                             ) : qrAuthStatus === 'scanning' ? (
                               <div className="flex flex-col items-center gap-3 py-6">
-                                <QrCode size={64} className="text-[#3370FF]" />
+                                <QrCode size={64} className="text-deepseek-text" />
                                 <span className="text-[12px] text-deepseek-textSecondary text-center max-w-[220px]">
                                   {qrAuthUrl
-                                    ? '在飞书 App 中打开此链接完成授权'
-                                    : '正在生成授权二维码...'}
+                                    ? t('imIntegration.bridge.openLink')
+                                    : t('imIntegration.bridge.generatingQr')}
                                 </span>
                                 {qrAuthUrl && (
                                   <div className="text-[10px] bg-deepseek-hover px-3 py-2 rounded-lg break-all text-deepseek-textSecondary font-mono text-center max-w-full">
@@ -1209,23 +1203,23 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
                             ) : qrAuthStatus === 'completed' ? (
                               <div className="rounded-xl border border-green-500/20 bg-green-500/5 p-4 text-center space-y-2">
                                 <CheckCircle2 size={24} className="text-green-500 mx-auto" />
-                                <span className="text-[13px] text-deepseek-text font-semibold">授权完成</span>
+                                <span className="text-[13px] text-deepseek-text font-semibold">{t('imIntegration.bridge.authorized')}</span>
                               </div>
                             ) : (
                               <div className="flex flex-col items-center gap-3 py-6">
                                 <span className="text-[12px] text-deepseek-textSecondary text-center">
-                                  未检测到飞书凭证
+                                  {t('imIntegration.bridge.noCredentials')}
                                 </span>
                                 <span className="text-[11px] text-deepseek-textSecondary/60 text-center max-w-[240px]">
-                                  需要先在飞书开放平台创建应用，或使用已有 bridge 的凭证
+                                  {t('imIntegration.bridge.credentialsHint')}
                                 </span>
                                 <button
                                   onClick={handleQrAuthStart}
                                   disabled={qrAuthLoading}
-                                  className="flex items-center gap-1.5 px-4 py-2 bg-[#3370FF] text-white text-[12px] font-medium rounded-lg hover:bg-[#3370FF]/90 transition-colors disabled:opacity-50"
+                                  className="btn btn-primary gap-1.5 text-[12px]"
                                 >
                                   <QrCode size={14} />
-                                  {qrAuthLoading ? '连接中...' : '扫码授权飞书'}
+                                  {qrAuthLoading ? t('imIntegration.connecting') : t('imIntegration.bridge.authorizeQr')}
                                 </button>
                               </div>
                             )}
@@ -1236,39 +1230,39 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
                                 <div className="flex items-center justify-between">
                                   <div className="flex items-center gap-2">
                                     <span className="w-2 h-2 rounded-full bg-green-500" />
-                                    <span className="text-[13px] font-semibold text-deepseek-text">{inst.bot_name || 'Lark Bridge'}</span>
+                                    <span className="text-[13px] font-semibold text-deepseek-text">{inst.bot_name || platformName('lark_bridge')}</span>
                                   </div>
                                   <span className="text-[10px] text-deepseek-textSecondary bg-deepseek-hover px-2 py-0.5 rounded-full">{inst.version || '-'}</span>
                                 </div>
                                 <div className="grid grid-cols-2 gap-2 text-[11px] text-deepseek-textSecondary">
-                                  <div><span className="opacity-60">PID</span><div className="font-mono text-deepseek-text">{inst.pid || '-'}</div></div>
-                                  <div><span className="opacity-60">App ID</span><div className="font-mono text-deepseek-text truncate">{inst.app_id || '-'}</div></div>
+                                  <div><span className="opacity-60">{t('imIntegration.bridge.processId')}</span><div className="font-mono text-deepseek-text">{inst.pid || '-'}</div></div>
+                                  <div><span className="opacity-60">{t('imIntegration.bridge.appId')}</span><div className="font-mono text-deepseek-text truncate">{inst.app_id || '-'}</div></div>
                                   <div>
-                                    <span className="opacity-60">状态</span>
+                                    <span className="opacity-60">{t('trace.status')}</span>
                                     <div className="flex items-center gap-1">
                                       <span className="w-1.5 h-1.5 rounded-full bg-green-500" />
-                                      <span className="text-green-500">运行中</span>
+                                      <span className="text-green-500">{t('sidebar.running')}</span>
                                     </div>
                                   </div>
-                                  <div><span className="opacity-60">启动</span><div className="text-deepseek-text">{inst.started_at ? new Date(inst.started_at).toLocaleString() : '-'}</div></div>
+                                  <div><span className="opacity-60">{t('trace.started')}</span><div className="text-deepseek-text">{inst.started_at ? new Date(inst.started_at).toLocaleString(locale) : '-'}</div></div>
                                 </div>
                                 <div className="flex gap-2 pt-1">
                                   <button onClick={() => handleBridgeStop(inst)} disabled={bridgeActionLoading}
-                                    className="flex items-center gap-1 px-3 py-1.5 text-[11px] text-red-400 border border-red-400/30 rounded-lg hover:bg-red-500/10 transition-colors disabled:opacity-50"
-                                  >{bridgeActionLoading ? <Loader2 size={12} className="animate-spin" /> : <Unlink size={12} />}停止</button>
+                                    className="btn btn-secondary gap-1 text-[11px]"
+                                  >{bridgeActionLoading ? <Loader2 size={12} className="animate-spin" /> : <Unlink size={12} />}{t('imIntegration.bridge.stop')}</button>
                                   <button onClick={loadBridgeStatus}
-                                    className="flex items-center gap-1 px-3 py-1.5 text-[11px] text-deepseek-textSecondary border border-deepseek-border rounded-lg hover:bg-deepseek-hover transition-colors"
-                                  ><RefreshCw size={12} />刷新</button>
+                                    className="btn btn-secondary gap-1 text-[11px]"
+                                  ><RefreshCw size={12} />{t('customize.refresh')}</button>
                                 </div>
                               </div>
                             )) : (
                               <div className="flex flex-col items-center gap-2 py-4 mt-2">
                                 <span className="text-[11px] text-deepseek-textSecondary">
-                                  (bridge 后台管理进程未运行)
+                                  {t('imIntegration.bridge.notStarted')}
                                 </span>
                                 <button onClick={handleBridgeStart} disabled={bridgeActionLoading}
-                                  className="text-[11px] text-blue-400 hover:underline"
-                                >启动 bridge</button>
+                                  className="btn btn-primary text-[11px]"
+                                >{t('imIntegration.bridge.start')}</button>
                               </div>
                             )}
                           </>
@@ -1291,11 +1285,11 @@ const IMIntegrationPanel: React.FC<IMIntegrationPanelProps> = ({ onClose }) => {
 
         <div className="mt-4 pt-3 border-t border-deepseek-border/50">
           <div className="text-[11px] text-deepseek-textSecondary/60 space-y-1.5">
-            <p className="font-medium text-deepseek-textSecondary/80">Webhook 接收地址：</p>
+            <p className="font-medium text-deepseek-textSecondary/80">{t('imIntegration.webhookAddress')}</p>
             <code className="block px-3 py-2 rounded-lg bg-deepseek-bg border border-deepseek-border text-[10px] text-deepseek-textSecondary break-all">
               http://127.0.0.1:{bridgePort}/api/im/webhook/&#123;platform&#125;
             </code>
-            <p className="mt-1">将此地址配置到对应 IM 平台的 Webhook 回调中即可接收消息。</p>
+            <p className="mt-1">{t('imIntegration.webhookHint')}</p>
           </div>
         </div>
       </div>

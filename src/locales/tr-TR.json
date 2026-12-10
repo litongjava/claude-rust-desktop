@@ -2910,5 +2910,105 @@
       "executing": "Yürütme",
       "synthesizing": "Sonuçları birleştirme"
     }
+  },
+  "imIntegration": {
+    "title": "Mesajlaşma entegrasyonu",
+    "platform": {
+      "feishu": "Feishu",
+      "wechat": "WeChat",
+      "dingtalk": "DingTalk",
+      "lark_bridge": "Lark Bridge"
+    },
+    "fields": {
+      "botToken": "Bot jetonu",
+      "optionalWebhook": "Web kancası URL'si (isteğe bağlı)",
+      "webhook": "Web kancası URL'si",
+      "optionalToken": "Jeton (isteğe bağlı)",
+      "verificationToken": "Doğrulama jetonu",
+      "corpSecret": "CorpSecret veya belirteç",
+      "accessToken": "Erişim belirtecine veya gizli bilgiye erişim",
+      "chatId": "Sohbet Kimliği",
+      "message": "Bir mesaj yaz"
+    },
+    "connecting": "Bağlanıyor…",
+    "connectionError": "Bağlantı hatası",
+    "notRunning": "Çalışmıyor",
+    "tabs": {
+      "config": "Yapılandırma",
+      "stats": "İstatistikler",
+      "permissions": "İzinler",
+      "logs": "Günlükler"
+    },
+    "access": {
+      "mode": "İzin modu",
+      "open": {
+        "label": "Açık erişim",
+        "description": "Botu herkes kullanabilir."
+      },
+      "whitelist": {
+        "label": "İzin verilenler listesi",
+        "description": "Botu yalnızca listedeki kullanıcılar kullanabilir."
+      },
+      "pairing_code": {
+        "label": "Eşleştirme kodu",
+        "description": "Kullanıcıların botu kullanabilmesi için bir eşleştirme koduna ihtiyacı vardır."
+      }
+    },
+    "qrSetup": "QR koduyla bağlanın",
+    "manualSetup": "Manuel kurulum",
+    "qrAlt": "{platform} için QR kodu",
+    "qrEmpty": "Bağlanmak için bir QR kodu oluşturun.",
+    "generateQr": "QR kodu oluştur",
+    "confirmWechat": "Kod tarandı. Telefonunuzda WeChat'te oturum açmayı onaylayın.",
+    "connectedAccount": "{name} olarak bağlandı",
+    "scanWith": "Bağlantıyı yetkilendirmek için bu kodu {platform} ile tarayın.",
+    "disconnectWechat": "WeChat'in bağlantısını kesin",
+    "cancelScan": "Taramayı iptal et",
+    "sendMessage": "Mesaj gönder",
+    "totalMessages": "Toplam mesaj",
+    "updatedAt": "{time} tarihinde güncellendi",
+    "generatePairing": "Eşleştirme kodu oluştur",
+    "copyPairing": "Eşleştirme kodunu kopyala",
+    "pendingRequests": "Bekleyen eşleştirme istekleri",
+    "approveRequest": "{name} adlı kişiden gelen isteği onayla",
+    "rejectRequest": "{name} adlı kişiden gelen isteği reddet",
+    "logsEmpty": "Hiçbir hata günlüğe kaydedilmedi. Bir bağlantının veya mesajın başarısız olup olmadığını buradan kontrol edin.",
+    "showAllLogs": "Tüm {count} girişleri göster",
+    "bridge": {
+      "detecting": "Çalışan bir köprü arıyorum…",
+      "checkingCredentials": "Feishu kimlik bilgileri kontrol ediliyor…",
+      "credentialsReady": "Feishu kimlik bilgileri hazır",
+      "credentialId": "Uygulama Kimliği: {id}",
+      "tenant": "Kiracı: {tenant}",
+      "connectCredentials": "Bu kimlik bilgileriyle Feishu'ya bağlanın",
+      "openLink": "Bağlantıyı yetkilendirmek için bu bağlantıyı Feishu'da açın.",
+      "generatingQr": "Yetkilendirme kodu oluşturuluyor…",
+      "authorized": "Yetkilendirme tamamlandı",
+      "noCredentials": "Feishu kimlik bilgileri bulunamadı",
+      "credentialsHint": "Feishu Açık Platformunda bir uygulama oluşturun veya mevcut bir köprünün kimlik bilgilerini kullanın.",
+      "authorizeQr": "Feishu'yu QR koduyla yetkilendirin",
+      "processId": "İşlem Kimliği",
+      "appId": "Uygulama kimliği",
+      "start": "Köprüyü başlat",
+      "stop": "Köprüyü durdur",
+      "notStarted": "Köprü çalışmıyor. Bağlantıyı yönetmek için başlatın."
+    },
+    "webhookAddress": "Web kancası geri çağırma URL'si",
+    "webhookHint": "Mesaj almak için bu URL'yi mesajlaşma platformunuzda webhook geri araması olarak ayarlayın.",
+    "errors": {
+      "bridgeStart": "Köprü başlatılamadı. Yapılandırmasını kontrol edip tekrar deneyin.",
+      "bridgeStop": "Köprü durdurulamadı. Durumunu yenileyin ve tekrar deneyin.",
+      "auth": "Feishu yetkilendirmesi başarısız oldu. Yeni bir kod almak için yetkilendirmeyi yeniden başlatın.",
+      "connect": "{platform}'ye bağlanılamadı. Kimlik bilgilerini kontrol edip tekrar deneyin.",
+      "disconnect": "{platform} ile bağlantı kurulamadı. Bağlantı durumunu kontrol edin ve tekrar deneyin.",
+      "send": "Mesaj {platform} adresine gönderilemedi. Sohbet kimliğini kontrol edin ve tekrar deneyin.",
+      "wechatLogin": "WeChat'te oturum açılamadı. Yeni bir QR kodu oluşturun ve tekrar tarayın.",
+      "qr": "{platform} için QR kodu oluşturulamadı. Tekrar oluşturmayı deneyin.",
+      "permissions": "{platform} izinleri değiştirilemedi. Modu tekrar seçin.",
+      "pairingCode": "{platform} için eşleştirme kodu oluşturulamadı. Tekrar oluşturmayı deneyin.",
+      "approve": "{platform} eşleştirme isteği onaylanamadı. Bekleyen istekleri kontrol edin ve tekrar deneyin.",
+      "reject": "{platform} eşleştirme isteği reddedilemedi. Bekleyen istekleri kontrol edin ve tekrar deneyin.",
+      "withDetail": "{message} Ayrıntılar: {detail}"
+    }
   }
 }

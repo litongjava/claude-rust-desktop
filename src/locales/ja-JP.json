@@ -2910,5 +2910,105 @@
       "executing": "実行中",
       "synthesizing": "結果の結合"
     }
+  },
+  "imIntegration": {
+    "title": "インスタントメッセージ連携",
+    "platform": {
+      "feishu": "Feishu",
+      "wechat": "WeChat",
+      "dingtalk": "DingTalk",
+      "lark_bridge": "Lark Bridge"
+    },
+    "fields": {
+      "botToken": "ボットトークン",
+      "optionalWebhook": "Webhook URL (オプション)",
+      "webhook": "Webhook URL",
+      "optionalToken": "トークン (オプション)",
+      "verificationToken": "検証トークン",
+      "corpSecret": "CorpSecret またはトークン",
+      "accessToken": "アクセストークンまたはシークレット",
+      "chatId": "チャットID",
+      "message": "メッセージを書く"
+    },
+    "connecting": "接続中…",
+    "connectionError": "接続エラー",
+    "notRunning": "稼働していない",
+    "tabs": {
+      "config": "構成",
+      "stats": "統計",
+      "permissions": "権限",
+      "logs": "ログ"
+    },
+    "access": {
+      "mode": "許可モード",
+      "open": {
+        "label": "オープンアクセス",
+        "description": "誰でもボットを使用できます。"
+      },
+      "whitelist": {
+        "label": "ホワイトリスト",
+        "description": "リストにあるユーザーのみがボットを使用できます。"
+      },
+      "pairing_code": {
+        "label": "ペアリングコード",
+        "description": "ユーザーがボットを使用するにはペアリング コードが必要です。"
+      }
+    },
+    "qrSetup": "QRコードで接続する",
+    "manualSetup": "手動セットアップ",
+    "qrAlt": "{platform} の QR コード",
+    "qrEmpty": "QRコードを生成して接続します。",
+    "generateQr": "QRコードを生成する",
+    "confirmWechat": "コードがスキャンされました。携帯電話で WeChat へのサインインを確認します。",
+    "connectedAccount": "{name} として接続されています",
+    "scanWith": "{platform} を使用してこのコードをスキャンして、接続を承認します。",
+    "disconnectWechat": "WeChatを切断する",
+    "cancelScan": "スキャンのキャンセル",
+    "sendMessage": "メッセージを送信する",
+    "totalMessages": "総メッセージ数",
+    "updatedAt": "{time} に更新されました",
+    "generatePairing": "ペアリングコードを生成する",
+    "copyPairing": "ペアリングコードをコピーする",
+    "pendingRequests": "保留中のペアリング要求",
+    "approveRequest": "{name} からのリクエストを承認します",
+    "rejectRequest": "{name} からのリクエストを拒否します",
+    "logsEmpty": "エラーは記録されません。接続またはメッセージが失敗した場合は、ここを確認してください。",
+    "showAllLogs": "すべての {count} エントリを表示",
+    "bridge": {
+      "detecting": "ランニングブリッジを探して…",
+      "checkingCredentials": "フェイシュの認証情報を確認しています…",
+      "credentialsReady": "フェイシュの認証情報の準備が完了しました",
+      "credentialId": "アプリID: {id}",
+      "tenant": "テナント: {tenant}",
+      "connectCredentials": "これらの認証情報を使用して Feishu に接続します",
+      "openLink": "Feishu でこのリンクを開いて接続を承認します。",
+      "generatingQr": "認証コードを生成しています…",
+      "authorized": "認証が完了しました",
+      "noCredentials": "フェイシュの認証情報が見つかりません",
+      "credentialsHint": "Feishu Open Platform でアプリを作成するか、既存のブリッジの認証情報を使用します。",
+      "authorizeQr": "QRコードでフェイシュを認証する",
+      "processId": "プロセスID",
+      "appId": "アプリID",
+      "start": "スタートブリッジ",
+      "stop": "ストップブリッジ",
+      "notStarted": "橋は走っていません。接続を管理するために起動します。"
+    },
+    "webhookAddress": "Webhook コールバック URL",
+    "webhookHint": "メッセージを受信するには、この URL をメッセージング プラットフォームの Webhook コールバックとして設定します。",
+    "errors": {
+      "bridgeStart": "橋を起動できませんでした。構成を確認して、再試行してください。",
+      "bridgeStop": "橋は止まらなかった。ステータスを更新して再試行してください。",
+      "auth": "フェイシュの認証に失敗しました。新しいコードを取得するには、認証を再度開始してください。",
+      "connect": "{platform} に接続できませんでした。資格情報を確認して、再試行してください。",
+      "disconnect": "{platform} から切断できませんでした。接続状況を確認して、もう一度お試しください。",
+      "send": "{platform} にメッセージを送信できませんでした。チャットIDを確認して再度お試しください。",
+      "wechatLogin": "WeChat にサインインできませんでした。新しい QR コードを生成し、再度スキャンします。",
+      "qr": "{platform} の QR コードを生成できませんでした。もう一度生成してみてください。",
+      "permissions": "{platform} の権限を変更できませんでした。再度モードを選択してください。",
+      "pairingCode": "{platform} のペアリング コードを生成できませんでした。もう一度生成してみてください。",
+      "approve": "{platform} ペアリング要求を承認できませんでした。保留中のリクエストを確認して、再試行してください。",
+      "reject": "{platform} ペアリング要求を拒否できませんでした。保留中のリクエストを確認して、再試行してください。",
+      "withDetail": "{message} 詳細: {detail}"
+    }
   }
 }

@@ -2910,5 +2910,105 @@
       "executing": "正在執行",
       "synthesizing": "正在匯總結果"
     }
+  },
+  "imIntegration": {
+    "approveRequest": "核准 {name} 的請求",
+    "rejectRequest": "拒絕 {name} 的請求",
+    "errors": {
+      "withDetail": "{message} 詳情：{detail}",
+      "bridgeStart": "無法啟動橋接服務。請檢查配置後重試。",
+      "bridgeStop": "無法停止橋接服務。請刷新狀態後重試。",
+      "auth": "飛書授權失敗。請重新授權以取得新二維碼。",
+      "connect": "無法連接{platform}。請檢查憑證後重試。",
+      "disconnect": "無法斷開與{platform}的連接。請檢查連線狀態後重試。",
+      "send": "無法將訊息傳送至{platform}。請檢查聊天 ID 後重試。",
+      "wechatLogin": "無法登入微信。請重新產生二維碼並掃碼。",
+      "qr": "無法產生{platform}二維碼。請重新生成。",
+      "permissions": "無法變更{platform}的權限。請重新選擇權限模式。",
+      "pairingCode": "無法產生{platform}配對碼。請重新生成。",
+      "approve": "無法批准{platform}配對請求。請檢查待審核請求後重試。",
+      "reject": "無法拒絕{platform}配對請求。請檢查待審核請求後重試。"
+    },
+    "title": "即時通訊整合",
+    "platform": {
+      "feishu": "飛書",
+      "wechat": "微信",
+      "dingtalk": "釘釘",
+      "lark_bridge": "飛書 Bridge"
+    },
+    "fields": {
+      "botToken": "機器人令牌",
+      "optionalWebhook": "Webhook URL（可選）",
+      "webhook": "Webhook URL",
+      "optionalToken": "令牌（可選）",
+      "verificationToken": "驗證令牌",
+      "corpSecret": "CorpSecret 或令牌",
+      "accessToken": "存取令牌或密鑰",
+      "chatId": "聊天 ID",
+      "message": "輸入訊息內容"
+    },
+    "connecting": "正在連線…",
+    "connectionError": "連接出錯",
+    "notRunning": "未運行",
+    "tabs": {
+      "config": "配置",
+      "stats": "統計",
+      "permissions": "權限",
+      "logs": "紀錄"
+    },
+    "access": {
+      "mode": "權限模式",
+      "open": {
+        "label": "開放訪問",
+        "description": "任何人都可以使用機器人。"
+      },
+      "whitelist": {
+        "label": "允許名單",
+        "description": "只有名單中的使用者可以使用機器人。"
+      },
+      "pairing_code": {
+        "label": "配對碼",
+        "description": "使用者需要配對碼才能使用機器人。"
+      }
+    },
+    "qrSetup": "掃碼連接",
+    "manualSetup": "手動配置",
+    "qrAlt": "{platform}授權二維碼",
+    "qrEmpty": "產生二維碼後即可掃碼連線。",
+    "generateQr": "產生二維碼",
+    "confirmWechat": "已掃碼。請在手機微信上確認登入。",
+    "connectedAccount": "已連線帳號：{name}",
+    "scanWith": "使用{platform}掃描此二維碼以授權連線。",
+    "disconnectWechat": "斷開微信連接",
+    "cancelScan": "取消掃碼",
+    "sendMessage": "發送訊息",
+    "totalMessages": "訊息總數",
+    "updatedAt": "更新於 {time}",
+    "generatePairing": "產生配對碼",
+    "copyPairing": "複製配對碼",
+    "pendingRequests": "待審核的配對請求",
+    "logsEmpty": "暫無錯誤日誌。如果連線或傳送訊息失敗，請在此查看。",
+    "showAllLogs": "查看全部 {count} 條日誌",
+    "bridge": {
+      "detecting": "正在尋找運行中的橋接服務…",
+      "checkingCredentials": "正在檢查飛書憑證…",
+      "credentialsReady": "飛書憑證已就緒",
+      "credentialId": "應用程式 ID：{id}",
+      "tenant": "租戶：{tenant}",
+      "connectCredentials": "使用這些憑證連接飛書",
+      "openLink": "在飛書中開啟此連結以授權連線。",
+      "generatingQr": "正在產生授權二維碼…",
+      "authorized": "授權完成",
+      "noCredentials": "未找到飛書憑證",
+      "credentialsHint": "在飛書開放平台創建應用，或使用已有橋接服務的憑證。",
+      "authorizeQr": "掃碼授權飛書",
+      "processId": "進程 ID",
+      "appId": "應用程式 ID",
+      "start": "啟動橋接服務",
+      "stop": "停止橋接服務",
+      "notStarted": "橋接服務未運作。啟動後即可管理連線。"
+    },
+    "webhookAddress": "Webhook 回呼位址",
+    "webhookHint": "將此位址設為即時通訊平台的 Webhook 回呼位址，即可接收訊息。"
   }
 }

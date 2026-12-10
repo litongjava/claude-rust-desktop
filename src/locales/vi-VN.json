@@ -2910,5 +2910,105 @@
       "executing": "Đang thực hiện",
       "synthesizing": "Kết hợp kết quả"
     }
+  },
+  "imIntegration": {
+    "title": "Tích hợp nhắn tin tức thời",
+    "platform": {
+      "feishu": "Feishu",
+      "wechat": "WeChat",
+      "dingtalk": "DingTalk",
+      "lark_bridge": "Lark Bridge"
+    },
+    "fields": {
+      "botToken": "Mã thông báo bot",
+      "optionalWebhook": "URL Webhook (tùy chọn)",
+      "webhook": "URL webhook",
+      "optionalToken": "Mã thông báo (tùy chọn)",
+      "verificationToken": "Mã thông báo xác minh",
+      "corpSecret": "CorpSecret hoặc mã thông báo",
+      "accessToken": "Mã thông báo truy cập hoặc bí mật",
+      "chatId": "ID trò chuyện",
+      "message": "Viết tin nhắn"
+    },
+    "connecting": "Đang kết nối…",
+    "connectionError": "Lỗi kết nối",
+    "notRunning": "Không chạy",
+    "tabs": {
+      "config": "Cấu hình",
+      "stats": "Thống kê",
+      "permissions": "Quyền",
+      "logs": "Nhật ký"
+    },
+    "access": {
+      "mode": "Chế độ cấp phép",
+      "open": {
+        "label": "Mở quyền truy cập",
+        "description": "Bất cứ ai cũng có thể sử dụng bot."
+      },
+      "whitelist": {
+        "label": "Danh sách cho phép",
+        "description": "Chỉ những người dùng trong danh sách mới có thể sử dụng bot."
+      },
+      "pairing_code": {
+        "label": "Mã ghép nối",
+        "description": "Người dùng cần có mã ghép nối để sử dụng bot."
+      }
+    },
+    "qrSetup": "Kết nối bằng mã QR",
+    "manualSetup": "Thiết lập thủ công",
+    "qrAlt": "Mã QR cho {platform}",
+    "qrEmpty": "Tạo mã QR để kết nối.",
+    "generateQr": "Tạo mã QR",
+    "confirmWechat": "Đã quét mã. Xác nhận đăng nhập WeChat trên điện thoại của bạn.",
+    "connectedAccount": "Đã kết nối với tên {name}",
+    "scanWith": "Quét mã này bằng {platform} để cho phép kết nối.",
+    "disconnectWechat": "Ngắt kết nối WeChat",
+    "cancelScan": "Hủy quét",
+    "sendMessage": "Gửi tin nhắn",
+    "totalMessages": "Tổng số tin nhắn",
+    "updatedAt": "Cập nhật lúc {time}",
+    "generatePairing": "Tạo mã ghép nối",
+    "copyPairing": "Sao chép mã ghép nối",
+    "pendingRequests": "Yêu cầu ghép nối đang chờ xử lý",
+    "approveRequest": "Phê duyệt yêu cầu từ {name}",
+    "rejectRequest": "Từ chối yêu cầu từ {name}",
+    "logsEmpty": "Không có lỗi nào được ghi lại. Kiểm tra ở đây nếu kết nối hoặc tin nhắn không thành công.",
+    "showAllLogs": "Hiển thị tất cả {count} mục",
+    "bridge": {
+      "detecting": "Đang tìm một cây cầu đang chạy…",
+      "checkingCredentials": "Đang kiểm tra thông tin xác thực của Feishu…",
+      "credentialsReady": "Thông tin đăng nhập Feishu đã sẵn sàng",
+      "credentialId": "ID ứng dụng: {id}",
+      "tenant": "Người thuê nhà: {tenant}",
+      "connectCredentials": "Kết nối với Feishu bằng những thông tin đăng nhập này",
+      "openLink": "Mở liên kết này trong Feishu để cho phép kết nối.",
+      "generatingQr": "Đang tạo mã ủy quyền…",
+      "authorized": "Ủy quyền hoàn tất",
+      "noCredentials": "Không tìm thấy thông tin đăng nhập Feishu",
+      "credentialsHint": "Tạo một ứng dụng trên Nền tảng mở Feishu hoặc sử dụng thông tin xác thực từ cây cầu hiện có.",
+      "authorizeQr": "Ủy quyền cho Feishu bằng mã QR",
+      "processId": "ID tiến trình",
+      "appId": "ID ứng dụng",
+      "start": "Cầu xuất phát",
+      "stop": "Cầu dừng",
+      "notStarted": "Cây cầu không chạy. Bắt đầu nó để quản lý kết nối."
+    },
+    "webhookAddress": "URL gọi lại Webhook",
+    "webhookHint": "Để nhận tin nhắn, hãy đặt URL này làm cuộc gọi lại webhook trên nền tảng nhắn tin của bạn.",
+    "errors": {
+      "bridgeStart": "Cây cầu không thể bắt đầu. Hãy kiểm tra cấu hình của nó và thử lại.",
+      "bridgeStop": "Cây cầu không thể dừng lại. Hãy làm mới trạng thái của nó và thử lại.",
+      "auth": "Ủy quyền Feishu không thành công. Bắt đầu ủy quyền lại để nhận mã mới.",
+      "connect": "Không thể kết nối với {platform}. Hãy kiểm tra thông tin xác thực và thử lại.",
+      "disconnect": "Không thể ngắt kết nối khỏi {platform}. Hãy kiểm tra trạng thái kết nối và thử lại.",
+      "send": "Không thể gửi tin nhắn tới {platform}. Hãy kiểm tra ID trò chuyện và thử lại.",
+      "wechatLogin": "Không thể đăng nhập vào WeChat. Tạo mã QR mới và quét lại.",
+      "qr": "Không thể tạo mã QR cho {platform}. Hãy thử tạo lại nó.",
+      "permissions": "Không thể thay đổi quyền cho {platform}. Chọn lại chế độ.",
+      "pairingCode": "Không thể tạo mã ghép nối cho {platform}. Hãy thử tạo lại nó.",
+      "approve": "Không thể phê duyệt yêu cầu ghép nối {platform}. Kiểm tra các yêu cầu đang chờ xử lý và thử lại.",
+      "reject": "Không thể từ chối yêu cầu ghép nối {platform}. Kiểm tra các yêu cầu đang chờ xử lý và thử lại.",
+      "withDetail": "{message} Chi tiết: {detail}"
+    }
   }
 }

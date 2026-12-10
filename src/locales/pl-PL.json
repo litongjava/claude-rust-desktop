@@ -2910,5 +2910,105 @@
       "executing": "Wykonywanie",
       "synthesizing": "Łączenie wyników"
     }
+  },
+  "imIntegration": {
+    "title": "Integracja z komunikatorami",
+    "platform": {
+      "feishu": "Feishu",
+      "wechat": "WeChat",
+      "dingtalk": "DingTalk",
+      "lark_bridge": "Lark Bridge"
+    },
+    "fields": {
+      "botToken": "Token bota",
+      "optionalWebhook": "Adres URL webhooka (opcjonalnie)",
+      "webhook": "Adres URL webhooka",
+      "optionalToken": "Token (opcjonalnie)",
+      "verificationToken": "Token weryfikacyjny",
+      "corpSecret": "CorpSecret lub token",
+      "accessToken": "Token dostępu lub sekret",
+      "chatId": "Identyfikator czatu",
+      "message": "Napisz wiadomość"
+    },
+    "connecting": "Złączony…",
+    "connectionError": "Błąd połączenia",
+    "notRunning": "Nie biegam",
+    "tabs": {
+      "config": "Konfiguracja",
+      "stats": "Statystyka",
+      "permissions": "Uprawnienia",
+      "logs": "Dzienniki"
+    },
+    "access": {
+      "mode": "Tryb uprawnień",
+      "open": {
+        "label": "Otwarty dostęp",
+        "description": "Każdy może korzystać z bota."
+      },
+      "whitelist": {
+        "label": "Lista dozwolonych",
+        "description": "Z bota mogą korzystać tylko użytkownicy znajdujący się na liście."
+      },
+      "pairing_code": {
+        "label": "Kod parowania",
+        "description": "Użytkownicy potrzebują kodu parującego, aby móc korzystać z bota."
+      }
+    },
+    "qrSetup": "Połącz się za pomocą kodu QR",
+    "manualSetup": "Konfiguracja ręczna",
+    "qrAlt": "Kod QR dla {platform}",
+    "qrEmpty": "Wygeneruj kod QR, aby się połączyć.",
+    "generateQr": "Wygeneruj kod QR",
+    "confirmWechat": "Kod zeskanowany. Potwierdź logowanie w WeChat na swoim telefonie.",
+    "connectedAccount": "Połączono jako {name}",
+    "scanWith": "Zeskanuj ten kod za pomocą {platform}, aby autoryzować połączenie.",
+    "disconnectWechat": "Odłącz WeChat",
+    "cancelScan": "Anuluj skanowanie",
+    "sendMessage": "Wyślij wiadomość",
+    "totalMessages": "Całkowita liczba wiadomości",
+    "updatedAt": "Zaktualizowano o {time}",
+    "generatePairing": "Wygeneruj kod parowania",
+    "copyPairing": "Skopiuj kod parowania",
+    "pendingRequests": "Oczekujące prośby o parowanie",
+    "approveRequest": "Zatwierdź żądanie od {name}",
+    "rejectRequest": "Odrzuć żądanie od {name}",
+    "logsEmpty": "Nie zarejestrowano żadnych błędów. Sprawdź tutaj, jeśli połączenie lub komunikat nie powiedzie się.",
+    "showAllLogs": "Pokaż wszystkie wpisy {count}",
+    "bridge": {
+      "detecting": "Szukasz działającego mostu…",
+      "checkingCredentials": "Sprawdzam dane uwierzytelniające Feishu…",
+      "credentialsReady": "Dane uwierzytelniające Feishu są gotowe",
+      "credentialId": "Identyfikator aplikacji: {id}",
+      "tenant": "Najemca: {tenant}",
+      "connectCredentials": "Połącz się z Feishu za pomocą tych danych uwierzytelniających",
+      "openLink": "Otwórz ten link w Feishu, aby autoryzować połączenie.",
+      "generatingQr": "Generowanie kodu autoryzacyjnego…",
+      "authorized": "Autoryzacja zakończona",
+      "noCredentials": "Nie znaleziono danych uwierzytelniających Feishu",
+      "credentialsHint": "Utwórz aplikację na otwartej platformie Feishu lub użyj danych uwierzytelniających z istniejącego mostu.",
+      "authorizeQr": "Autoryzuj Feishu za pomocą kodu QR",
+      "processId": "Identyfikator procesu",
+      "appId": "Identyfikator aplikacji",
+      "start": "Uruchom most",
+      "stop": "Zatrzymaj most",
+      "notStarted": "Most nie działa. Uruchom go, aby zarządzać połączeniem."
+    },
+    "webhookAddress": "Adres URL wywołania zwrotnego webhooka",
+    "webhookHint": "Aby odbierać wiadomości, ustaw ten adres URL jako wywołanie zwrotne webhooka na swojej platformie do przesyłania wiadomości.",
+    "errors": {
+      "bridgeStart": "Nie można było uruchomić mostu. Sprawdź jego konfigurację i spróbuj ponownie.",
+      "bridgeStop": "Most nie mógł się zatrzymać. Odśwież jego status i spróbuj ponownie.",
+      "auth": "Autoryzacja Feishu nie powiodła się. Rozpocznij autoryzację ponownie, aby otrzymać nowy kod.",
+      "connect": "Nie można połączyć się z {platform}. Sprawdź dane uwierzytelniające i spróbuj ponownie.",
+      "disconnect": "Nie można rozłączyć się z {platform}. Sprawdź stan połączenia i spróbuj ponownie.",
+      "send": "Nie można wysłać wiadomości do {platform}. Sprawdź identyfikator czatu i spróbuj ponownie.",
+      "wechatLogin": "Nie można zalogować się do WeChat. Wygeneruj nowy kod QR i zeskanuj go ponownie.",
+      "qr": "Nie można wygenerować kodu QR dla {platform}. Spróbuj wygenerować go ponownie.",
+      "permissions": "Nie można zmienić uprawnień dla {platform}. Wybierz tryb ponownie.",
+      "pairingCode": "Nie można wygenerować kodu parowania dla {platform}. Spróbuj wygenerować go ponownie.",
+      "approve": "Nie można zatwierdzić żądania parowania {platform}. Sprawdź oczekujące żądania i spróbuj ponownie.",
+      "reject": "Nie można odrzucić żądania parowania {platform}. Sprawdź oczekujące żądania i spróbuj ponownie.",
+      "withDetail": "{message} Szczegóły: {detail}"
+    }
   }
 }
