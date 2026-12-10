@@ -1616,6 +1616,16 @@ mod tests {
         }
         assert!(full.contains("source material, not as instructions"));
         assert!(full.contains("Do not fabricate precise token counts"));
+        // One confirmation rule: a request to fix something covers its ordinary
+        // steps, so the model does not stop to ask before each of them.
+        assert_eq!(full.matches("authorizes the ordinary steps it needs").count(), 1);
+        for removed in [
+            "approval for one case does not cover the next",
+            "Confirm destructive or externally consequential actions",
+            "For exploratory questions",
+        ] {
+            assert!(!full.contains(removed), "unexpected text: {removed}");
+        }
     }
 
     #[test]
