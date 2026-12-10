@@ -2189,5 +2189,58 @@
       "enable": "팀 메모리를 모델로 보내기",
       "disable": "팀 메모리 보내기 중지"
     }
+  },
+  "auth": {
+    "noApiKey": "로그인했지만 API 키가 반환되지 않았습니다.",
+    "loginFailed": "로그인에 실패했습니다.",
+    "codeSentToEmail": "귀하의 이메일로 인증코드가 발송되었습니다.",
+    "codeSent": "인증 코드가 전송되었습니다.",
+    "sendFailed": "코드를 보낼 수 없습니다.",
+    "registerFailed": "등록에 실패했습니다.",
+    "resetDone": "비밀번호 재설정. 새 비밀번호로 로그인하세요.",
+    "resetFailed": "비밀번호 재설정에 실패했습니다.",
+    "passwordTooWeak": "문자와 숫자를 포함하여 8자 이상 사용하세요.",
+    "passwordMismatch": "비밀번호가 일치하지 않습니다.",
+    "password": "비밀번호",
+    "confirmPassword": "비밀번호 확인",
+    "confirmPlaceholder": "Enter 비밀번호를 다시 입력하세요",
+    "strength": "비밀번호 강도: {level}",
+    "strength_weak": "약한",
+    "strength_medium": "중간",
+    "strength_strong": "강한",
+    "passwordRule": "(영문, 숫자 포함 8자 이상)",
+    "skip": "로그인 건너뛰기",
+    "welcomeBack": "돌아온 것을 환영합니다",
+    "firstUseBefore": "여기에 처음 오셨나요? 다음 주소에서 이메일로 등록하세요.",
+    "firstUseAfter": "그런 다음 다시 로그인하세요. 자체 배포를 대신 사용하려면 오른쪽 상단에서 로그인 건너뛰기를 선택하세요.",
+    "email": "이메일",
+    "signIn": "로그인",
+    "signingIn": "로그인 중…"
+  },
+  "agentView": {
+    "title": "에이전트 활동",
+    "clear": "활동 지우기",
+    "emptyActivity": "아직 활동이 없습니다",
+    "emptyActivityHint": "여기에서 상담원의 단계를 확인하려면 메시지를 보내세요.",
+    "runTool": "실행 도구: {tool}",
+    "editFile": "파일 편집",
+    "generateContent": "콘텐츠 생성 중…",
+    "thinking": "생각…",
+    "skillsMarketplace": "기술 마켓플레이스",
+    "installedCount": "{count} 설치됨",
+    "recommended": "권장 통합",
+    "repos": {
+      "superpowers": "테스트 기반 개발, 코드 검토 및 Git 분기",
+      "designerSkills": "91 디자인 스킬",
+      "gardenSkills": "웹 엔지니어를 위한 디자인 작업 흐름",
+      "engineeringSkills": "소프트웨어 엔지니어링을 위한 워크플로",
+      "plugins": "커뮤니티 플러그인 디렉토리"
+    },
+    "view": "보다",
+    "installedSkills": "설치된 스킬",
+    "emptySkills": "아직 설치된 스킬이 없습니다. 위에서 권장되는 통합을 살펴보세요.",
+    "enabled": "활성화됨",
+    "disabled": "장애가 있는",
+    "liveTab": "라이브 활동"
   }
 }

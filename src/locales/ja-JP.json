@@ -2189,5 +2189,58 @@
       "enable": "チームのメモリをモデルに送信する",
       "disable": "チームメモリーの送信を停止する"
     }
+  },
+  "auth": {
+    "noApiKey": "サインインしましたが、API キーが返されませんでした。",
+    "loginFailed": "サインインに失敗しました。",
+    "codeSentToEmail": "確認コードがメールに送信されました。",
+    "codeSent": "確認コードが送信されました。",
+    "sendFailed": "コードを送信できませんでした。",
+    "registerFailed": "登録に失敗しました。",
+    "resetDone": "パスワードのリセット。新しいパスワードでサインインします。",
+    "resetFailed": "パスワードのリセットに失敗しました。",
+    "passwordTooWeak": "文字と数字を含む少なくとも 8 文字を使用してください。",
+    "passwordMismatch": "パスワードが一致しません。",
+    "password": "パスワード",
+    "confirmPassword": "パスワードを認証する",
+    "confirmPlaceholder": "Enter パスワードをもう一度入力してください",
+    "strength": "パスワードの強度: {level}",
+    "strength_weak": "弱い",
+    "strength_medium": "中くらい",
+    "strength_strong": "強い",
+    "passwordRule": "(文字と数字を含む少なくとも 8 文字)",
+    "skip": "サインインをスキップする",
+    "welcomeBack": "おかえり",
+    "firstUseBefore": "ここは初めてですか？メールアドレスを使用して登録してください",
+    "firstUseAfter": "代わりに独自の展開を使用するには、右上の [サインインをスキップ] を選択します。",
+    "email": "電子メール",
+    "signIn": "サインイン",
+    "signingIn": "サインイン中…"
+  },
+  "agentView": {
+    "title": "エージェントのアクティビティ",
+    "clear": "クリアアクティビティ",
+    "emptyActivity": "まだ活動はありません",
+    "emptyActivityHint": "メッセージを送信すると、エージェントのステップが発生したときにここで確認できます。",
+    "runTool": "ツールを実行: {tool}",
+    "editFile": "ファイルを編集する",
+    "generateContent": "コンテンツを生成中…",
+    "thinking": "考え…",
+    "skillsMarketplace": "スキルマーケットプレイス",
+    "installedCount": "{count} がインストールされました",
+    "recommended": "推奨される統合",
+    "repos": {
+      "superpowers": "テスト駆動開発、コードレビュー、Git ブランチング",
+      "designerSkills": "91のデザインスキル",
+      "gardenSkills": "Web エンジニア向けのワークフローを設計する",
+      "engineeringSkills": "ソフトウェアエンジニアリングのワークフロー",
+      "plugins": "コミュニティプラグインのディレクトリ"
+    },
+    "view": "ビュー",
+    "installedSkills": "インストールされているスキル",
+    "emptySkills": "まだスキルがインストールされていません。上記の推奨される統合を調べてください。",
+    "enabled": "有効",
+    "disabled": "無効",
+    "liveTab": "ライブ活動"
   }
 }

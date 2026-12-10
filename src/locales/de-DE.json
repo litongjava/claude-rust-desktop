@@ -2189,5 +2189,58 @@
       "enable": "Teamspeicher an das Modell senden",
       "disable": "Hören Sie auf, Teamspeicher zu senden"
     }
+  },
+  "auth": {
+    "noApiKey": "Angemeldet, aber es wurde kein API-Schlüssel zurückgegeben.",
+    "loginFailed": "Die Anmeldung ist fehlgeschlagen.",
+    "codeSentToEmail": "Ein Bestätigungscode wurde an Ihre E-Mail gesendet.",
+    "codeSent": "Bestätigungscode gesendet.",
+    "sendFailed": "Der Code konnte nicht gesendet werden.",
+    "registerFailed": "Die Registrierung ist fehlgeschlagen.",
+    "resetDone": "Passwort zurücksetzen. Melden Sie sich mit dem neuen Passwort an.",
+    "resetFailed": "Das Zurücksetzen des Passworts ist fehlgeschlagen.",
+    "passwordTooWeak": "Verwenden Sie mindestens 8 Zeichen mit Buchstaben und Ziffern.",
+    "passwordMismatch": "Die Passwörter stimmen nicht überein.",
+    "password": "Passwort",
+    "confirmPassword": "Passwort bestätigen",
+    "confirmPlaceholder": "Enter das Passwort erneut",
+    "strength": "Passwortstärke: {level}",
+    "strength_weak": "schwach",
+    "strength_medium": "Medium",
+    "strength_strong": "stark",
+    "passwordRule": "(mindestens 8 Zeichen mit Buchstaben und Ziffern)",
+    "skip": "Anmeldung überspringen",
+    "welcomeBack": "Willkommen zurück",
+    "firstUseBefore": "Zum ersten Mal hier? Registrieren Sie sich mit Ihrer E-Mail unter",
+    "firstUseAfter": "Kommen Sie dann zurück, um sich anzumelden. Um stattdessen Ihre eigene Bereitstellung zu verwenden, wählen Sie oben rechts „Anmeldung überspringen“ aus.",
+    "email": "E-Mail",
+    "signIn": "anmelden",
+    "signingIn": "Anmelden…"
+  },
+  "agentView": {
+    "title": "Agentenaktivität",
+    "clear": "Klare Aktivität",
+    "emptyActivity": "Noch keine Aktivität",
+    "emptyActivityHint": "Senden Sie eine Nachricht, um die Schritte des Agenten hier zu sehen, sobald sie ausgeführt werden.",
+    "runTool": "Tool ausführen: {tool}",
+    "editFile": "Datei bearbeiten",
+    "generateContent": "Inhalte generieren…",
+    "thinking": "Denken…",
+    "skillsMarketplace": "Kompetenzmarktplatz",
+    "installedCount": "{count} installiert",
+    "recommended": "Empfohlene Integrationen",
+    "repos": {
+      "superpowers": "Testgetriebene Entwicklung, Codeüberprüfung und Git-Verzweigung",
+      "designerSkills": "91 Designfähigkeiten",
+      "gardenSkills": "Entwerfen Sie Arbeitsabläufe für Webentwickler",
+      "engineeringSkills": "Workflows für die Softwareentwicklung",
+      "plugins": "Ein Verzeichnis von Community-Plugins"
+    },
+    "view": "Sicht",
+    "installedSkills": "Installierte Fähigkeiten",
+    "emptySkills": "Es sind noch keine Fähigkeiten installiert. Entdecken Sie die oben empfohlenen Integrationen.",
+    "enabled": "Ermöglicht",
+    "disabled": "Deaktiviert",
+    "liveTab": "Live-Aktivität"
   }
 }

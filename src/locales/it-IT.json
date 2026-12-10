@@ -2189,5 +2189,58 @@
       "enable": "Invia la memoria del team al modello",
       "disable": "Smetti di inviare memoria alla squadra"
     }
+  },
+  "auth": {
+    "noApiKey": "Accesso effettuato, ma non è stata restituita alcuna chiave API.",
+    "loginFailed": "Accesso non riuscito.",
+    "codeSentToEmail": "Un codice di verifica è stato inviato alla tua email.",
+    "codeSent": "Codice di verifica inviato.",
+    "sendFailed": "Impossibile inviare il codice.",
+    "registerFailed": "La registrazione non è riuscita.",
+    "resetDone": "Reimpostazione della password. Accedi con la nuova password.",
+    "resetFailed": "La reimpostazione della password non è riuscita.",
+    "passwordTooWeak": "Utilizza almeno 8 caratteri tra lettere e cifre.",
+    "passwordMismatch": "Le password non corrispondono.",
+    "password": "Password",
+    "confirmPassword": "Conferma password",
+    "confirmPlaceholder": "Enter ripetere la password",
+    "strength": "Complessità della password: {level}",
+    "strength_weak": "Debole",
+    "strength_medium": "medio",
+    "strength_strong": "forte",
+    "passwordRule": "(almeno 8 caratteri tra lettere e cifre)",
+    "skip": "Salta l'accesso",
+    "welcomeBack": "Bentornato",
+    "firstUseBefore": "Prima volta qui? Registrati con la tua email a",
+    "firstUseAfter": "quindi torna per accedere. Per utilizzare invece la tua distribuzione, scegli Ignora accesso in alto a destra.",
+    "email": "E-mail",
+    "signIn": "Registrazione",
+    "signingIn": "Accesso…"
+  },
+  "agentView": {
+    "title": "Attività dell'agente",
+    "clear": "Attività chiara",
+    "emptyActivity": "Nessuna attività ancora",
+    "emptyActivityHint": "Invia un messaggio per vedere i passaggi dell'agente qui mentre si verificano.",
+    "runTool": "Esegui strumento: {tool}",
+    "editFile": "Modifica file",
+    "generateContent": "Generazione di contenuti…",
+    "thinking": "Pensiero…",
+    "skillsMarketplace": "Mercato delle competenze",
+    "installedCount": "{count} installato",
+    "recommended": "Integrazioni consigliate",
+    "repos": {
+      "superpowers": "Sviluppo basato su test, revisione del codice e ramificazione Git",
+      "designerSkills": "91 competenze progettuali",
+      "gardenSkills": "Progetta flussi di lavoro per ingegneri web",
+      "engineeringSkills": "Flussi di lavoro per l'ingegneria del software",
+      "plugins": "Una directory di plugin della comunità"
+    },
+    "view": "Visualizzazione",
+    "installedSkills": "Competenze installate",
+    "emptySkills": "Nessuna competenza ancora installata. Esplora le integrazioni consigliate sopra.",
+    "enabled": "Abilitato",
+    "disabled": "Disabilitato",
+    "liveTab": "Attività dal vivo"
   }
 }

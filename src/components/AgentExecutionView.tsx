@@ -5,6 +5,7 @@ import {
   Search, Zap, Sparkles, BookOpen, Cpu,
 } from 'lucide-react';
 import { getSkills } from '../api';
+import { useI18n } from '../hooks/useI18n';
 
 /* ── Types ── */
 interface AgentActivity {
@@ -32,6 +33,7 @@ interface AgentExecutionViewProps {
 
 /* ── Component ── */
 const AgentExecutionView: React.FC<AgentExecutionViewProps> = ({ onClose }) => {
+  const { t, locale } = useI18n();
   const [activities, setActivities] = useState<AgentActivity[]>([]);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [skills, setSkills] = useState<SkillInfo[]>([]);
@@ -70,7 +72,7 @@ const AgentExecutionView: React.FC<AgentExecutionViewProps> = ({ onClose }) => {
               data.type === 'file_change' ? 'file_change' :
               data.tool_name === 'FileWrite' || data.tool_name === 'FileEdit' || data.tool_name === 'Write' || data.tool_name === 'Edit' ? 'file_change' :
               'tool_call',
-        title: data.tool_name || data.type || 'Agent Activity',
+        title: data.tool_name || data.type || '',
         detail: data.content || data.input || '',
         timestamp: Date.now(),
         status: data.is_error ? 'error' : 'running',
@@ -121,15 +123,15 @@ const AgentExecutionView: React.FC<AgentExecutionViewProps> = ({ onClose }) => {
       <div className="flex items-center justify-between px-4 py-3 border-b border-deepseek-border">
         <div className="flex items-center gap-2">
           <Cpu size={16} className="text-blue-400" />
-          <span className="text-[13px] font-semibold text-deepseek-text">Agent 实时执行</span>
+          <span className="text-[13px] font-semibold text-deepseek-text">{t('agentView.title')}</span>
         </div>
         <div className="flex items-center gap-2">
           {activities.length > 0 && (
             <button onClick={clearHistory} className="text-[11px] text-deepseek-textSecondary hover:text-deepseek-text transition-colors px-2 py-0.5 rounded hover:bg-deepseek-hover">
-              清空
+              {t('agentView.clear')}
             </button>
           )}
-          <button onClick={onClose} className="p-1 rounded hover:bg-deepseek-hover text-deepseek-textSecondary">
+          <button onClick={onClose} aria-label={t('common.close')} className="p-1 rounded hover:bg-deepseek-hover text-deepseek-textSecondary">
             <X size={14} />
           </button>
         </div>
@@ -143,8 +145,8 @@ const AgentExecutionView: React.FC<AgentExecutionViewProps> = ({ onClose }) => {
               <Cpu size={24} className="text-deepseek-textSecondary/50" />
             </div>
             <span className="text-[12px] text-center leading-relaxed">
-              等待 Agent 活动...<br />
-              <span className="text-[11px] opacity-60">发送消息后，Agent 的执行步骤将实时显示在这里</span>
+              {t('agentView.emptyActivity')}<br />
+              <span className="text-[11px] opacity-60">{t('agentView.emptyActivityHint')}</span>
             </span>
           </div>
         ) : (
@@ -161,20 +163,20 @@ const AgentExecutionView: React.FC<AgentExecutionViewProps> = ({ onClose }) => {
                       act.status === 'error' ? 'text-red-400' :
                       act.status === 'running' ? 'text-deepseek-text' :
                       'text-deepseek-text'
-                    }`}>{act.title}</span>
+                    }`}>{act.title || t('agentView.title')}</span>
                     {act.duration_ms && (
                       <span className="text-[10px] text-deepseek-textSecondary/50 flex-shrink-0">
-                        {(act.duration_ms / 1000).toFixed(1)}s
+                        {(act.duration_ms / 1000).toLocaleString(locale, { style: 'unit', unit: 'second', unitDisplay: 'narrow', minimumFractionDigits: 1, maximumFractionDigits: 1 })}
                       </span>
                     )}
                   </div>
                   {act.detail && (
                     <div className="text-[11px] text-deepseek-textSecondary truncate mt-0.5 leading-snug">
-                      {act.type === 'tool_call' ? `执行工具: ${act.title}` :
-                       act.type === 'file_change' ? `修改文件` :
+                      {act.type === 'tool_call' ? t('agentView.runTool', { tool: act.title || t('agentView.title') }) :
+                       act.type === 'file_change' ? t('agentView.editFile') :
                        act.type === 'search' ? act.detail.slice(0, 100) :
-                       act.type === 'code_gen' ? '生成内容...' :
-                       act.type === 'thinking' ? '思考中...' :
+                       act.type === 'code_gen' ? t('agentView.generateContent') :
+                       act.type === 'thinking' ? t('agentView.thinking') :
                        act.detail.slice(0, 100)}
                     </div>
                   )}
@@ -199,11 +201,11 @@ const AgentExecutionView: React.FC<AgentExecutionViewProps> = ({ onClose }) => {
       <div className="flex items-center justify-between px-4 py-3 border-b border-deepseek-border">
         <div className="flex items-center gap-2">
           <Sparkles size={16} className="text-amber-400" />
-          <span className="text-[13px] font-semibold text-deepseek-text">Skills 市场</span>
+          <span className="text-[13px] font-semibold text-deepseek-text">{t('agentView.skillsMarketplace')}</span>
         </div>
         <div className="flex items-center gap-2">
-          <span className="text-[11px] text-deepseek-textSecondary">{skills.length} 个已安装</span>
-          <button onClick={onClose} className="p-1 rounded hover:bg-deepseek-hover text-deepseek-textSecondary">
+          <span className="text-[11px] text-deepseek-textSecondary">{t('agentView.installedCount', { count: skills.length })}</span>
+          <button onClick={onClose} aria-label={t('common.close')} className="p-1 rounded hover:bg-deepseek-hover text-deepseek-textSecondary">
             <X size={14} />
           </button>
         </div>
@@ -212,15 +214,15 @@ const AgentExecutionView: React.FC<AgentExecutionViewProps> = ({ onClose }) => {
       <div className="flex-1 overflow-y-auto">
         {/* Featured repos */}
         <div className="px-4 pt-3 pb-2">
-          <span className="text-[11px] font-semibold text-deepseek-textSecondary uppercase tracking-wider">推荐集成</span>
+          <span className="text-[11px] font-semibold text-deepseek-textSecondary tracking-wider">{t('agentView.recommended')}</span>
         </div>
         <div className="px-4 pb-3 space-y-2">
           {[
-            { name: 'obra/superpowers', desc: '174k ⭐ TDD、代码审查、分支工作流', url: 'https://github.com/obra/superpowers' },
-            { name: 'Owl-Listener/designer-skills', desc: '91 个设计技能全覆盖', url: 'https://github.com/Owl-Listener/designer-skills' },
-            { name: 'ConardLi/garden-skills', desc: 'web-design-engineer 设计工作流', url: 'https://github.com/ConardLi/garden-skills' },
-            { name: 'mattpocock/skills', desc: '严谨工程实践工作流', url: 'https://github.com/mattpocock/skills' },
-            { name: 'EricGrill/agents-skills-plugins', desc: '社区聚合插件市场', url: 'https://github.com/EricGrill/agents-skills-plugins' },
+            { name: 'obra/superpowers', desc: t('agentView.repos.superpowers'), url: 'https://github.com/obra/superpowers' },
+            { name: 'Owl-Listener/designer-skills', desc: t('agentView.repos.designerSkills'), url: 'https://github.com/Owl-Listener/designer-skills' },
+            { name: 'ConardLi/garden-skills', desc: t('agentView.repos.gardenSkills'), url: 'https://github.com/ConardLi/garden-skills' },
+            { name: 'mattpocock/skills', desc: t('agentView.repos.engineeringSkills'), url: 'https://github.com/mattpocock/skills' },
+            { name: 'EricGrill/agents-skills-plugins', desc: t('agentView.repos.plugins'), url: 'https://github.com/EricGrill/agents-skills-plugins' },
           ].map(repo => (
             <div key={repo.name} className="flex items-start gap-3 p-2.5 rounded-xl border border-deepseek-border hover:bg-deepseek-hover/40 transition-colors group">
               <div className="w-8 h-8 rounded-lg bg-deepseek-hover flex items-center justify-center flex-shrink-0">
@@ -233,27 +235,27 @@ const AgentExecutionView: React.FC<AgentExecutionViewProps> = ({ onClose }) => {
               <button
                 onClick={() => window.open(repo.url, '_blank')}
                 className="shrink-0 px-2.5 py-1 text-[11px] text-blue-400 hover:bg-blue-500/10 rounded-lg transition-colors opacity-0 group-hover:opacity-100"
-              >查看</button>
+              >{t('agentView.view')}</button>
             </div>
           ))}
         </div>
 
         {/* Installed skills list */}
         <div className="px-4 pt-2 pb-2 border-t border-deepseek-border">
-          <span className="text-[11px] font-semibold text-deepseek-textSecondary uppercase tracking-wider">已安装 Skills</span>
+          <span className="text-[11px] font-semibold text-deepseek-textSecondary tracking-wider">{t('agentView.installedSkills')}</span>
         </div>
         <div className="px-4 pb-4 space-y-0.5">
           {skillsLoading ? (
             <div className="flex items-center justify-center py-6"><Loader2 size={16} className="animate-spin text-blue-400" /></div>
           ) : skills.length === 0 ? (
-            <div className="text-[12px] text-deepseek-textSecondary text-center py-6">暂无已安装的 skills</div>
+            <div className="text-[12px] text-deepseek-textSecondary text-center py-6">{t('agentView.emptySkills')}</div>
           ) : (
             skills.slice(0, 50).map(skill => (
               <div key={skill.id} className="flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-deepseek-hover/40 transition-colors">
                 <div className={`w-1.5 h-1.5 rounded-full ${skill.enabled ? 'bg-green-500' : 'bg-deepseek-textSecondary/30'}`} />
                 <span className="text-[12px] text-deepseek-text flex-1 truncate">{skill.name}</span>
                 <span className={`text-[10px] px-1.5 py-0.5 rounded-full ${skill.enabled ? 'bg-green-500/10 text-green-400' : 'bg-deepseek-hover text-deepseek-textSecondary'}`}>
-                  {skill.enabled ? '启用' : '禁用'}
+                  {skill.enabled ? t('agentView.enabled') : t('agentView.disabled')}
                 </span>
               </div>
             ))
@@ -272,13 +274,13 @@ const AgentExecutionView: React.FC<AgentExecutionViewProps> = ({ onClose }) => {
           className={`flex-1 py-2 text-[12px] font-medium transition-colors ${
             activeTab === 'live' ? 'text-blue-400 border-b-2 border-blue-400' : 'text-deepseek-textSecondary hover:text-deepseek-text'
           }`}
-        ><Cpu size={14} className="inline mr-1 -mt-0.5" />实时执行</button>
+        ><Cpu size={14} className="inline mr-1 -mt-0.5" />{t('agentView.liveTab')}</button>
         <button
           onClick={() => setActiveTab('skills')}
           className={`flex-1 py-2 text-[12px] font-medium transition-colors ${
             activeTab === 'skills' ? 'text-amber-400 border-b-2 border-amber-400' : 'text-deepseek-textSecondary hover:text-deepseek-text'
           }`}
-        ><Sparkles size={14} className="inline mr-1 -mt-0.5" />Skills 市场</button>
+        ><Sparkles size={14} className="inline mr-1 -mt-0.5" />{t('agentView.skillsMarketplace')}</button>
       </div>
 
       {/* Content */}

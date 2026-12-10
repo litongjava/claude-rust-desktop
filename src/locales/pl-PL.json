@@ -2189,5 +2189,58 @@
       "enable": "Wyślij pamięć zespołu do modelu",
       "disable": "Przestań wysyłać pamięć zespołu"
     }
+  },
+  "auth": {
+    "noApiKey": "Zalogowano się, ale nie zwrócono żadnego klucza API.",
+    "loginFailed": "Logowanie nie powiodło się.",
+    "codeSentToEmail": "Kod weryfikacyjny został wysłany na Twój adres e-mail.",
+    "codeSent": "Wysłano kod weryfikacyjny.",
+    "sendFailed": "Nie udało się wysłać kodu.",
+    "registerFailed": "Rejestracja nie powiodła się.",
+    "resetDone": "Resetowanie hasła. Zaloguj się przy użyciu nowego hasła.",
+    "resetFailed": "Resetowanie hasła nie powiodło się.",
+    "passwordTooWeak": "Użyj co najmniej 8 znaków składających się z liter i cyfr.",
+    "passwordMismatch": "Hasła nie pasują.",
+    "password": "Hasło",
+    "confirmPassword": "Potwierdź hasło",
+    "confirmPlaceholder": "Enter ponownie hasło",
+    "strength": "Siła hasła: {level}",
+    "strength_weak": "słaby",
+    "strength_medium": "średni",
+    "strength_strong": "mocny",
+    "passwordRule": "(co najmniej 8 znaków składających się z liter i cyfr)",
+    "skip": "Pomiń logowanie",
+    "welcomeBack": "Witamy z powrotem",
+    "firstUseBefore": "Pierwszy raz tutaj? Zarejestruj się, podając swój adres e-mail pod adresem",
+    "firstUseAfter": "a następnie wróć, aby się zalogować. Aby zamiast tego użyć własnego wdrożenia, wybierz opcję Pomiń logowanie w prawym górnym rogu.",
+    "email": "E-mail",
+    "signIn": "Zalogować się",
+    "signingIn": "Logowanie…"
+  },
+  "agentView": {
+    "title": "Działalność agenta",
+    "clear": "Wyczyść aktywność",
+    "emptyActivity": "Brak aktywności",
+    "emptyActivityHint": "Wyślij wiadomość, aby zobaczyć kroki agenta na bieżąco.",
+    "runTool": "Uruchom narzędzie: {tool}",
+    "editFile": "Edytuj plik",
+    "generateContent": "Generuję treść…",
+    "thinking": "Myślący…",
+    "skillsMarketplace": "Rynek umiejętności",
+    "installedCount": "{count} zainstalowany",
+    "recommended": "Polecane integracje",
+    "repos": {
+      "superpowers": "Rozwój oparty na testach, przegląd kodu i rozgałęzianie Git",
+      "designerSkills": "91 umiejętności projektowania",
+      "gardenSkills": "Projektuj przepływy pracy dla inżynierów internetowych",
+      "engineeringSkills": "Przepływy pracy w inżynierii oprogramowania",
+      "plugins": "Katalog wtyczek społeczności"
+    },
+    "view": "Pogląd",
+    "installedSkills": "Zainstalowane umiejętności",
+    "emptySkills": "Nie zainstalowano jeszcze żadnych umiejętności. Zapoznaj się z zalecanymi integracjami powyżej.",
+    "enabled": "Włączony",
+    "disabled": "Wyłączony",
+    "liveTab": "Aktywność na żywo"
   }
 }

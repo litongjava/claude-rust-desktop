@@ -2189,5 +2189,58 @@
       "enable": "允许发送团队记忆给模型",
       "disable": "停用团队上下文"
     }
+  },
+  "auth": {
+    "noApiKey": "登录成功，但未获取到 API Key。",
+    "loginFailed": "登录失败。",
+    "codeSentToEmail": "验证码已发送到你的邮箱。",
+    "codeSent": "验证码已发送。",
+    "sendFailed": "发送失败。",
+    "registerFailed": "注册失败。",
+    "resetDone": "密码已重置，请用新密码登录。",
+    "resetFailed": "重置失败。",
+    "passwordTooWeak": "密码至少 8 位，需包含字母和数字。",
+    "passwordMismatch": "两次输入的密码不一致。",
+    "password": "密码",
+    "confirmPassword": "确认密码",
+    "confirmPlaceholder": "再次输入密码",
+    "strength": "密码强度：{level}",
+    "strength_weak": "弱",
+    "strength_medium": "中",
+    "strength_strong": "强",
+    "passwordRule": "（至少 8 位，需包含字母和数字）",
+    "skip": "跳过登录",
+    "welcomeBack": "欢迎回来",
+    "firstUseBefore": "首次使用请先在",
+    "firstUseAfter": "用邮箱注册账号，然后回到这里登录。如需改用自部署模式，点右上角“跳过登录”。",
+    "email": "邮箱",
+    "signIn": "登录",
+    "signingIn": "登录中…"
+  },
+  "agentView": {
+    "title": "智能体活动",
+    "clear": "清空活动记录",
+    "emptyActivity": "暂无活动",
+    "emptyActivityHint": "发送消息后，即可在这里实时查看智能体的执行步骤。",
+    "runTool": "执行工具：{tool}",
+    "editFile": "修改文件",
+    "generateContent": "正在生成内容…",
+    "thinking": "正在思考…",
+    "skillsMarketplace": "技能市场",
+    "installedCount": "已安装 {count} 个",
+    "recommended": "推荐集成",
+    "repos": {
+      "superpowers": "测试驱动开发、代码审查和 Git 分支工作流",
+      "designerSkills": "91 项设计技能",
+      "gardenSkills": "面向网页工程师的设计工作流",
+      "engineeringSkills": "软件工程实践工作流",
+      "plugins": "社区插件目录"
+    },
+    "view": "查看",
+    "installedSkills": "已安装的技能",
+    "emptySkills": "尚未安装技能。查看上方的推荐集成，寻找适合你的技能。",
+    "enabled": "已启用",
+    "disabled": "已禁用",
+    "liveTab": "实时活动"
   }
 }

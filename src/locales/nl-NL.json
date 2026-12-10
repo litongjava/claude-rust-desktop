@@ -2189,5 +2189,58 @@
       "enable": "Stuur teamgeheugen naar het model",
       "disable": "Stop met het verzenden van teamgeheugen"
     }
+  },
+  "auth": {
+    "noApiKey": "Aangemeld, maar er is geen API-sleutel geretourneerd.",
+    "loginFailed": "Inloggen is mislukt.",
+    "codeSentToEmail": "Er is een verificatiecode naar uw e-mailadres verzonden.",
+    "codeSent": "Verificatiecode verzonden.",
+    "sendFailed": "Kan de code niet verzenden.",
+    "registerFailed": "Registratie mislukt.",
+    "resetDone": "Wachtwoord opnieuw instellen. Meld u aan met het nieuwe wachtwoord.",
+    "resetFailed": "Wachtwoord opnieuw instellen is mislukt.",
+    "passwordTooWeak": "Gebruik minimaal 8 tekens met letters en cijfers.",
+    "passwordMismatch": "De wachtwoorden komen niet overeen.",
+    "password": "Wachtwoord",
+    "confirmPassword": "Bevestig wachtwoord",
+    "confirmPlaceholder": "Enter het wachtwoord opnieuw",
+    "strength": "Wachtwoordsterkte: {level}",
+    "strength_weak": "zwak",
+    "strength_medium": "medium",
+    "strength_strong": "sterk",
+    "passwordRule": "(minimaal 8 tekens met letters en cijfers)",
+    "skip": "Inloggen overslaan",
+    "welcomeBack": "Welkom terug",
+    "firstUseBefore": "Eerste keer hier? Meld u aan met uw e-mailadres op",
+    "firstUseAfter": "Kom vervolgens terug om u aan te melden. Als u in plaats daarvan uw eigen implementatie wilt gebruiken, kiest u Rechtsboven Aanmelden overslaan.",
+    "email": "E-mail",
+    "signIn": "Log in",
+    "signingIn": "Inloggen…"
+  },
+  "agentView": {
+    "title": "Activiteit van agenten",
+    "clear": "Duidelijke activiteit",
+    "emptyActivity": "Nog geen activiteit",
+    "emptyActivityHint": "Stuur een bericht om de stappen van de agent hier te zien terwijl ze plaatsvinden.",
+    "runTool": "Gereedschap uitvoeren: {tool}",
+    "editFile": "Bestand bewerken",
+    "generateContent": "Inhoud genereren…",
+    "thinking": "Denken…",
+    "skillsMarketplace": "Marktplaats voor vaardigheden",
+    "installedCount": "{count} geïnstalleerd",
+    "recommended": "Aanbevolen integraties",
+    "repos": {
+      "superpowers": "Testgestuurde ontwikkeling, codebeoordeling en Git-vertakking",
+      "designerSkills": "91 ontwerpvaardigheden",
+      "gardenSkills": "Ontwerpworkflows voor webingenieurs",
+      "engineeringSkills": "Workflows voor software-engineering",
+      "plugins": "Een directory met community-plug-ins"
+    },
+    "view": "Weergave",
+    "installedSkills": "Geïnstalleerde vaardigheden",
+    "emptySkills": "Er zijn nog geen vaardigheden geïnstalleerd. Ontdek de aanbevolen integraties hierboven.",
+    "enabled": "Ingeschakeld",
+    "disabled": "Gehandicapt",
+    "liveTab": "Live-activiteit"
   }
 }
