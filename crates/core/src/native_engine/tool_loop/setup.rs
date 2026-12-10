@@ -142,7 +142,7 @@ impl ToolLoopExecutor {
             last_request_overhead_tokens: 0,
             auto_compaction_warned: false,
             compaction_gate: Default::default(),
-            mid_turn_continuation_cue: false,
+            reminder_anchor: None,
         }
     }
 

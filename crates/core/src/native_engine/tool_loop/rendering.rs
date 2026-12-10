@@ -26,6 +26,133 @@ impl ToolLoopExecutor {
         saved
     }
 
+    /// Records reminders that a request carried after the row named by `key`,
+    /// so every later rebuild of the window puts them back in that place.
+    pub(super) fn record_anchored(&mut self, key: String, blocks: Vec<String>) {
+        if blocks.is_empty() {
+            return;
+        }
+        let entry = crate::services::turn_context::anchored(key, blocks);
+        if let (Some(root), Some(session)) = (
+            self.search_config_path
+                .as_deref()
+                .and_then(crate::data_layout::data_root_of),
+            self.conv_id.as_deref(),
+        ) {
+            // A lost record only costs prompt-cache reuse on a later rebuild.
+            if let Err(error) = crate::services::turn_context::save(root, session, &entry) {
+                tracing::warn!("Could not record a turn reminder: {error:#}");
+            }
+        }
+        self.turn_context.push(entry);
+    }
+
+    /// Marks the window's current last row as the place later reminders follow.
+    pub(super) fn anchor_reminders(&mut self, key: Option<String>, window_len: usize) {
+        self.reminder_anchor = key.map(|key| (key, window_len));
+    }
+
+    /// The anchor key while the window still ends at the anchored row.
+    fn live_anchor(&self, window_len: usize) -> Option<String> {
+        self.reminder_anchor
+            .as_ref()
+            .filter(|(_, len)| *len == window_len)
+            .map(|(key, _)| key.clone())
+    }
+
+    /// Sends a host reminder as its own user message and records it for replay.
+    pub(super) fn push_openai_reminder(&mut self, window: &mut Vec<OpenAIMessage>, text: String) {
+        let anchor = self.live_anchor(window.len());
+        window.push(openai_user_text(text.clone()));
+        if let Some(key) = anchor {
+            self.reminder_anchor = Some((key.clone(), window.len()));
+            self.record_anchored(key, vec![text]);
+        }
+    }
+
+    /// Adds a host reminder to the trailing user message and records it for replay.
+    pub(super) fn push_anthropic_reminder(
+        &mut self,
+        window: &mut Vec<AnthropicMessage>,
+        text: String,
+    ) {
+        let anchor = self.live_anchor(window.len());
+        append_anthropic_user_reminder(window, text.clone());
+        if let Some(key) = anchor {
+            self.reminder_anchor = Some((key.clone(), window.len()));
+            self.record_anchored(key, vec![text]);
+        }
+    }
+
+    /// The anchor for reminders sent at turn start: the last saved user message
+    /// when the window was rendered from saved history and ends with it.
+    pub(super) fn turn_start_anchor(&self) -> Option<String> {
+        if self.in_flight_window.is_some() {
+            return None;
+        }
+        let last = self.messages.last()?;
+        (last["role"] == "user")
+            .then(|| last["id"].as_str())
+            .flatten()
+            .map(|id| format!("{}{id}", crate::services::turn_context::AFTER_MESSAGE))
+    }
+
+    /// Puts recorded reminders back after the rows they followed. `push` is the
+    /// same operation the live loop used, so the rebuilt window matches the
+    /// one already sent.
+    fn replay_anchored<M>(
+        &self,
+        messages: &[Value],
+        built: Vec<M>,
+        push: impl Fn(&mut Vec<M>, String),
+    ) -> Vec<M> {
+        use crate::services::turn_context::{anchored_blocks, AFTER_CALL, AFTER_MESSAGE};
+        if !self
+            .turn_context
+            .iter()
+            .any(|entry| entry.key.starts_with(AFTER_CALL) || entry.key.starts_with(AFTER_MESSAGE))
+        {
+            return built;
+        }
+        let mut out = Vec::with_capacity(built.len());
+        let mut rows = built.into_iter();
+        for msg in messages {
+            // The encoders skip exactly these rows.
+            let encoded = msg.get("role").and_then(Value::as_str).is_some()
+                && msg
+                    .get("content")
+                    .is_some_and(|content| content.is_string() || content.is_array());
+            if !encoded {
+                continue;
+            }
+            let Some(row) = rows.next() else { break };
+            out.push(row);
+            let mut keys = Vec::new();
+            if let Some(id) = msg["tool_call_id"].as_str() {
+                keys.push(format!("{AFTER_CALL}{id}"));
+            }
+            for block in msg["content"].as_array().into_iter().flatten() {
+                if block["type"] == "tool_result" {
+                    if let Some(id) = block["tool_use_id"].as_str() {
+                        keys.push(format!("{AFTER_CALL}{id}"));
+                    }
+                }
+            }
+            if msg["role"] == "user" {
+                if let Some(id) = msg["id"].as_str() {
+                    keys.push(format!("{AFTER_MESSAGE}{id}"));
+                }
+            }
+            for key in &keys {
+                for block in anchored_blocks(&self.turn_context, key) {
+                    push(&mut out, block.clone());
+                }
+            }
+        }
+        out.extend(rows);
+        out
+    }
+
     /// Text blocks to place before and after each message's own content: the
     /// context reminders open the first user message, and recorded turn
     /// context follows the message it was recorded for.
@@ -74,7 +201,7 @@ impl ToolLoopExecutor {
                     .rposition(|msg| msg.get("role").and_then(Value::as_str) == Some("user"))
             })
             .flatten();
-        let mut additions: Vec<_> =
+        let additions: Vec<_> =
             crate::services::turn_context::resolve(&self.turn_context, messages)
                 .into_iter()
                 .enumerate()
@@ -105,19 +232,6 @@ impl ToolLoopExecutor {
                     )
                 })
                 .collect();
-        if self.mid_turn_continuation_cue {
-            if let Some(first) = messages.first() {
-                let is_native = first
-                    .get("provider_content")
-                    .is_some_and(|v| v["compaction"] == true);
-                if !is_native && first.get("role").and_then(Value::as_str) == Some("user") {
-                    if let Some((_, after)) = additions.first_mut() {
-                        after.push("<system-reminder>\nContext was automatically compacted mid-turn. Continue executing the current task immediately from where you left off without waiting for a new user prompt.\n</system-reminder>".into());
-                    }
-                }
-            }
-        }
-
         additions
     }
 
@@ -157,7 +271,7 @@ impl ToolLoopExecutor {
         messages: &[Value],
         additions: &[MessageAdditions],
     ) -> Result<Vec<AnthropicMessage>> {
-        Ok(messages
+        let built = messages
             .iter()
             .enumerate()
             .filter_map(|(index, msg)| {
@@ -251,7 +365,10 @@ impl ToolLoopExecutor {
                     content: anthropic_content,
                 })
             })
-            .collect())
+            .collect();
+        Ok(self.replay_anchored(messages, built, |window, text| {
+            append_anthropic_user_reminder(window, text)
+        }))
     }
 
     pub(super) fn build_openai_messages(&self) -> Result<Vec<OpenAIMessage>> {
@@ -278,7 +395,7 @@ impl ToolLoopExecutor {
         // one string because several compatible servers reject arrays there.
         let separate_parts = super::super::provider_runtime::responses_api(&self.provider);
 
-        let mut built: Vec<_> = messages
+        let built: Vec<_> = messages
             .iter()
             .enumerate()
             .filter_map(|(index, msg)| {
@@ -391,6 +508,9 @@ impl ToolLoopExecutor {
                 })
             })
             .collect();
+        let mut built = self.replay_anchored(messages, built, |window, text| {
+            window.push(openai_user_text(text))
+        });
         // Responses replays the compact window verbatim and ignores the display
         // text of its boundary row. A compact-time session reminder goes before
         // the opaque window, without changing any provider-issued item.
@@ -399,17 +519,46 @@ impl ToolLoopExecutor {
             .and_then(|m| m.provider_content.as_ref())
             .filter(|v| v["compaction"] == true)
         {
+            let has_git = messages
+                .get(1)
+                .is_some_and(|m| m["origin"] == "compaction_git");
+            // The first row after the window, its Git row and its reminders.
+            let mut next = 1 + usize::from(has_git);
             if let Some((at, reminders)) =
                 project_memory_context::boundary_reminders(&additions[0].0, native)
             {
                 // Keep the sealed Git row directly after the complete opaque window.
-                let after_git = at == 1
-                    && messages
-                        .get(1)
-                        .is_some_and(|m| m["origin"] == "compaction_git");
-                built.insert(at + usize::from(after_git), reminders);
+                let at = at + usize::from(at == 1 && has_git);
+                built.insert(at, reminders);
+                if at <= next {
+                    next += 1;
+                }
+            }
+            // A mid-turn compaction told the model to continue right after
+            // this block; every later request repeats it there.
+            if let Some(id) = messages[0]["id"].as_str() {
+                let key = format!("{}{id}", crate::services::turn_context::AFTER_BOUNDARY);
+                let cues: Vec<_> =
+                    crate::services::turn_context::anchored_blocks(&self.turn_context, &key)
+                        .cloned()
+                        .collect();
+                for (offset, cue) in cues.into_iter().enumerate() {
+                    built.insert(next + offset, openai_user_text(cue));
+                }
             }
         }
         Ok(built)
+    }
+}
+
+/// A plain user message carrying host text, as the live loop sends it.
+pub(super) fn openai_user_text(text: String) -> OpenAIMessage {
+    OpenAIMessage {
+        role: "user".into(),
+        content: OpenAIContent::Text(text),
+        tool_calls: None,
+        tool_call_id: None,
+        reasoning_content: None,
+        provider_content: None,
     }
 }

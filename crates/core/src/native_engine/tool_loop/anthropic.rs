@@ -64,6 +64,10 @@ impl ToolLoopExecutor {
             self.ensure_permission_continuation()?;
             self.resume_pending_owned_children().await;
             self.retain_in_flight_additions(&conversation_messages)?;
+            if iteration == 0 {
+                let anchor = self.turn_start_anchor();
+                self.anchor_reminders(anchor, conversation_messages.len());
+            }
             let queued = self
                 .deliver_queued_inputs(std::mem::take(&mut after_tool_results))
                 .await?;
@@ -75,6 +79,9 @@ impl ToolLoopExecutor {
             if memory_changed || (iteration > 0 && self.boundary_changed()?) {
                 self.reload_session_history()?;
                 conversation_messages = self.build_anthropic_messages()?;
+                // The rebuilt window ends at the saved history's last row.
+                let anchor = (iteration == 0).then(|| self.turn_start_anchor()).flatten();
+                self.anchor_reminders(anchor, conversation_messages.len());
             } else if !queued.is_empty() || !peers.is_empty() {
                 // Append queued/background notifications and peer messages in place
                 // so the in-flight prefix stays byte-identical for prompt caching.
@@ -94,18 +101,15 @@ impl ToolLoopExecutor {
             }
             let durable_len = conversation_messages.len();
             for context in self.drain_async_hook_messages() {
-                conversation_messages.push(AnthropicMessage {
-                    role: "user".into(),
-                    content: AnthropicContent::Text(format!(
+                self.push_anthropic_reminder(
+                    &mut conversation_messages,
+                    format!(
                         "<system-reminder>\nAsync hook context:\n{context}\n</system-reminder>"
-                    )),
-                });
+                    ),
+                );
             }
             for alert in self.drain_resource_alerts().await {
-                conversation_messages.push(AnthropicMessage {
-                    role: "user".into(),
-                    content: AnthropicContent::Text(alert.notification()),
-                });
+                self.push_anthropic_reminder(&mut conversation_messages, alert.notification());
             }
             for content in self.drain_approval_notes().into_iter().map(Value::String) {
                 let content = multimodal::anthropic_content(&content)?;
@@ -115,13 +119,10 @@ impl ToolLoopExecutor {
                 });
             }
             for reminder in std::mem::take(&mut self.pending_tool_load_reminders) {
-                append_anthropic_user_reminder(&mut conversation_messages, reminder);
+                self.push_anthropic_reminder(&mut conversation_messages, reminder);
             }
             if let Some(reminder) = self.sync_mcp_tools_if_changed().await? {
-                conversation_messages.push(AnthropicMessage {
-                    role: "user".into(),
-                    content: AnthropicContent::Text(reminder),
-                });
+                self.push_anthropic_reminder(&mut conversation_messages, reminder);
             }
             if iteration == 0 {
                 let last_called_todo =
@@ -130,7 +131,7 @@ impl ToolLoopExecutor {
                     .build_turn_start_todo_reminder(last_called_todo)
                     .await
                 {
-                    append_anthropic_user_reminder(&mut conversation_messages, reminder);
+                    self.push_anthropic_reminder(&mut conversation_messages, reminder);
                 }
             }
 
@@ -824,6 +825,7 @@ impl ToolLoopExecutor {
                     .lock()
                     .ok()
                     .and_then(|mut slot| slot.take());
+                let mut reminders = Vec::new();
                 self.bash_coaching.observe_shell_turn(shell_turn);
                 if let Some(reminder) = self.bash_coaching.build_turn_reminder(
                     redundant_cd_cwd.as_deref(),
@@ -837,27 +839,38 @@ impl ToolLoopExecutor {
                     &single_hunk_edit_targets,
                     db_cli_tool,
                 ) {
-                    tool_results.push(ContentBlock::Text { text: reminder });
+                    reminders.push(reminder);
                 }
                 if let Some(reminder) = self
                     .build_stale_todo_turn_reminder(called_todo_write)
                     .await
                 {
-                    tool_results.push(ContentBlock::Text { text: reminder });
+                    reminders.push(reminder);
                 }
                 if let Some(cwd) = switched_cwd.as_deref() {
                     if is_deepseek_v4_1_model(&self.provider.model.id) {
-                        tool_results.push(ContentBlock::Text {
-                            text: build_cwd_switch_reminder(cwd),
-                        });
+                        reminders.push(build_cwd_switch_reminder(cwd));
                     }
                 }
 
-                // All results for one assistant turn belong in a single user message.
+                // All results for one assistant turn belong in a single user
+                // message; the host reminders follow them inside it.
+                let batch_anchor = tool_results
+                    .iter()
+                    .rev()
+                    .find_map(|block| match block {
+                        ContentBlock::ToolResult { tool_use_id, .. } => Some(tool_use_id.clone()),
+                        _ => None,
+                    })
+                    .map(|id| format!("{}{id}", crate::services::turn_context::AFTER_CALL));
                 conversation_messages.push(AnthropicMessage {
                     role: "user".to_string(),
                     content: AnthropicContent::Blocks(tool_results),
                 });
+                self.anchor_reminders(batch_anchor, conversation_messages.len());
+                for reminder in reminders {
+                    self.push_anthropic_reminder(&mut conversation_messages, reminder);
+                }
                 after_tool_results = true;
                 if self.pending_plan_reset.is_some() {
                     self.retain_in_flight_additions(&conversation_messages)?;

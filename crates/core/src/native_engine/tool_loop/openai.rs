@@ -79,6 +79,10 @@ impl ToolLoopExecutor {
             self.ensure_permission_continuation()?;
             self.resume_pending_owned_children().await;
             self.retain_in_flight_additions(&conversation_messages)?;
+            if iteration == 0 {
+                let anchor = self.turn_start_anchor();
+                self.anchor_reminders(anchor, conversation_messages.len());
+            }
             let queued = self
                 .deliver_queued_inputs(std::mem::take(&mut after_tool_results))
                 .await?;
@@ -90,6 +94,9 @@ impl ToolLoopExecutor {
             if memory_changed || (iteration > 0 && self.boundary_changed()?) {
                 self.reload_session_history()?;
                 conversation_messages = self.build_openai_messages()?;
+                // The rebuilt window ends at the saved history's last row.
+                let anchor = (iteration == 0).then(|| self.turn_start_anchor()).flatten();
+                self.anchor_reminders(anchor, conversation_messages.len());
             } else if !queued.is_empty() || !peers.is_empty() {
                 // Append queued/background notifications and peer messages in place
                 // so native Responses items and prompt cache prefixes stay intact.
@@ -117,26 +124,15 @@ impl ToolLoopExecutor {
             }
             let durable_len = conversation_messages.len();
             for context in self.drain_async_hook_messages() {
-                conversation_messages.push(OpenAIMessage {
-                    role: "user".into(),
-                    content: OpenAIContent::Text(format!(
+                self.push_openai_reminder(
+                    &mut conversation_messages,
+                    format!(
                         "<system-reminder>\nAsync hook context:\n{context}\n</system-reminder>"
-                    )),
-                    tool_calls: None,
-                    tool_call_id: None,
-                    reasoning_content: None,
-                    provider_content: None,
-                });
+                    ),
+                );
             }
             for alert in self.drain_resource_alerts().await {
-                conversation_messages.push(OpenAIMessage {
-                    role: "user".into(),
-                    content: OpenAIContent::Text(alert.notification()),
-                    tool_calls: None,
-                    tool_call_id: None,
-                    reasoning_content: None,
-                    provider_content: None,
-                });
+                self.push_openai_reminder(&mut conversation_messages, alert.notification());
             }
             for content in self.drain_approval_notes().into_iter().map(Value::String) {
                 let content = multimodal::openai_content(&content)?;
@@ -150,24 +146,10 @@ impl ToolLoopExecutor {
                 });
             }
             for reminder in std::mem::take(&mut self.pending_tool_load_reminders) {
-                conversation_messages.push(OpenAIMessage {
-                    role: "user".into(),
-                    content: OpenAIContent::Text(reminder),
-                    tool_calls: None,
-                    tool_call_id: None,
-                    reasoning_content: None,
-                    provider_content: None,
-                });
+                self.push_openai_reminder(&mut conversation_messages, reminder);
             }
             if let Some(reminder) = self.sync_mcp_tools_if_changed().await? {
-                conversation_messages.push(OpenAIMessage {
-                    role: "user".into(),
-                    content: OpenAIContent::Text(reminder),
-                    tool_calls: None,
-                    tool_call_id: None,
-                    reasoning_content: None,
-                    provider_content: None,
-                });
+                self.push_openai_reminder(&mut conversation_messages, reminder);
             }
             if iteration == 0 {
                 let last_called_todo =
@@ -176,14 +158,7 @@ impl ToolLoopExecutor {
                     .build_turn_start_todo_reminder(last_called_todo)
                     .await
                 {
-                    conversation_messages.push(OpenAIMessage {
-                        role: "user".into(),
-                        content: OpenAIContent::Text(reminder),
-                        tool_calls: None,
-                        tool_call_id: None,
-                        reasoning_content: None,
-                        provider_content: None,
-                    });
+                    self.push_openai_reminder(&mut conversation_messages, reminder);
                 }
             }
 
@@ -1046,9 +1021,14 @@ impl ToolLoopExecutor {
                     provider_content: assistant_provider_content,
                 });
 
+                let batch_anchor = tool_results
+                    .last()
+                    .and_then(|message| message.tool_call_id.as_deref())
+                    .map(|id| format!("{}{id}", crate::services::turn_context::AFTER_CALL));
                 for tool_result_msg in tool_results {
                     conversation_messages.push(tool_result_msg);
                 }
+                self.anchor_reminders(batch_anchor, conversation_messages.len());
                 if !tool_images.is_empty() {
                     conversation_messages.push(OpenAIMessage {
                         role: "user".into(),
@@ -1083,38 +1063,20 @@ impl ToolLoopExecutor {
                     &single_hunk_edit_targets,
                     db_cli_tool,
                 ) {
-                    conversation_messages.push(OpenAIMessage {
-                        role: "user".into(),
-                        content: OpenAIContent::Text(reminder),
-                        tool_calls: None,
-                        tool_call_id: None,
-                        reasoning_content: None,
-                        provider_content: None,
-                    });
+                    self.push_openai_reminder(&mut conversation_messages, reminder);
                 }
                 if let Some(reminder) = self
                     .build_stale_todo_turn_reminder(called_todo_write)
                     .await
                 {
-                    conversation_messages.push(OpenAIMessage {
-                        role: "user".into(),
-                        content: OpenAIContent::Text(reminder),
-                        tool_calls: None,
-                        tool_call_id: None,
-                        reasoning_content: None,
-                        provider_content: None,
-                    });
+                    self.push_openai_reminder(&mut conversation_messages, reminder);
                 }
                 if let Some(cwd) = switched_cwd.as_deref() {
                     if is_deepseek_v4_1_model(&self.provider.model.id) {
-                        conversation_messages.push(OpenAIMessage {
-                            role: "user".into(),
-                            content: OpenAIContent::Text(build_cwd_switch_reminder(cwd)),
-                            tool_calls: None,
-                            tool_call_id: None,
-                            reasoning_content: None,
-                            provider_content: None,
-                        });
+                        self.push_openai_reminder(
+                            &mut conversation_messages,
+                            build_cwd_switch_reminder(cwd),
+                        );
                     }
                 }
                 after_tool_results = true;

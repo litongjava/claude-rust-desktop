@@ -14,6 +14,7 @@ mod output_errors;
 mod peripheral;
 mod skills;
 mod standalone;
+mod turn_reminder_replay;
 
 #[path = "../../../core/tests/support/executable.rs"]
 mod test_executable;

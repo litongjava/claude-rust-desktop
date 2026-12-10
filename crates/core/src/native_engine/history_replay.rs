@@ -787,22 +787,10 @@ impl ToolLoopExecutor {
         self.last_request_message_tokens = None;
 
         self.reload_history(&shard)?;
-        self.mid_turn_continuation_cue = true;
+        self.record_continuation_cue();
         *window = self
             .render_canonical_history(&self.messages, encode)?
             .wire_rows;
-        self.mid_turn_continuation_cue = false;
-        let is_native_boundary = self
-            .messages
-            .first()
-            .and_then(|m| m.get("provider_content"))
-            .is_some_and(|v| v["compaction"] == true);
-        if is_native_boundary {
-            window.push(serde_json::from_value(json!({
-                "role": "user",
-                "content": NATIVE_MID_TURN_CONTINUATION_PROMPT,
-            }))?);
-        }
         window.extend(additions);
 
         self.publish_compaction_completion(
@@ -820,6 +808,39 @@ impl ToolLoopExecutor {
             gate.defer_threshold();
         }
         Ok(MidTurnCompact::Compacted)
+    }
+
+    /// Tells the model to keep going after a mid-turn compaction. The cue is
+    /// recorded against the boundary, so the requests of later turns repeat it
+    /// in the same place instead of dropping it and missing the prompt cache.
+    fn record_continuation_cue(&mut self) {
+        use crate::services::turn_context::AFTER_BOUNDARY;
+        let Some(first) = self.messages.first() else {
+            return;
+        };
+        let Some(id) = first["id"].as_str() else {
+            return;
+        };
+        let native = first
+            .get("provider_content")
+            .is_some_and(|v| v["compaction"] == true);
+        let (key, cue) = if native {
+            (
+                format!("{AFTER_BOUNDARY}{id}"),
+                NATIVE_MID_TURN_CONTINUATION_PROMPT.to_owned(),
+            )
+        } else if first["role"] == "user" {
+            // `message:` blocks follow the boundary summary inside its message.
+            (
+                format!("message:{id}"),
+                format!(
+                    "<system-reminder>\n{NATIVE_MID_TURN_CONTINUATION_PROMPT}\n</system-reminder>"
+                ),
+            )
+        } else {
+            return;
+        };
+        self.record_anchored(key, vec![cue]);
     }
 
     pub(super) fn reload_session_history(&mut self) -> Result<()> {

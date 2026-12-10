@@ -366,8 +366,10 @@ pub struct ToolLoopExecutor {
     /// Emit a single failure warning while this turn continues uncompressed.
     auto_compaction_warned: bool,
     pub(super) compaction_gate: AutoCompactionGate,
-    /// Transient cue appended once when rendering a freshly compacted mid-turn boundary.
-    mid_turn_continuation_cue: bool,
+    /// Where host reminders pushed now would be replayed: the turn-context key
+    /// of the window's last row and the window length it was taken at. A push
+    /// is recorded only while the window still ends at that row.
+    reminder_anchor: Option<(String, usize)>,
 }
 
 #[derive(Debug, Clone)]

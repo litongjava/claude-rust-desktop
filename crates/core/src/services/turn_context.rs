@@ -103,6 +103,38 @@ pub(crate) fn replay_at(
     Ok((index, saved))
 }
 
+/// Key prefix for host reminders sent right after a tool batch. The rest of the
+/// key is the wire id of the batch's last call.
+pub const AFTER_CALL: &str = "after-call:";
+/// Key prefix for host reminders sent right after a user message, by its id.
+pub const AFTER_MESSAGE: &str = "after-message:";
+/// Key prefix for the continuation sent right after a native compaction
+/// window, by the boundary message id.
+pub const AFTER_BOUNDARY: &str = "after-boundary:";
+
+/// An entry recording host reminders that a request carried after one row.
+/// Replaying it puts the same reminders back in the same place, so the next
+/// request repeats the earlier one as its prefix instead of dropping them.
+pub fn anchored(key: String, blocks: Vec<String>) -> Entry {
+    Entry {
+        key,
+        occurrence: 0,
+        blocks,
+        skill: None,
+    }
+}
+
+/// The blocks recorded under `key`, in the order they were sent.
+pub fn anchored_blocks<'a>(
+    entries: &'a [Entry],
+    key: &'a str,
+) -> impl Iterator<Item = &'a String> + 'a {
+    entries
+        .iter()
+        .filter(move |entry| entry.key == key)
+        .flat_map(|entry| entry.blocks.iter())
+}
+
 /// An entry placing `blocks` after the last user message of `messages`.
 pub fn for_last(messages: &[Value], blocks: Vec<String>) -> Option<Entry> {
     let (key, occurrence) = locate(messages).into_iter().rev().flatten().next()?;
