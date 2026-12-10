@@ -206,9 +206,9 @@ fn main() {
             tracing::info!(module = "IM", "IM Integration Manager initialized");
 
             // Initialize Knowledge Base
-            let kb_dir = deepseek_code_core::data_layout::DataLayout::from_root(&data_dir).knowledge();
-            let kb = Arc::new(crate::knowledge::KnowledgeBase::new(kb_dir));
-            tauri::async_runtime::block_on(async { kb.load().await; });
+            let bridge = BridgeServer::new(data_dir.clone(), db_manager.clone())
+                .with_launch_permissions(launch_permissions);
+            let kb = tauri::async_runtime::block_on(bridge.knowledge_base());
             app.manage(kb.clone());
 
             // Initialize Knowledge Flow Engine
@@ -484,8 +484,6 @@ fn main() {
             let bridge_ready = Arc::new(tokio::sync::Notify::new());
             let bridge_ready_for_bridge = bridge_ready.clone();
 
-            let bridge = BridgeServer::new(data_dir, db_manager.clone())
-                .with_launch_permissions(launch_permissions);
             // Native mode controls and Bridge execution must use the same authority.
             tauri::async_runtime::block_on(async {
                 *app.state::<Arc<Mutex<Option<Arc<PermissionManager>>>>>().lock().await =

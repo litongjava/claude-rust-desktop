@@ -47,6 +47,7 @@ pub mod caveman;
 pub mod customization;
 pub mod computer_use;
 pub mod peripheral;
+mod knowledge;
 pub mod github;
 pub mod mcp_endpoint;
 
@@ -54,7 +55,7 @@ mod subagents;
 
 use axum::Router;
 
-pub fn build_all_routes() -> Router<AppState> {
+pub fn build_all_routes(knowledge: std::sync::Arc<crate::knowledge::KnowledgeBase>) -> Router<AppState> {
     Router::new()
         .merge(system::routes())
         .merge(customization::routes())
@@ -101,4 +102,5 @@ pub fn build_all_routes() -> Router<AppState> {
         .merge(workspace_files::routes())
         .merge(caveman::routes())
         .merge(peripheral::routes())
+        .merge(knowledge::routes(knowledge))
 }

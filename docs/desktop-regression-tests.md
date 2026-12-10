@@ -160,7 +160,7 @@ Desktop 与 CLI 共用 `crates/core` 的监控服务。Bridge 在 `src-tauri/src
 
 ### E. 浏览器和手机（dcd-server）
 
-用独立数据目录启动：`DEEPSEEK_CODE_DATA_DIR=<测试目录>/data target/debug/dcd-server --port 30185 --web-dir dist`（先 `npm run build`）。
+用独立数据目录启动：`DEEPSEEK_CODE_DATA_DIR=<测试目录>/data target/debug/dc-server --no-accounts --port 30185 --web-dir dist`（先 `npm run build` 和 `cargo build --locked -p deepseek-code-server --bin dc-server`）。这里用令牌登录；验证多用户时去掉 `--no-accounts`。
 
 1. 用 deepseek-browser-use 打开 `http://127.0.0.1:30185`：出现令牌登录页；错误令牌提示不正确；正确令牌进入应用，刷新后仍保持登录。
 2. 发送消息，回答逐步显示；让模型调用 Bash，审批后显示结果。
@@ -177,6 +177,8 @@ Desktop 与 CLI 共用 `crates/core` 的监控服务。Bridge 在 `src-tauri/src
 13. 带 `?snapshot_parts=1` 请求会话详情，响应含 `snapshotParts`，快照中的 `systemPrompt`、`tools` 换成 `systemPromptRef`、`toolsRef`；页面的轨迹视图与不带参数时一致。
 14. 指标端点默认关闭：`curl -i http://127.0.0.1:30185/metrics` 返回 404（带令牌也只返回 404），且响应体不是 SPA 的 `index.html`；不加令牌仍返回 401。加 `--enable-metrics`（或 `DEEPSEEK_CODE_ENABLE_METRICS=1`）重启后，带令牌请求返回 200、`Content-Type: text/plain; version=0.0.4`，正文含 `# HELP http_requests_total`、`# TYPE http_requests_total counter` 与 `http_request_duration_seconds_bucket{le="+Inf"}`。Desktop 本地回环同样默认 404；`DEEPSEEK_CODE_ENABLE_METRICS=1 npm run tauri -- dev` 后返回 200。
 15. 远程 MCP 端点（`--enable-mcp-server`）：自动回归 `cargo test --locked -p deepseek-code-core --lib mcp::server`（OAuth 存储、会话协议、模式工具集合、工作区工具）、`cargo test --locked -p deepseek-code-desktop --test mcp_endpoint_bridge`（未开开关时不提供；401 带 `resource_metadata`；授权页、拒绝回跳、错误令牌、PKCE 换码、码只能用一次、令牌绑定模式、服务器访问令牌不能调用、会话 ID、Read 与 `get_project_context`、刷新轮换）、`--lib bridge::routes::mcp_endpoint` 与 `--bin dcd-server`。手工：`dcd-server --enable-mcp-server --mcp-public-url <隧道地址>` 配合 `cloudflared tunnel --url http://127.0.0.1:<端口>`，在 Gemini 网页版 Developer Mode 新建连接（URL `https://<隧道地址>/api/mcp/code/gemini`，名称不要与已有应用重名，填 `--print-mcp-client` 的 Client ID/secret），完成授权页后 Tool schemas 列出工具、只读工具有 Read-only 标记；让 Gemini 读文件、调用 `get_project_context`、`workspace_create`/`workspace_switch`；`auto` 下需要确认的 Bash 返回拒绝说明。用 Auto 或 Task 模式让 Gemini 完成“切换工作区 → Read → Edit → Bash `git diff`”，最终回复展示 diff；改过工具 schema 后在 Tool schemas 页点 Sync schema。
+
+16. 知识库：在浏览器登录 `dc-server`，打开「工具 → 知识库」并切到列表。新建笔记、填写唯一标题并保存，搜索该标题应只显示匹配项。粘贴 Markdown 导入后刷新仍能看到内容；删除测试笔记，再搜索应无匹配项。
 
 ## Shell 配置与终端
 
@@ -204,6 +206,7 @@ Desktop 与 CLI 共用 `crates/core` 的监控服务。Bridge 在 `src-tauri/src
 ## 按改动范围选择场景
 
 - `MemoryPanel`、`api/memory`、Bridge 的 memory 路由、core 的 memory 模块：A
+- `KnowledgePanel`、`kb_*` Web 适配器、Bridge 的 knowledge 路由：E16
 - `AgentCustomization`、`api/customization`、`routes/customization.rs`、`services/customization.rs`、`prompt/`：B
 - `scheduler/`、`task/cron.rs`、`TaskList`、`NewTaskModal`、Desktop 入口 `main.rs` 的调度部分：C
 - `CustomizePage`：B、D5

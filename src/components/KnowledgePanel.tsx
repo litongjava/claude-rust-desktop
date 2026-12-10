@@ -2,7 +2,6 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { Search, Plus, Trash2, FileText, GitBranch, Upload, X, Loader2, Eye, Edit3, Network, List, RefreshCw } from 'lucide-react';
 import { invokeDesktop as invoke } from '../platform/native';
 import { useI18n } from '../hooks/useI18n';
-import { hasNativeDesktop } from '../services/bridgeConnection';
 
 /* ── Types ── */
 interface KnowledgeNode {
@@ -71,18 +70,16 @@ const KnowledgePanel: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const desktop = hasNativeDesktop();
   const [viewMode, setViewMode] = useState<'graph' | 'list'>('graph');
   const [editorOpen, setEditorOpen] = useState(false);
   const [editTitle, setEditTitle] = useState('');
   const [editContent, setEditContent] = useState('');
   const [editTags, setEditTags] = useState('');
   const [hoveredId, setHoveredId] = useState<string | null>(null);
-  const [importText, setImportText] = useState('');
+  const [importText, setImportText] = useState<string | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   const loadData = useCallback(async () => {
-    if (!desktop) return;
     setLoading(true);
     setLoadError(null);
     try {
@@ -92,7 +89,7 @@ const KnowledgePanel: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
       setGraph(runForceSimulation(g.nodes, g.edges));
     } catch (e) { setLoadError(String(e instanceof Error ? e.message : e)); }
     setLoading(false);
-  }, [desktop]);
+  }, []);
 
   useEffect(() => { loadData(); }, [loadData]);
 
@@ -180,10 +177,10 @@ const KnowledgePanel: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
   };
 
   const handleImport = async () => {
-    if (!importText.trim()) return;
+    if (!importText?.trim()) return;
     const filePath = `import-${Date.now()}.md`;
     await kb.import(filePath, importText);
-    setImportText('');
+    setImportText(null);
     await loadData();
   };
 
@@ -205,7 +202,7 @@ const KnowledgePanel: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
         <div className="flex items-center gap-1">
           <button type="button" aria-label={t('knowledge.graphView')} title={t('knowledge.graphView')} aria-pressed={viewMode === 'graph'} onClick={() => setViewMode('graph')} className={`p-1.5 rounded ${viewMode === 'graph' ? 'bg-deepseek-hover text-accent' : 'text-deepseek-textSecondary hover:text-deepseek-text'}`}><Network size={14} /></button>
           <button type="button" aria-label={t('knowledge.listView')} title={t('knowledge.listView')} aria-pressed={viewMode === 'list'} onClick={() => setViewMode('list')} className={`p-1.5 rounded ${viewMode === 'list' ? 'bg-deepseek-hover text-accent' : 'text-deepseek-textSecondary hover:text-deepseek-text'}`}><List size={14} /></button>
-          <button type="button" aria-label={t('knowledge.refresh')} title={t('knowledge.refresh')} disabled={!desktop} onClick={loadData} className="p-1.5 rounded text-deepseek-textSecondary hover:text-deepseek-text"><RefreshCw size={14} /></button>
+          <button type="button" aria-label={t('knowledge.refresh')} title={t('knowledge.refresh')} onClick={loadData} className="p-1.5 rounded text-deepseek-textSecondary hover:text-deepseek-text"><RefreshCw size={14} /></button>
           {onClose && <button type="button" aria-label={t('knowledge.close')} title={t('knowledge.close')} onClick={onClose} className="p-1.5 rounded hover:bg-deepseek-hover text-deepseek-textSecondary"><X size={14} /></button>}
         </div>
       </div>
@@ -219,7 +216,6 @@ const KnowledgePanel: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
         </div>
       </div>
 
-      {!desktop && <p role="note" className="mx-3 mt-3 rounded-lg border border-deepseek-border bg-deepseek-hover/40 px-3 py-2 text-[12px] text-deepseek-textSecondary">{t('knowledge.desktopOnly')}</p>}
       {loadError && <p role="alert" className="mx-3 mt-3 text-[12px] text-danger">{t('knowledge.loadFailed', { error: loadError })}</p>}
       {/* Content */}
       <div className="flex-1 flex overflow-hidden">
@@ -270,14 +266,14 @@ const KnowledgePanel: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
           )}
           {/* Action buttons */}
           <div className="flex items-center gap-1 px-3 py-2 border-t border-deepseek-border shrink-0">
-            <button type="button" disabled={!desktop} onClick={handleCreate} className="disabled:opacity-50 flex items-center gap-1 px-2.5 py-1.5 text-[11px] bg-accent-subtle text-accent hover:brightness-95 rounded-lg transition-colors"><Plus size={12} />{t('knowledge.new')}</button>
-            <button type="button" disabled={!desktop} onClick={() => setImportText(importText ? '' : 'paste')} className="disabled:opacity-50 flex items-center gap-1 px-2.5 py-1.5 text-[11px] bg-deepseek-hover text-deepseek-textSecondary hover:text-deepseek-text rounded-lg transition-colors"><Upload size={12} />{t('knowledge.import')}</button>
+            <button type="button" onClick={handleCreate} className="flex items-center gap-1 px-2.5 py-1.5 text-[11px] bg-accent-subtle text-accent hover:brightness-95 rounded-lg transition-colors"><Plus size={12} />{t('knowledge.new')}</button>
+            <button type="button" aria-expanded={importText !== null} onClick={() => setImportText(importText === null ? '' : null)} className="flex items-center gap-1 px-2.5 py-1.5 text-[11px] bg-deepseek-hover text-deepseek-textSecondary hover:text-deepseek-text rounded-lg transition-colors"><Upload size={12} />{t('knowledge.import')}</button>
           </div>
-          {importText === 'paste' && (
+          {importText !== null && (
             <div className="px-3 py-2 border-t border-deepseek-border">
-              <textarea value={importText === 'paste' ? '' : importText} onChange={e => setImportText(e.target.value)}
+              <textarea value={importText} onChange={e => setImportText(e.target.value)}
                 placeholder={t('knowledge.importPlaceholder')} className="w-full h-20 bg-deepseek-hover text-[11px] text-deepseek-text p-2 rounded-lg outline-none resize-none" />
-              <button onClick={handleImport} className="mt-1 text-[11px] text-blue-400 hover:underline">{t('knowledge.import')}</button>
+              <button disabled={!importText.trim()} onClick={handleImport} className="mt-1 text-[11px] text-blue-400 hover:underline disabled:opacity-50">{t('knowledge.import')}</button>
             </div>
           )}
         </div>

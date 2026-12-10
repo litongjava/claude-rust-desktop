@@ -1852,7 +1852,6 @@
     "linksTo": "Links to",
     "linkedFrom": "Linked from",
     "notCreated": "{name} (not created)",
-    "desktopOnly": "The knowledge base is stored by the desktop app. Open DeepSeek Code Desktop to view and edit it.",
     "loadFailed": "Could not load the knowledge base: {error}",
     "graphView": "Graph view",
     "listView": "List view",

@@ -1852,7 +1852,6 @@
     "linksTo": "链接到",
     "linkedFrom": "被链接",
     "notCreated": "{name}（未创建）",
-    "desktopOnly": "知识库由桌面端保存。请在 DeepSeek Code 桌面版中查看和编辑。",
     "loadFailed": "无法加载知识库：{error}",
     "graphView": "图谱视图",
     "listView": "列表视图",

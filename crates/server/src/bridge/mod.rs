@@ -11,6 +11,7 @@ use crate::db::session_store::Stores;
 use crate::engine::EnginePool;
 use crate::fs::FileOperations;
 use crate::git::GitIntegration;
+use crate::knowledge::KnowledgeBase;
 use crate::logger::Logger;
 use crate::mcp::{McpServerManager, McpServerConfig};
 use crate::memory::{MemExClient, MemorySearchRequest, MemoryIngestRequest, MemoryItem, MemoryStats, ContextManager};
@@ -222,6 +223,7 @@ pub struct BridgeServer {
     preview_engine: Arc<PreviewEngine>,
     analytics_store: Arc<AnalyticsStore>,
     context_manager: Arc<Mutex<ContextManager>>,
+    knowledge: tokio::sync::OnceCell<Arc<KnowledgeBase>>,
     data_dir: Arc<PathBuf>,
 }
 
@@ -362,6 +364,7 @@ impl BridgeServer {
             preview_engine,
             analytics_store,
             context_manager,
+            knowledge: Default::default(),
             data_dir: Arc::new(data_dir),
         }
     }
@@ -377,6 +380,19 @@ impl BridgeServer {
 
     pub fn permission_manager(&self) -> Arc<PermissionManager> {
         self.permission_manager.clone()
+    }
+
+    /// Native commands and HTTP routes must see the same in-memory nodes.
+    pub async fn knowledge_base(&self) -> Arc<KnowledgeBase> {
+        self.knowledge
+            .get_or_init(|| async {
+                let dir = crate::data_layout::DataLayout::from_root(self.data_dir.as_path()).knowledge();
+                let kb = KnowledgeBase::new(dir);
+                kb.load().await;
+                Arc::new(kb)
+            })
+            .await
+            .clone()
     }
 
     pub async fn start(&self, port: u16) -> Result<()> {
@@ -441,7 +457,7 @@ impl BridgeServer {
         if let Err(e) = self.mcp_server_manager.initialize().await {
             tracing::error!(module = "Bridge", "Failed to initialize MCP server manager: {}", e);
         }
-        let mut app = routes::build_all_routes().merge(routes::github::routes(https));
+        let mut app = routes::build_all_routes(self.knowledge_base().await).merge(routes::github::routes(https));
         if let Some(endpoint) = mcp {
             app = app.merge(routes::mcp_endpoint::routes(endpoint));
         }
@@ -531,7 +547,7 @@ impl BridgeServer {
             }
         });
 
-        let mut app = routes::build_all_routes()
+        let mut app = routes::build_all_routes(self.knowledge_base().await)
             .merge(server_mode_routes(policy.clone(), options.is_https()))
             .merge(routes::github::routes(options.is_https()));
         if options.enable_mcp_server {

@@ -10,9 +10,9 @@ export class DesktopOnlyError extends Error {
 
 type Args = Record<string, unknown>;
 
-async function postBridge(path: string, body: unknown): Promise<unknown> {
+async function bridgeJson(path: string, method = 'GET', body?: unknown): Promise<unknown> {
   const { request } = await import('../api/client');
-  const response = await request(path, { method: 'POST', body: JSON.stringify(body) });
+  const response = await request(path, { method, body: JSON.stringify(body) });
   return response.json();
 }
 
@@ -21,7 +21,16 @@ async function postBridge(path: string, body: unknown): Promise<unknown> {
  * or browser APIs. Keep each entry's result shape identical to the Tauri command.
  */
 const webFallbacks: Record<string, (args: Args) => Promise<unknown>> = {
-  peripheral_command: args => postBridge('/peripheral', { request: args.request }),
+  peripheral_command: args => bridgeJson('/peripheral', 'POST', { request: args.request }),
+  kb_list: () => bridgeJson('/knowledge'),
+  kb_get: args => bridgeJson(`/knowledge/${encodeURIComponent(String(args.id))}`),
+  kb_search: args => bridgeJson(`/knowledge/search?q=${encodeURIComponent(String(args.query ?? ''))}`),
+  kb_add: args => bridgeJson('/knowledge', 'POST', args.node),
+  kb_delete: args => bridgeJson(`/knowledge/${encodeURIComponent(String(args.id))}`, 'DELETE'),
+  kb_graph: () => bridgeJson('/knowledge/graph'),
+  kb_import: args => bridgeJson('/knowledge/import', 'POST', {
+    fileName: String(args.filePath ?? '').split(/[\\/]/).pop(), content: args.content,
+  }),
   open_external_url: async args => { window.open(String(args.url), '_blank', 'noopener,noreferrer'); },
 };
 

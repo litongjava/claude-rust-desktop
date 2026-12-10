@@ -9,6 +9,9 @@ use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
+#[path = "accounts/knowledge.rs"]
+mod knowledge;
+
 const KEY: &str = "owner-access-key-0123456789";
 
 fn server(root: &std::path::Path, key_login: bool) -> Router {
