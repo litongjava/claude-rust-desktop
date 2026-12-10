@@ -1,6 +1,8 @@
+import { useI18n } from '../../hooks/useI18n';
 import React, { useEffect, useState } from 'react';
 import { getDashboard, getStatsTrends, getStatsCost } from '../../adminApi';
-import { Users, MessageSquare, Key, Zap, UserPlus, CreditCard, DollarSign, TrendingUp, TrendingDown } from 'lucide-react';
+import { getErrorMessage } from '../../utils/errorHelpers';
+import { Users, MessageSquare, Key, Zap, UserPlus, CreditCard, DollarSign, TrendingDown } from 'lucide-react';
 import { LineChart, Line, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer } from 'recharts';
 
 interface DashboardData {
@@ -21,25 +23,16 @@ interface DashboardData {
   };
 }
 
-function formatTokens(n: number) {
-  if (n >= 1e6) return (n / 1e6).toFixed(1) + 'M';
-  if (n >= 1e3) return (n / 1e3).toFixed(1) + 'K';
-  return String(n);
-}
-
-function formatYuan(n: number) {
-  return '¥' + (n / 100).toFixed(2);
-}
-
 export default function AdminDashboard() {
+  const { t } = useI18n();
   const [data, setData] = useState<DashboardData | null>(null);
-  const [error, setError] = useState('');
+  const [error, setError] = useState<string | null>(null);
   const [trends, setTrends] = useState<any[]>([]);
   const [costTrends, setCostTrends] = useState<any[]>([]);
   const [days, setDays] = useState(30);
 
   const load = () => {
-    getDashboard().then(setData).catch(e => setError(e.message));
+    getDashboard().then(setData).catch(e => setError(getErrorMessage(e, '')));
   };
 
   const loadCharts = () => {
@@ -47,25 +40,30 @@ export default function AdminDashboard() {
     getStatsCost(days).then(d => setCostTrends(d.dailyCost || [])).catch(() => {});
   };
 
-  useEffect(() => { load(); const t = setInterval(load, 30000); return () => clearInterval(t); }, []);
+  useEffect(() => { load(); const timer = setInterval(load, 30000); return () => clearInterval(timer); }, []);
   useEffect(() => { loadCharts(); }, [days]);
 
-  if (error) return <div className="p-8 text-red-500">{error}</div>;
-  if (!data) return <div className="p-8 text-gray-400">加载中...</div>;
+  if (error !== null) return <div className="p-8 text-danger" role="alert">{error || t('adminPages.dashboard.loadError')}</div>;
+  if (!data) return <div className="p-8 text-deepseek-textSecondary">{t('common.loading')}</div>;
 
+  const formatTokens = (n: number) => {
+    if (n >= 1e6) return t('adminPages.dashboard.millions', { count: (n / 1e6).toFixed(1) });
+    if (n >= 1e3) return t('adminPages.dashboard.thousands', { count: (n / 1e3).toFixed(1) });
+    return String(n);
+  };
   const todayCostDollar = (data.todayCost || 0) / 10000; // cost_units to dollars
   const todayRevenueYuan = (data.todayRevenue || 0) / 100;
 
   const cards = [
-    { label: '总用户', value: data.totalUsers, icon: Users, color: 'bg-blue-500' },
-    { label: '今日新增', value: data.todayNewUsers, icon: UserPlus, color: 'bg-green-500' },
-    { label: '今日消息', value: data.todayMessages, icon: MessageSquare, color: 'bg-purple-500' },
-    { label: '今日 Token (入)', value: formatTokens(data.todayTokensInput), icon: Zap, color: 'bg-orange-500' },
-    { label: '今日 Token (出)', value: formatTokens(data.todayTokensOutput), icon: Zap, color: 'bg-red-500' },
-    { label: '密钥池 (可用/总)', value: `${data.keyPool.healthy || 0}/${data.keyPool.total || 0}`, icon: Key, color: 'bg-cyan-500' },
-    { label: '活跃订阅', value: data.activeSubscriptions, icon: CreditCard, color: 'bg-indigo-500' },
-    { label: '今日成本', value: `$${todayCostDollar.toFixed(4)}`, icon: TrendingDown, color: 'bg-rose-500' },
-    { label: '今日收入', value: `¥${todayRevenueYuan.toFixed(2)}`, icon: DollarSign, color: 'bg-emerald-500' },
+    { label: t('adminPages.dashboard.users'), value: data.totalUsers, icon: Users, color: 'bg-blue-500' },
+    { label: t('adminPages.dashboard.newToday'), value: data.todayNewUsers, icon: UserPlus, color: 'bg-green-500' },
+    { label: t('adminPages.dashboard.messages'), value: data.todayMessages, icon: MessageSquare, color: 'bg-purple-500' },
+    { label: t('adminPages.dashboard.inputToday'), value: formatTokens(data.todayTokensInput), icon: Zap, color: 'bg-orange-500' },
+    { label: t('adminPages.dashboard.outputToday'), value: formatTokens(data.todayTokensOutput), icon: Zap, color: 'bg-red-500' },
+    { label: t('adminPages.dashboard.keys'), value: t('adminPages.dashboard.available', { available: data.keyPool.healthy || 0, total: data.keyPool.total || 0 }), icon: Key, color: 'bg-cyan-500' },
+    { label: t('adminPages.dashboard.subscriptions'), value: data.activeSubscriptions, icon: CreditCard, color: 'bg-indigo-500' },
+    { label: t('adminPages.dashboard.costToday'), value: t('adminPages.dashboard.usd', { amount: todayCostDollar.toFixed(4) }), icon: TrendingDown, color: 'bg-rose-500' },
+    { label: t('adminPages.dashboard.revenueToday'), value: t('adminPages.dashboard.yuan', { amount: todayRevenueYuan.toFixed(2) }), icon: DollarSign, color: 'bg-emerald-500' },
   ];
 
   // Prepare chart data
@@ -91,29 +89,29 @@ export default function AdminDashboard() {
 
   return (
     <div className="p-8">
-      <h2 className="text-xl font-semibold text-gray-800 mb-6">Dashboard</h2>
+      <h2 className="text-xl font-semibold text-deepseek-text mb-6">{t('adminPages.dashboard.title')}</h2>
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-4">
         {cards.map(c => (
-          <div key={c.label} className="bg-white rounded-xl border border-gray-200 p-5 flex items-start gap-4">
+          <div key={c.label} className="surface-card p-5 flex items-start gap-4">
             <div className={`${c.color} p-2.5 rounded-lg text-white`}>
               <c.icon size={20} />
             </div>
             <div>
-              <div className="text-2xl font-bold text-gray-800">{c.value}</div>
-              <div className="text-sm text-gray-500 mt-0.5">{c.label}</div>
+              <div className="text-2xl font-bold text-deepseek-text">{c.value}</div>
+              <div className="text-sm text-deepseek-textSecondary mt-0.5">{c.label}</div>
             </div>
           </div>
         ))}
       </div>
       {data.keyPool.down > 0 && (
         <div className="mt-4 p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-600">
-          ⚠ {data.keyPool.down} 个密钥状态异常 (down)
+          {t('adminPages.dashboard.down', { count: data.keyPool.down })}
         </div>
       )}
       {/* Profit Overview */}
       {data.profit && (
-        <div className="mt-6 bg-white rounded-xl border border-gray-200 p-5">
-          <h3 className="text-sm font-semibold text-gray-700 mb-4">利润概览</h3>
+        <div className="mt-6 surface-card p-5">
+          <h3 className="text-sm font-semibold text-deepseek-text mb-4">{t('adminPages.dashboard.profit')}</h3>
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
             {(() => {
               const p = data.profit!;
@@ -124,18 +122,18 @@ export default function AdminDashboard() {
               const totalProfit = totalRevenueYuan - p.totalRecharge;
               const totalRate = totalRevenueYuan > 0 ? ((totalProfit / totalRevenueYuan) * 100).toFixed(1) : '0.0';
               return [
-                { label: '本月收入', value: `¥${monthRevenueYuan.toFixed(2)}`, color: 'text-emerald-600' },
-                { label: '本月充值', value: `¥${p.monthRecharge.toFixed(2)}`, color: 'text-orange-600' },
-                { label: '本月利润', value: `¥${monthProfit.toFixed(2)}`, color: monthProfit >= 0 ? 'text-emerald-600' : 'text-red-600' },
-                { label: '本月利润率', value: `${monthRate}%`, color: Number(monthRate) >= 0 ? 'text-blue-600' : 'text-red-600' },
-                { label: '累计收入', value: `¥${totalRevenueYuan.toFixed(2)}`, color: 'text-emerald-600' },
-                { label: '累计充值', value: `¥${p.totalRecharge.toFixed(2)}`, color: 'text-orange-600' },
-                { label: '累计利润', value: `¥${totalProfit.toFixed(2)}`, color: totalProfit >= 0 ? 'text-emerald-600' : 'text-red-600' },
-                { label: '累计利润率', value: `${totalRate}%`, color: Number(totalRate) >= 0 ? 'text-blue-600' : 'text-red-600' },
+                { label: t('adminPages.dashboard.monthRevenue'), value: t('adminPages.dashboard.yuan', { amount: monthRevenueYuan.toFixed(2) }), color: 'text-emerald-600' },
+                { label: t('adminPages.dashboard.monthRecharge'), value: t('adminPages.dashboard.yuan', { amount: p.monthRecharge.toFixed(2) }), color: 'text-orange-600' },
+                { label: t('adminPages.dashboard.monthProfit'), value: t('adminPages.dashboard.yuan', { amount: monthProfit.toFixed(2) }), color: monthProfit >= 0 ? 'text-emerald-600' : 'text-red-600' },
+                { label: t('adminPages.dashboard.monthMargin'), value: t('adminPages.dashboard.percent', { value: monthRate }), color: Number(monthRate) >= 0 ? 'text-blue-600' : 'text-red-600' },
+                { label: t('adminPages.dashboard.totalRevenue'), value: t('adminPages.dashboard.yuan', { amount: totalRevenueYuan.toFixed(2) }), color: 'text-emerald-600' },
+                { label: t('adminPages.dashboard.totalRecharge'), value: t('adminPages.dashboard.yuan', { amount: p.totalRecharge.toFixed(2) }), color: 'text-orange-600' },
+                { label: t('adminPages.dashboard.totalProfit'), value: t('adminPages.dashboard.yuan', { amount: totalProfit.toFixed(2) }), color: totalProfit >= 0 ? 'text-emerald-600' : 'text-red-600' },
+                { label: t('adminPages.dashboard.totalMargin'), value: t('adminPages.dashboard.percent', { value: totalRate }), color: Number(totalRate) >= 0 ? 'text-blue-600' : 'text-red-600' },
               ].map(item => (
                 <div key={item.label} className="text-center">
                   <div className={`text-lg font-bold ${item.color}`}>{item.value}</div>
-                  <div className="text-xs text-gray-500 mt-0.5">{item.label}</div>
+                  <div className="text-xs text-deepseek-textSecondary mt-0.5">{item.label}</div>
                 </div>
               ));
             })()}
@@ -145,19 +143,19 @@ export default function AdminDashboard() {
       {/* Trend Charts */}
       <div className="mt-8">
         <div className="flex items-center justify-between mb-4">
-          <h3 className="text-lg font-semibold text-gray-800">趋势图表</h3>
+          <h3 className="text-lg font-semibold text-deepseek-text">{t('adminPages.dashboard.trends')}</h3>
           <div className="flex gap-1">
             {[7, 30, 90].map(d => (
               <button key={d} onClick={() => setDays(d)}
-                className={`px-3 py-1 text-xs rounded-lg ${days === d ? 'bg-blue-500 text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}>
-                {d} 天
+                aria-pressed={days === d} className={`btn btn-sm ${days === d ? 'btn-primary' : 'btn-secondary'}`}>
+                {t('adminPages.dashboard.days', { count: d })}
               </button>
             ))}
           </div>
         </div>
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <div className="bg-white rounded-xl border border-gray-200 p-5">
-            <h4 className="text-sm font-medium text-gray-600 mb-3">每日请求数 & 输出 Token (K)</h4>
+          <div className="surface-card p-5">
+            <h4 className="text-sm font-medium text-deepseek-textSecondary mb-3">{t('adminPages.dashboard.dailyRequests')}</h4>
             <ResponsiveContainer width="100%" height={240}>
               <LineChart data={chartData}>
                 <CartesianGrid strokeDasharray="3 3" />
@@ -166,13 +164,13 @@ export default function AdminDashboard() {
                 <YAxis yAxisId="right" orientation="right" tick={{ fontSize: 11 }} />
                 <Tooltip />
                 <Legend />
-                <Line yAxisId="left" type="monotone" dataKey="requests" stroke="#6366f1" name="请求数" dot={false} />
-                <Line yAxisId="right" type="monotone" dataKey="tokens_output" stroke="#f97316" name="输出Token(K)" dot={false} />
+                <Line yAxisId="left" type="monotone" dataKey="requests" stroke="var(--info)" name={t('adminPages.dashboard.requests')} dot={false} />
+                <Line yAxisId="right" type="monotone" dataKey="tokens_output" stroke="var(--warning)" name={t('adminPages.dashboard.outputTokens')} dot={false} />
               </LineChart>
             </ResponsiveContainer>
           </div>
-          <div className="bg-white rounded-xl border border-gray-200 p-5">
-            <h4 className="text-sm font-medium text-gray-600 mb-3">活跃用户 & 新注册</h4>
+          <div className="surface-card p-5">
+            <h4 className="text-sm font-medium text-deepseek-textSecondary mb-3">{t('adminPages.dashboard.userTrends')}</h4>
             <ResponsiveContainer width="100%" height={240}>
               <LineChart data={chartData}>
                 <CartesianGrid strokeDasharray="3 3" />
@@ -180,25 +178,25 @@ export default function AdminDashboard() {
                 <YAxis tick={{ fontSize: 11 }} />
                 <Tooltip />
                 <Legend />
-                <Line type="monotone" dataKey="active_users" stroke="#3b82f6" name="活跃用户" dot={false} />
-                <Line type="monotone" dataKey="new_users" stroke="#10b981" name="新注册" dot={false} />
+                <Line type="monotone" dataKey="active_users" stroke="var(--info)" name={t('adminPages.dashboard.activeUsers')} dot={false} />
+                <Line type="monotone" dataKey="new_users" stroke="var(--success)" name={t('adminPages.dashboard.registrations')} dot={false} />
               </LineChart>
             </ResponsiveContainer>
           </div>
-          <div className="bg-white rounded-xl border border-gray-200 p-5">
-            <h4 className="text-sm font-medium text-gray-600 mb-3">每日收入 (¥)</h4>
+          <div className="surface-card p-5">
+            <h4 className="text-sm font-medium text-deepseek-textSecondary mb-3">{t('adminPages.dashboard.dailyRevenue')}</h4>
             <ResponsiveContainer width="100%" height={240}>
               <BarChart data={chartData}>
                 <CartesianGrid strokeDasharray="3 3" />
                 <XAxis dataKey="date" tick={{ fontSize: 11 }} />
                 <YAxis tick={{ fontSize: 11 }} />
                 <Tooltip />
-                <Bar dataKey="revenue" fill="#10b981" name="收入(¥)" radius={[4, 4, 0, 0]} />
+                <Bar dataKey="revenue" fill="var(--success)" name={t('adminPages.dashboard.revenueCny')} radius={[4, 4, 0, 0]} />
               </BarChart>
             </ResponsiveContainer>
           </div>
-          <div className="bg-white rounded-xl border border-gray-200 p-5">
-            <h4 className="text-sm font-medium text-gray-600 mb-3">成本 ($) vs 收入 (¥)</h4>
+          <div className="surface-card p-5">
+            <h4 className="text-sm font-medium text-deepseek-textSecondary mb-3">{t('adminPages.dashboard.comparison')}</h4>
             <ResponsiveContainer width="100%" height={240}>
               <LineChart data={comparisonData}>
                 <CartesianGrid strokeDasharray="3 3" />
@@ -206,8 +204,8 @@ export default function AdminDashboard() {
                 <YAxis tick={{ fontSize: 11 }} />
                 <Tooltip />
                 <Legend />
-                <Line type="monotone" dataKey="cost" stroke="#ef4444" name="成本" dot={false} />
-                <Line type="monotone" dataKey="revenue" stroke="#10b981" name="收入" dot={false} />
+                <Line type="monotone" dataKey="cost" stroke="var(--danger)" name={t('adminPages.dashboard.cost')} dot={false} />
+                <Line type="monotone" dataKey="revenue" stroke="var(--success)" name={t('adminPages.dashboard.revenue')} dot={false} />
               </LineChart>
             </ResponsiveContainer>
           </div>

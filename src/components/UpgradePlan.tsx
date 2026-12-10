@@ -1,5 +1,7 @@
+import { useI18n } from '../hooks/useI18n';
 import React, { useState, useEffect, useRef } from 'react';
-import { Crown, Zap, Star, Gem, Clock, Calendar, Check, X } from 'lucide-react';
+import { DEFAULT_STYLE, PLAN_STYLES } from './upgradePlanStyles';
+import { Check, X } from 'lucide-react';
 import { getPlans, createPaymentOrder, getPaymentStatus, getUserUsage, redeemCode, getUserModels } from '../api';
 
 interface UpgradePlanProps {
@@ -32,17 +34,8 @@ interface BillingConfig {
   cache_read_multiplier: number;
 }
 
-const PLAN_STYLES: Record<string, { icon: React.ElementType; color: string; bg: string; border: string; badge?: string }> = {
-  '体验包': { icon: Zap, color: 'text-amber-600 dark:text-amber-400', bg: 'bg-amber-50 dark:bg-amber-900/20', border: 'border-amber-200 dark:border-amber-700', badge: '入门' },
-  '日卡': { icon: Clock, color: 'text-sky-600 dark:text-sky-400', bg: 'bg-sky-50 dark:bg-sky-900/20', border: 'border-sky-200 dark:border-sky-700' },
-  '周卡': { icon: Calendar, color: 'text-violet-600 dark:text-violet-400', bg: 'bg-violet-50 dark:bg-violet-900/20', border: 'border-violet-200 dark:border-violet-700' },
-  '基础月卡': { icon: Star, color: 'text-emerald-600 dark:text-emerald-400', bg: 'bg-emerald-50 dark:bg-emerald-900/20', border: 'border-emerald-200 dark:border-emerald-700' },
-  '专业月卡': { icon: Crown, color: 'text-blue-600 dark:text-blue-400', bg: 'bg-blue-50 dark:bg-blue-900/20', border: 'border-blue-200 dark:border-blue-700', badge: '热门' },
-  '尊享月卡': { icon: Gem, color: 'text-purple-600 dark:text-purple-400', bg: 'bg-purple-50 dark:bg-purple-900/20', border: 'border-purple-200 dark:border-purple-700', badge: '旗舰' },
-};
-const DEFAULT_STYLE: { icon: React.ElementType; color: string; bg: string; border: string; badge?: string } = { icon: Star, color: 'text-gray-600 dark:text-gray-400', bg: 'bg-gray-50 dark:bg-gray-800', border: 'border-gray-200 dark:border-gray-600' };
-
 const UpgradePlan = ({ onClose }: UpgradePlanProps) => {
+  const { t } = useI18n();
   const [plans, setPlans] = useState<Plan[]>([]);
   const [billingModels, setBillingModels] = useState<BillingModel[]>([]);
   const [currentPlanId, setCurrentPlanId] = useState<number | null>(null);
@@ -82,7 +75,9 @@ const UpgradePlan = ({ onClose }: UpgradePlanProps) => {
     return () => { clearPolling(); };
   }, []);
 
-  const formatPrice = (cents: number) => `¥${(cents / 100).toFixed(cents % 100 === 0 ? 0 : 1)}`;
+  const formatPrice = (cents: number) => t('adminPages.dashboard.yuan', { amount: (cents / 100).toFixed(cents % 100 === 0 ? 0 : 1) });
+
+  const formatDays = (count: number) => count === 1 ? t('adminPages.upgrade.oneDay') : t('adminPages.dashboard.days', { count });
 
   const BASE_PRICE_PER_M = 2.0;
   const AVG_INPUT = 70000;
@@ -149,15 +144,15 @@ const UpgradePlan = ({ onClose }: UpgradePlanProps) => {
     if (isCurrent) return false;
     const isTargetMonthly = MONTHLY_IDS.includes(plan.id);
     if (isCurrentMonthly && isTargetMonthly) {
-      // 月卡→月卡：只允许升级（高于当前）
+      // Monthly subscribers can only upgrade to a higher quota.
       if (currentPlanQuota !== null && plan.token_quota <= currentPlanQuota) return false;
       return true;
     }
     if (!isCurrentMonthly) {
-      // 当前是短期卡：允许原价购买任何套餐
+      // Short-term subscribers can buy any plan at full price.
       return true;
     }
-    // 当前是月卡，目标是短期卡：不允许
+    // Monthly subscribers cannot buy short-term plans.
     return false;
   };
 
@@ -182,11 +177,11 @@ const UpgradePlan = ({ onClose }: UpgradePlanProps) => {
       if (data.qrcodeUrl) {
         setQrcodeUrl(data.qrcodeUrl);
       } else {
-        throw new Error('支付网关未返回二维码，请稍后重试');
+        throw new Error(t('adminPages.upgrade.missingQr'));
       }
       startPolling(data.orderId);
     } catch (err: any) {
-      setError(err.message || '创建订单失败');
+      setError(err?.message || t('adminPages.upgrade.orderError'));
       setPayStep('select');
     }
   };
@@ -225,12 +220,12 @@ const UpgradePlan = ({ onClose }: UpgradePlanProps) => {
       setRedeemResult(data); setRedeemInput('');
       setTimeout(() => window.location.reload(), 3000);
     } catch (err: any) {
-      setRedeemError(err.message || '兑换失败');
+      setRedeemError(err?.message || t('adminPages.upgrade.redeemError'));
     } finally { setRedeeming(false); }
   };
 
   if (loading) {
-    return <div className="flex-1 flex items-center justify-center h-full bg-deepseek-bg"><div className="text-[14px] text-deepseek-textSecondary">加载中...</div></div>;
+    return <div className="flex-1 flex items-center justify-center h-full bg-deepseek-bg"><div className="text-[14px] text-deepseek-textSecondary">{t('common.loading')}</div></div>;
   }
 
   // --- Detail modal ---
@@ -271,80 +266,80 @@ const UpgradePlan = ({ onClose }: UpgradePlanProps) => {
                 <p className="text-[12px] text-deepseek-textSecondary">{plan.description}</p>
               </div>
             </div>
-            <button onClick={() => setDetailPlan(null)} className="text-deepseek-textSecondary hover:text-deepseek-text"><X size={20} /></button>
+            <button onClick={() => setDetailPlan(null)} aria-label={t('common.close')} className="btn-icon"><X size={20} /></button>
           </div>
 
           <div className="px-6 py-5">
             {/* Price + quota */}
             <div className="flex items-baseline gap-2 mb-1">
               <span className="text-[32px] font-bold text-deepseek-text">{formatPrice(plan.price)}</span>
-              <span className="text-[14px] text-deepseek-textSecondary">/ {plan.duration_days} 天</span>
+              <span className="text-[14px] text-deepseek-textSecondary">/ {formatDays(plan.duration_days)}</span>
             </div>
-            <div className="text-[13px] text-deepseek-textSecondary mb-5">总额度 ${totalUSD.toFixed(2)}</div>
+            <div className="text-[13px] text-deepseek-textSecondary mb-5">{t('adminPages.upgrade.totalCredit', { amount: totalUSD.toFixed(2) })}</div>
 
             {/* Rounds table */}
             <div className={`rounded-xl p-4 mb-4 ${style.bg} border ${style.border}`}>
-              <h4 className={`text-[13px] font-semibold ${style.color} mb-3`}>预估对话轮数（Opus 4.6）</h4>
+              <h4 className={`text-[13px] font-semibold ${style.color} mb-3`}>{t('adminPages.upgrade.estimates')}</h4>
               <table className="w-full text-[13px]">
                 <thead>
                   <tr className="text-deepseek-textSecondary">
-                    <th className="text-left pb-2 font-normal">额度类型</th>
-                    <th className="text-right pb-2 font-normal">长对话</th>
-                    <th className="text-right pb-2 font-normal">短对话</th>
+                    <th className="text-left pb-2 font-normal">{t('adminPages.upgrade.period')}</th>
+                    <th className="text-right pb-2 font-normal">{t('adminPages.upgrade.long')}</th>
+                    <th className="text-right pb-2 font-normal">{t('adminPages.upgrade.short')}</th>
                   </tr>
                 </thead>
                 <tbody className="text-deepseek-text">
                   {hasWindow && (
                     <tr className="border-t border-black/5">
-                      <td className="py-2">每 5 小时</td>
-                      <td className="text-right py-2 font-medium">~{opusWindow} 轮</td>
-                      <td className="text-right py-2 font-medium">~{opusShortWindow} 轮</td>
+                      <td className="py-2">{t('adminPages.upgrade.fiveHours')}</td>
+                      <td className="text-right py-2 font-medium">{t('adminPages.upgrade.roundEstimate', { count: opusWindow })}</td>
+                      <td className="text-right py-2 font-medium">{t('adminPages.upgrade.roundEstimate', { count: opusShortWindow })}</td>
                     </tr>
                   )}
                   {hasWeekly && (
                     <tr className="border-t border-black/5">
-                      <td className="py-2">每周</td>
-                      <td className="text-right py-2 font-medium">~{opusWeekly} 轮</td>
-                      <td className="text-right py-2 font-medium">~{estimateRounds(plan.weekly_budget, opusShortCost)} 轮</td>
+                      <td className="py-2">{t('adminPages.upgrade.weekly')}</td>
+                      <td className="text-right py-2 font-medium">{t('adminPages.upgrade.roundEstimate', { count: opusWeekly })}</td>
+                      <td className="text-right py-2 font-medium">{t('adminPages.upgrade.roundEstimate', { count: estimateRounds(plan.weekly_budget, opusShortCost) })}</td>
                     </tr>
                   )}
                   <tr className="border-t border-black/5">
-                    <td className="py-2">{plan.duration_days} 天总额度</td>
-                    <td className="text-right py-2 font-medium">~{opusTotal} 轮</td>
-                    <td className="text-right py-2 font-medium">~{opusShortTotal} 轮</td>
+                    <td className="py-2">{t('adminPages.upgrade.durationCredit', { duration: formatDays(plan.duration_days) })}</td>
+                    <td className="text-right py-2 font-medium">{t('adminPages.upgrade.roundEstimate', { count: opusTotal })}</td>
+                    <td className="text-right py-2 font-medium">{t('adminPages.upgrade.roundEstimate', { count: opusShortTotal })}</td>
                   </tr>
                 </tbody>
               </table>
               <div className="mt-2 pt-2 border-t border-black/5 text-[11px] text-deepseek-textSecondary">
-                Sonnet 4.6 更省额度：长对话约 {sonnetTotal} 轮 / 短对话约 {sonnetShortTotal} 轮
+                {t('adminPages.upgrade.sonnetEstimate', { long: sonnetTotal, short: sonnetShortTotal })}
               </div>
             </div>
 
             {/* Estimation note */}
             <div className="bg-deepseek-hover rounded-xl p-4 mb-4 text-[12px] text-deepseek-textSecondary leading-relaxed">
-              <p className="mb-1.5"><span className="font-medium text-deepseek-textSecondary">长对话</span>：多轮深度讨论、上传文件分析、写论文/代码等场景，每轮约消耗 ~70k input + ~3.5k output tokens（相当于 15 轮历史上下文或一次性发送 5 万字论文）。</p>
-              <p className="mb-1.5"><span className="font-medium text-deepseek-textSecondary">短对话</span>：简单问答、翻译、快速查询等场景，每轮约消耗 ~5k input + ~1k output tokens。</p>
-              <p>具体额度消耗取决于每一轮的实际用量，问简单问题消耗很少，不用担心不划算。大部分日常使用介于长短对话之间。</p>
+              <p className="mb-1.5"><span className="font-medium text-deepseek-textSecondary">{t('adminPages.upgrade.long')}</span> {t('adminPages.upgrade.longHint')}</p>
+              <p className="mb-1.5"><span className="font-medium text-deepseek-textSecondary">{t('adminPages.upgrade.short')}</span> {t('adminPages.upgrade.shortHint')}</p>
+              <p>{t('adminPages.upgrade.estimateNote')}</p>
             </div>
 
             {/* Features */}
             <div className="mb-5">
-              <h4 className="text-[13px] font-semibold text-deepseek-text mb-2">包含功能</h4>
+              <h4 className="text-[13px] font-semibold text-deepseek-text mb-2">{t('adminPages.upgrade.features')}</h4>
               <div className="grid grid-cols-2 gap-x-4 gap-y-1.5 text-[12px] text-deepseek-textSecondary">
                 {[
-                  'Claude Opus 4.6 深度推理',
-                  'Claude Sonnet 4.6 快速响应',
-                  'GPT-5.4 多模型切换',
-                  'Extended Thinking 模式',
-                  '联网搜索实时信息',
-                  '文档生成 (PPT/Word/Excel/PDF)',
-                  'Python 代码执行',
-                  '图片上传与分析',
-                  '文件上传与解读',
-                  '数据图表绘制',
+                  t('adminPages.upgrade.opus'),
+                  t('adminPages.upgrade.sonnet'),
+                  t('adminPages.upgrade.gpt'),
+                  t('adminPages.upgrade.thinking'),
+                  t('adminPages.upgrade.web'),
+                  t('adminPages.upgrade.documents'),
+                  t('adminPages.upgrade.python'),
+                  t('adminPages.upgrade.images'),
+                  t('adminPages.upgrade.files'),
+                  t('adminPages.upgrade.charts'),
                 ].map(f => (
                   <div key={f} className="flex items-center gap-1.5">
-                    <Check size={12} className="text-[#4B9C68] flex-shrink-0" />
+                    <Check size={12} className="text-success flex-shrink-0" />
                     <span>{f}</span>
                   </div>
                 ))}
@@ -356,13 +351,9 @@ const UpgradePlan = ({ onClose }: UpgradePlanProps) => {
             <button
               onClick={() => !disabled && handleBuy(plan)}
               disabled={disabled}
-              className={`w-full py-3 rounded-xl text-[15px] font-medium transition-colors ${
-                isCurrent ? 'bg-[#4B9C68]/10 text-[#4B9C68] cursor-default'
-                : disabled ? 'bg-deepseek-btnHover text-deepseek-textSecondary cursor-not-allowed'
-                : 'bg-deepseek-accent hover:opacity-90 text-white'
-              }`}
+              className={`btn w-full ${disabled ? 'btn-secondary' : 'btn-primary'}`}
             >
-              {isCurrent ? '当前套餐' : blockedBySub ? '月卡有效期内无法购买' : isUpgrade ? `升级 (${formatPrice(getUpgradePrice(plan))})` : '立即购买'}
+              {isCurrent ? t('adminPages.upgrade.currentPlan') : blockedBySub ? t('adminPages.upgrade.blocked') : isUpgrade ? t('adminPages.upgrade.upgradePrice', { price: formatPrice(getUpgradePrice(plan)) }) : t('adminPages.upgrade.buy')}
             </button>
           </div>
         </div>
@@ -374,8 +365,8 @@ const UpgradePlan = ({ onClose }: UpgradePlanProps) => {
     <div className="flex-1 flex flex-col h-full overflow-y-auto bg-deepseek-bg">
       <div className="max-w-[1000px] w-full mx-auto px-6 py-10">
         <div className="mb-8 text-center">
-          <h1 className="page-title text-[26px] mb-2">选择适合您的套餐</h1>
-          <p className="text-[15px] text-deepseek-textSecondary">升级后即可享受更多对话额度</p>
+          <h1 className="page-title text-[26px] mb-2">{t('adminPages.upgrade.title')}</h1>
+          <p className="text-[15px] text-deepseek-textSecondary">{t('adminPages.upgrade.subtitle')}</p>
         </div>
 
         {/* Plan Cards */}
@@ -384,10 +375,10 @@ const UpgradePlan = ({ onClose }: UpgradePlanProps) => {
             {/* Feature banner */}
             <div className="mb-6 px-5 py-4 rounded-2xl bg-deepseek-hover border border-deepseek-border">
               <p className="text-[13px] text-deepseek-textSecondary text-center leading-relaxed mb-2">
-                所有套餐功能完全相同，仅额度不同 — 支持 Claude Opus 4.6 / Sonnet 4.6 / GPT-5.4 等模型，含 Extended Thinking 深度推理、联网搜索、文档生成、代码执行、文件上传与分析
+                {t('adminPages.upgrade.overview')}
               </p>
               <p className="text-[12px] text-deepseek-textSecondary/70 text-center leading-relaxed">
-                额度按实际用量扣费：问简单问题消耗很少（约 $0.06~0.10/轮），深度长对话消耗较多（约 $0.30~0.50/轮），不用担心问简单问题不划算
+                {t('adminPages.upgrade.usageHint')}
               </p>
             </div>
 
@@ -405,17 +396,17 @@ const UpgradePlan = ({ onClose }: UpgradePlanProps) => {
                     key={plan.id}
                     onClick={() => setDetailPlan(plan)}
                     className={`relative flex flex-col p-5 rounded-2xl border-2 transition-all cursor-pointer hover:shadow-md bg-deepseek-input ${
-                      isCurrent ? 'border-[#4B9C68] bg-[#4B9C68]/5 dark:bg-[#4B9C68]/10' : `${style.border} hover:border-deepseek-textSecondary`
+                      isCurrent ? 'border-success bg-success-subtle' : `${style.border} hover:border-deepseek-textSecondary`
                     }`}
                   >
                     {isCurrent && (
-                      <div className="absolute top-3 right-3 flex items-center gap-0.5 px-2 py-0.5 bg-[#4B9C68]/10 text-[#4B9C68] text-[11px] font-medium rounded-full">
-                        <Check size={11} /> 当前
+                      <div className="absolute top-3 right-3 flex items-center gap-0.5 px-2 py-0.5 bg-success-subtle text-success text-[11px] font-medium rounded-full">
+                        <Check size={11} /> {t('adminPages.upgrade.currentPlan')}
                       </div>
                     )}
-                    {!isCurrent && style.badge && (
+                    {!isCurrent && style.badgeKey && (
                       <div className={`absolute top-3 right-3 px-2 py-0.5 ${style.bg} ${style.color} text-[11px] font-medium rounded-full`}>
-                        {style.badge}
+                        {t(style.badgeKey)}
                       </div>
                     )}
                     <div className="flex items-center gap-3 mb-3">
@@ -424,21 +415,23 @@ const UpgradePlan = ({ onClose }: UpgradePlanProps) => {
                       </div>
                       <div>
                         <h3 className="text-[16px] font-semibold text-deepseek-text">{plan.name}</h3>
-                        <div className="text-[12px] text-deepseek-textSecondary">{plan.duration_days} 天</div>
+                        <div className="text-[12px] text-deepseek-textSecondary">{formatDays(plan.duration_days)}</div>
                       </div>
                     </div>
                     <div className="text-[24px] font-bold text-deepseek-text mb-2">{formatPrice(plan.price)}</div>
                     <div className="text-[12px] text-deepseek-textSecondary space-y-1 mb-3">
-                      {hasWindow && <div>5h限额 ${plan.window_budget.toFixed(2)}{hasWeekly ? ` · 每周 $${plan.weekly_budget.toFixed(2)}` : ''}</div>}
-                      {!hasWindow && hasWeekly && <div>每周 ${plan.weekly_budget.toFixed(2)}</div>}
+                      {hasWindow && <div>{hasWeekly
+                        ? t('adminPages.upgrade.windowAndWeek', { window: plan.window_budget.toFixed(2), weekly: plan.weekly_budget.toFixed(2) })
+                        : t('adminPages.upgrade.windowOnly', { amount: plan.window_budget.toFixed(2) })}</div>}
+                      {!hasWindow && hasWeekly && <div>{t('adminPages.upgrade.weeklyLimit', { amount: plan.weekly_budget.toFixed(2) })}</div>}
                       {hasWeekly ? (
-                        <div>约 {opusShortWeekly} 轮 Opus 短对话 / {opusWeekly} 轮长对话 每周</div>
+                        <div>{t('adminPages.upgrade.weeklyEstimate', { short: opusShortWeekly, long: opusWeekly })}</div>
                       ) : (
-                        <div>总额度 ${(plan.token_quota / 10000).toFixed(2)}</div>
+                        <div>{t('adminPages.upgrade.totalCredit', { amount: (plan.token_quota / 10000).toFixed(2) })}</div>
                       )}
                     </div>
                     <div className={`mt-auto text-center py-2 rounded-lg text-[13px] font-medium ${style.bg} ${style.color}`}>
-                      查看详情 →
+                      {t('adminPages.upgrade.details')}
                     </div>
                   </div>
                 );
@@ -447,28 +440,26 @@ const UpgradePlan = ({ onClose }: UpgradePlanProps) => {
 
             {/* Redemption Code */}
             <div className="max-w-[480px] mx-auto rounded-2xl border border-deepseek-border p-6">
-              <h3 className="text-[15px] font-semibold text-deepseek-text mb-3">已有兑换码？</h3>
+              <h3 className="text-[15px] font-semibold text-deepseek-text mb-3">{t('adminPages.upgrade.redeemHeading')}</h3>
               <div className="flex gap-3 mb-2">
                 <input
                   type="text" value={redeemInput}
                   onChange={e => { setRedeemInput(formatRedeemInput(e.target.value)); setRedeemError(''); setRedeemResult(null); }}
-                  placeholder="请输入兑换码"
-                  className="flex-1 px-4 py-2.5 bg-deepseek-input border border-deepseek-border rounded-lg text-[14px] text-deepseek-text font-mono tracking-wider focus:outline-none focus:border-deepseek-accent focus:shadow-sm transition-all"
+                  placeholder={t('adminPages.upgrade.codePlaceholder')}
+                  className="field-control flex-1 font-mono tracking-wider"
                   maxLength={19}
                   onKeyDown={e => { if (e.key === 'Enter') handleRedeem(); }}
                 />
                 <button
                   onClick={handleRedeem}
                   disabled={redeeming || redeemInput.replace(/[^a-zA-Z0-9]/g, '').length !== 16}
-                  className={`px-5 py-2.5 text-white text-[14px] font-medium rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap ${
-                    redeeming || redeemInput.replace(/[^a-zA-Z0-9]/g, '').length !== 16 ? 'bg-deepseek-btnHover text-deepseek-textSecondary' : 'bg-deepseek-accent hover:opacity-90'
-                  }`}
-                >{redeeming ? '兑换中...' : '兑换'}</button>
+                  className="btn btn-primary"
+                >{redeeming ? t('adminPages.upgrade.redeeming') : t('adminPages.upgrade.redeem')}</button>
               </div>
               {redeemError && <div className="mt-2 p-2 bg-red-500/10 text-red-500 dark:text-red-400 text-[13px] rounded-lg">{redeemError}</div>}
               {redeemResult && (
                 <div className="mt-2 p-2 bg-green-500/10 text-green-700 dark:text-green-400 text-[13px] rounded-lg">
-                  兑换成功！已激活 {redeemResult.plan_name}，页面即将刷新...
+                  {t('adminPages.upgrade.redeemed', { plan: redeemResult.plan_name })}
                 </div>
               )}
             </div>
@@ -487,57 +478,56 @@ const UpgradePlan = ({ onClose }: UpgradePlanProps) => {
             <div className="bg-deepseek-input rounded-t-2xl border border-b-0 border-deepseek-border px-6 py-4 flex items-center justify-between">
               <div className="flex items-center gap-3">
                 <div className="flex items-center gap-2">
-                  <div className="w-[28px] h-[28px] bg-[#1677FF] rounded-[6px] flex items-center justify-center text-white">
+                  <div className="w-[28px] h-[28px] bg-accent rounded-[6px] flex items-center justify-center text-white">
                     <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" fill="currentColor" viewBox="0 0 16 16">
                       <path d="M2.541 0H13.5a2.55 2.55 0 0 1 2.54 2.563v8.297c-.006 0-.531-.046-2.978-.813-.412-.14-.916-.327-1.479-.536q-.456-.17-.957-.353a13 13 0 0 0 1.325-3.373H8.822V4.649h3.831v-.634h-3.83V2.121H7.26c-.274 0-.274.273-.274.273v1.621H3.11v.634h3.875v1.136h-3.2v.634H9.99c-.227.789-.532 1.53-.894 2.202-2.013-.67-4.161-1.212-5.51-.878-.864.214-1.42.597-1.746.998-1.499 1.84-.424 4.633 2.741 4.633 1.872 0 3.675-1.053 5.072-2.787 2.08 1.008 6.37 2.738 6.387 2.745v.105A2.55 2.55 0 0 1 13.5 16H2.541A2.55 2.55 0 0 1 0 13.437V2.563A2.55 2.55 0 0 1 2.541 0"/>
                       <path d="M2.309 9.27c-1.22 1.073-.49 3.034 1.978 3.034 1.434 0 2.868-.925 3.994-2.406-1.602-.789-2.959-1.353-4.425-1.207-.397.04-1.14.217-1.547.58Z"/>
                     </svg>
                   </div>
-                  <span className="text-[#1677FF] text-[16px] font-bold tracking-tight">支付宝</span>
+                  <span className="text-accent text-[16px] font-bold tracking-tight">{t('adminPages.upgrade.alipay')}</span>
                 </div>
-                <div className="w-px h-5 bg-[#ddd] mx-1" />
-                <span className="text-[15px] text-deepseek-text">我的收银台</span>
+                <div className="w-px h-5 bg-deepseek-border mx-1" />
+                <span className="text-[15px] text-deepseek-text">{t('adminPages.upgrade.checkout')}</span>
               </div>
             </div>
             <div className="bg-deepseek-hover border-x border-deepseek-border">
               <div className="bg-deepseek-input mx-4 mt-4 rounded-lg px-5 py-4">
                 <div className="flex items-center justify-between mb-1">
-                  <span className="text-[13px] text-deepseek-textSecondary">商品名称</span>
+                  <span className="text-[13px] text-deepseek-textSecondary">{t('adminPages.upgrade.item')}</span>
                   <span className="text-[14px] text-deepseek-text">{detailPlan.name}</span>
                 </div>
                 <div className="flex items-center justify-between">
-                  <span className="text-[13px] text-deepseek-textSecondary">付款金额</span>
+                  <span className="text-[13px] text-deepseek-textSecondary">{t('adminPages.upgrade.paymentAmount')}</span>
                   <div className="flex items-baseline">
-                    <span className="text-[14px] text-[#FF6A00] mr-0.5">¥</span>
-                    <span className="text-[24px] font-semibold text-[#FF6A00]">{displayPrice}</span>
+                    <span className="text-[24px] font-semibold text-deepseek-text">{t('adminPages.dashboard.yuan', { amount: displayPrice })}</span>
                   </div>
                 </div>
               </div>
               <div className="bg-deepseek-input mx-4 mt-3 mb-4 rounded-lg px-5 py-5 flex flex-col items-center">
                 <div className="text-[14px] text-deepseek-text mb-4">
-                  请使用<span className="text-[#1677FF] font-medium"> 支付宝 </span>扫描下方二维码完成支付
+                  {t('adminPages.upgrade.scan')}
                 </div>
                 {qrcodeUrl ? (
                   qrcodeError ? (
-                    <div className="w-[206px] h-[206px] rounded-lg bg-[#FFF5F5] border border-[#FFD0D0] flex flex-col items-center justify-center gap-3">
+                    <div className="w-[206px] h-[206px] rounded-lg bg-danger-subtle border border-danger/30 flex flex-col items-center justify-center gap-3">
                       <div className="text-center px-4">
-                        <div className="text-[13px] text-[#FF6B6B] mb-2">二维码加载失败</div>
-                        <button onClick={() => { setQrcodeError(false); const u = qrcodeUrl; setQrcodeUrl(''); setTimeout(() => setQrcodeUrl(u), 100); }} className="text-[12px] text-[#1677FF] hover:underline">点击重试</button>
+                        <div className="text-[13px] text-danger mb-2">{t('adminPages.upgrade.qrError')}</div>
+                        <button onClick={() => { setQrcodeError(false); const u = qrcodeUrl; setQrcodeUrl(''); setTimeout(() => setQrcodeUrl(u), 100); }} className="btn btn-secondary btn-sm">{t('common.retry')}</button>
                       </div>
                     </div>
                   ) : (
-                    <img src={qrcodeUrl} alt="支付二维码" className="w-[206px] h-[206px] rounded-lg" onError={() => setQrcodeError(true)} />
+                    <img src={qrcodeUrl} alt={t('adminPages.upgrade.qrAlt')} className="w-[206px] h-[206px] rounded-lg" onError={() => setQrcodeError(true)} />
                   )
                 ) : (
                   <div className="w-[206px] h-[206px] rounded-lg bg-deepseek-hover flex items-center justify-center">
-                    <div className="text-[13px] text-deepseek-textSecondary">加载中...</div>
+                    <div className="text-[13px] text-deepseek-textSecondary">{t('common.loading')}</div>
                   </div>
                 )}
               </div>
             </div>
             <div className="bg-deepseek-input rounded-b-2xl border border-t-0 border-deepseek-border px-6 py-3 flex justify-between items-center">
-              <button onClick={handleRetry} className="text-[13px] text-deepseek-textSecondary hover:text-deepseek-text">← 返回选择</button>
-              {payUrl && <a href={payUrl} target="_blank" rel="noopener noreferrer" className="text-[13px] text-[#1677FF] hover:underline">手动打开支付页 →</a>}
+              <button onClick={handleRetry} className="btn btn-secondary btn-sm">{t('adminPages.upgrade.back')}</button>
+              {payUrl && <a href={payUrl} target="_blank" rel="noopener noreferrer" className="text-[13px] text-accent hover:underline">{t('adminPages.upgrade.openPayment')}</a>}
             </div>
           </div>
           );
@@ -547,14 +537,14 @@ const UpgradePlan = ({ onClose }: UpgradePlanProps) => {
         {payStep === 'success' && (
           <div className="max-w-[400px] mx-auto">
             <div className="rounded-2xl border border-deepseek-border p-8 text-center bg-transparent">
-              <div className="w-16 h-16 mx-auto bg-[#4B9C68]/10 rounded-full flex items-center justify-center mb-4">
-                <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#4B9C68" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+              <div className="w-16 h-16 mx-auto bg-success-subtle rounded-full flex items-center justify-center mb-4">
+                <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="var(--success)" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
                   <polyline points="20 6 9 17 4 12" />
                 </svg>
               </div>
-              <h3 className="text-[18px] font-semibold text-deepseek-text mb-2">支付成功</h3>
-              <p className="text-[14px] text-deepseek-textSecondary mb-6">您的套餐已激活，现在可以开始使用了</p>
-              <button onClick={onClose} className="w-full py-2.5 bg-deepseek-accent hover:opacity-90 text-white rounded-lg text-[14px] font-medium transition-colors">开始使用</button>
+              <h3 className="text-[18px] font-semibold text-deepseek-text mb-2">{t('adminPages.upgrade.paid')}</h3>
+              <p className="text-[14px] text-deepseek-textSecondary mb-6">{t('adminPages.upgrade.active')}</p>
+              <button onClick={onClose} className="btn btn-primary w-full">{t('adminPages.upgrade.start')}</button>
             </div>
           </div>
         )}
@@ -563,9 +553,9 @@ const UpgradePlan = ({ onClose }: UpgradePlanProps) => {
         {payStep === 'timeout' && (
           <div className="max-w-[400px] mx-auto">
             <div className="rounded-2xl border border-deepseek-border p-8 text-center bg-transparent">
-              <h3 className="text-[16px] font-semibold text-deepseek-text mb-2">订单已超时</h3>
-              <p className="text-[14px] text-deepseek-textSecondary mb-6">支付超时，请重新下单</p>
-              <button onClick={handleRetry} className="w-full py-2.5 bg-deepseek-accent hover:opacity-90 text-white rounded-lg text-[14px] font-medium transition-colors">重新支付</button>
+              <h3 className="text-[16px] font-semibold text-deepseek-text mb-2">{t('adminPages.upgrade.expired')}</h3>
+              <p className="text-[14px] text-deepseek-textSecondary mb-6">{t('adminPages.upgrade.timeoutHint')}</p>
+              <button onClick={handleRetry} className="btn btn-primary w-full">{t('adminPages.upgrade.retryPayment')}</button>
             </div>
           </div>
         )}
