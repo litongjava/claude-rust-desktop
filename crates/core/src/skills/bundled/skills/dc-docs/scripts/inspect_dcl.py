@@ -643,13 +643,18 @@ def load_request_records(rec_dir):
 def request_protocol(body):
     if "input" in body or "instructions" in body:
         return "responses"
-    if "system" in body or "anthropic_version" in body or "thinking" in body:
+    if "system" in body or "anthropic_version" in body:
         return "anthropic"
     tools = body.get("tools") or []
     if any("input_schema" in tool for tool in tools):
         return "anthropic"
-    if any("function" in tool for tool in tools) or "stream_options" in body:
+    # Chat gateways such as DeepSeek also accept a top-level "thinking", so
+    # the Chat markers are checked before it.
+    if (any("function" in tool for tool in tools) or "stream_options" in body
+            or "reasoning_effort" in body):
         return "chat"
+    if "thinking" in body:
+        return "anthropic"
     # Some Anthropic requests omit system and tools. Look for a distinctive
     # content block; plain role/text alone does not distinguish the formats.
     for message in body.get("messages", []):

@@ -97,6 +97,15 @@ class ReplayTests(unittest.TestCase):
         self.assertEqual(inspect.extract_system_text(ANTHROPIC), "guide")
         self.assertEqual(inspect.request_protocol({"messages": ANTHROPIC["messages"]}), "anthropic")
 
+    def test_chat_with_top_level_thinking(self):
+        # DeepSeek Chat requests carry "thinking" next to the Chat markers.
+        body = {"model": "m", "thinking": {"type": "enabled"}, "reasoning_effort": "max",
+                "stream_options": {"include_usage": True},
+                "messages": [{"role": "user", "content": "hi"}]}
+        self.assertEqual(inspect.request_protocol(body), "chat")
+        self.assertEqual(inspect.request_protocol({"thinking": {"type": "enabled"},
+                                                   "messages": []}), "anthropic")
+
     def test_cli_selection_and_prefix_diff(self):
         with tempfile.TemporaryDirectory() as d:
             for i, body in enumerate((RESPONSES, CHAT, ANTHROPIC), 1):
