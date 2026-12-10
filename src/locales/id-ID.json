@@ -2189,5 +2189,58 @@
       "enable": "Kirim memori tim ke model",
       "disable": "Berhenti mengirimkan memori tim"
     }
+  },
+  "auth": {
+    "noApiKey": "Masuk, tetapi tidak ada kunci API yang dikembalikan.",
+    "loginFailed": "Gagal masuk.",
+    "codeSentToEmail": "Kode verifikasi telah dikirim ke email Anda.",
+    "codeSent": "Kode verifikasi terkirim.",
+    "sendFailed": "Tidak dapat mengirim kode.",
+    "registerFailed": "Pendaftaran gagal.",
+    "resetDone": "Penyetelan ulang kata sandi. Masuk dengan kata sandi baru.",
+    "resetFailed": "Penyetelan ulang kata sandi gagal.",
+    "passwordTooWeak": "Gunakan minimal 8 karakter dengan huruf dan angka.",
+    "passwordMismatch": "Kata sandinya tidak cocok.",
+    "password": "Kata sandi",
+    "confirmPassword": "Konfirmasikan kata sandi",
+    "confirmPlaceholder": "Enter kata sandi lagi",
+    "strength": "Kekuatan kata sandi: {level}",
+    "strength_weak": "lemah",
+    "strength_medium": "sedang",
+    "strength_strong": "kuat",
+    "passwordRule": "(minimal 8 karakter dengan huruf dan angka)",
+    "skip": "Lewati proses masuk",
+    "welcomeBack": "Selamat Datang kembali",
+    "firstUseBefore": "Pertama kali ke sini? Daftar dengan email Anda di",
+    "firstUseAfter": "lalu kembali untuk masuk. Untuk menggunakan penerapan Anda sendiri, pilih Lewati masuk di kanan atas.",
+    "email": "E-mail",
+    "signIn": "Masuk",
+    "signingIn": "Masuk…"
+  },
+  "agentView": {
+    "title": "Aktivitas agen",
+    "clear": "Aktivitas yang jelas",
+    "emptyActivity": "Belum ada aktivitas",
+    "emptyActivityHint": "Kirim pesan untuk melihat langkah-langkah agen di sini saat hal itu terjadi.",
+    "runTool": "Jalankan alat: {tool}",
+    "editFile": "Sunting berkas",
+    "generateContent": "Menghasilkan konten…",
+    "thinking": "Pemikiran…",
+    "skillsMarketplace": "Pasar keterampilan",
+    "installedCount": "{count} terpasang",
+    "recommended": "Integrasi yang direkomendasikan",
+    "repos": {
+      "superpowers": "Pengembangan berbasis pengujian, tinjauan kode, dan percabangan Git",
+      "designerSkills": "91 keterampilan desain",
+      "gardenSkills": "Desain alur kerja untuk insinyur web",
+      "engineeringSkills": "Alur kerja untuk rekayasa perangkat lunak",
+      "plugins": "Direktori plugin komunitas"
+    },
+    "view": "Melihat",
+    "installedSkills": "Keterampilan terpasang",
+    "emptySkills": "Belum ada keterampilan yang dipasang. Jelajahi integrasi yang direkomendasikan di atas.",
+    "enabled": "Diaktifkan",
+    "disabled": "Dengan disabilitas",
+    "liveTab": "Aktivitas langsung"
   }
 }

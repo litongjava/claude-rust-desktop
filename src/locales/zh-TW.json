@@ -2189,5 +2189,58 @@
       "enable": "允許發送團隊記憶給模型",
       "disable": "停用團隊上下文"
     }
+  },
+  "auth": {
+    "noApiKey": "登入成功，但未取得到 API Key。",
+    "loginFailed": "登入失敗。",
+    "codeSentToEmail": "驗證碼已發送到你的郵箱。",
+    "codeSent": "驗證碼已發送。",
+    "sendFailed": "發送失敗。",
+    "registerFailed": "註冊失敗。",
+    "resetDone": "密碼已重置，請以新密碼登入。",
+    "resetFailed": "重置失敗。",
+    "passwordTooWeak": "密碼至少 8 位，需包含字母和數字。",
+    "passwordMismatch": "兩次輸入的密碼不一致。",
+    "password": "密碼",
+    "confirmPassword": "確認密碼",
+    "confirmPlaceholder": "再次輸入密碼",
+    "strength": "密碼強度：{level}",
+    "strength_weak": "弱",
+    "strength_medium": "中",
+    "strength_strong": "強",
+    "passwordRule": "（至少 8 位，需包含字母和數字）",
+    "skip": "跳過登入",
+    "welcomeBack": "歡迎回來",
+    "firstUseBefore": "首次使用請先在",
+    "firstUseAfter": "用郵箱註冊帳號，然後回到這裡登入。如需改用自部署模式，點選右上角「跳過登入」。",
+    "email": "信箱",
+    "signIn": "登入",
+    "signingIn": "登入中…"
+  },
+  "agentView": {
+    "title": "智能體活動",
+    "clear": "清空活動記錄",
+    "emptyActivity": "暫無活動",
+    "emptyActivityHint": "發送訊息後，即可在這裡即時查看智能體的執行步驟。",
+    "runTool": "執行工具：{tool}",
+    "editFile": "修改文件",
+    "generateContent": "正在生成內容…",
+    "thinking": "正在思考…",
+    "skillsMarketplace": "技能市場",
+    "installedCount": "已安裝 {count} 個",
+    "recommended": "推薦集成",
+    "repos": {
+      "superpowers": "測試驅動開發、程式碼審查和 Git 分支工作流程",
+      "designerSkills": "91 項設計技能",
+      "gardenSkills": "面向網頁工程師的設計工作流程",
+      "engineeringSkills": "軟體工程實務工作流程",
+      "plugins": "社群插件目錄"
+    },
+    "view": "查看",
+    "installedSkills": "已安裝的技能",
+    "emptySkills": "尚未安裝技能。查看上方的推薦集成，尋找適合你的技能。",
+    "enabled": "已啟用",
+    "disabled": "已停用",
+    "liveTab": "即時活動"
   }
 }

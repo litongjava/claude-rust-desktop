@@ -2189,5 +2189,58 @@
       "enable": "Ekip hafızasını modele gönder",
       "disable": "Ekip hafızasını göndermeyi durdur"
     }
+  },
+  "auth": {
+    "noApiKey": "Oturum açıldı ancak API anahtarı döndürülmedi.",
+    "loginFailed": "Oturum açma başarısız oldu.",
+    "codeSentToEmail": "E-postanıza bir doğrulama kodu gönderildi.",
+    "codeSent": "Doğrulama kodu gönderildi.",
+    "sendFailed": "Kod gönderilemedi.",
+    "registerFailed": "Kayıt başarısız oldu.",
+    "resetDone": "Şifre sıfırlama. Yeni şifreyle oturum açın.",
+    "resetFailed": "Parola sıfırlama başarısız oldu.",
+    "passwordTooWeak": "Harf ve rakamlardan oluşan en az 8 karakter kullanın.",
+    "passwordMismatch": "Şifreler eşleşmiyor.",
+    "password": "Şifre",
+    "confirmPassword": "Şifreyi onayla",
+    "confirmPlaceholder": "Enter şifreyi tekrar",
+    "strength": "Şifre gücü: {level}",
+    "strength_weak": "zayıf",
+    "strength_medium": "orta",
+    "strength_strong": "güçlü",
+    "passwordRule": "(harf ve rakamlardan oluşan en az 8 karakter)",
+    "skip": "Oturum açmayı atla",
+    "welcomeBack": "tekrar hoşgeldiniz",
+    "firstUseBefore": "Buraya ilk kez mi geliyorsun? E-posta adresinizle kayıt olun:",
+    "firstUseAfter": "ardından oturum açmak için geri gelin. Bunun yerine kendi dağıtımınızı kullanmak için sağ üstteki Oturum açmayı atla'yı seçin.",
+    "email": "E-posta",
+    "signIn": "Oturum aç",
+    "signingIn": "Oturum açılıyor…"
+  },
+  "agentView": {
+    "title": "Temsilci etkinliği",
+    "clear": "Etkinliği temizle",
+    "emptyActivity": "Henüz etkinlik yok",
+    "emptyActivityHint": "Temsilcinin adımlarını gerçekleşirken burada görmek için bir mesaj gönderin.",
+    "runTool": "Çalıştırma aracı: {tool}",
+    "editFile": "Dosyayı düzenle",
+    "generateContent": "İçerik oluşturuluyor…",
+    "thinking": "Düşünüyorum…",
+    "skillsMarketplace": "Beceri pazarı",
+    "installedCount": "{count} yüklü",
+    "recommended": "Önerilen entegrasyonlar",
+    "repos": {
+      "superpowers": "Test odaklı geliştirme, kod incelemesi ve Git dallarına ayırma",
+      "designerSkills": "91 tasarım becerisi",
+      "gardenSkills": "Web mühendisleri için iş akışları tasarlama",
+      "engineeringSkills": "Yazılım mühendisliği için iş akışları",
+      "plugins": "Topluluk eklentileri dizini"
+    },
+    "view": "Görüş",
+    "installedSkills": "Yüklü beceriler",
+    "emptySkills": "Henüz hiçbir beceri yüklenmedi. Yukarıda önerilen entegrasyonları keşfedin.",
+    "enabled": "Etkinleştirilmiş",
+    "disabled": "Engelli",
+    "liveTab": "Canlı aktivite"
   }
 }

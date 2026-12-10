@@ -2189,5 +2189,58 @@
       "enable": "Envoyer la mémoire de l'équipe au modèle",
       "disable": "Arrêtez d'envoyer la mémoire de l'équipe"
     }
+  },
+  "auth": {
+    "noApiKey": "Connectez-vous, mais aucune clé API n'a été renvoyée.",
+    "loginFailed": "La connexion a échoué.",
+    "codeSentToEmail": "Un code de vérification a été envoyé à votre adresse e-mail.",
+    "codeSent": "Code de vérification envoyé.",
+    "sendFailed": "Impossible d'envoyer le code.",
+    "registerFailed": "L'enregistrement a échoué.",
+    "resetDone": "Réinitialisation du mot de passe. Connectez-vous avec le nouveau mot de passe.",
+    "resetFailed": "La réinitialisation du mot de passe a échoué.",
+    "passwordTooWeak": "Utilisez au moins 8 caractères avec des lettres et des chiffres.",
+    "passwordMismatch": "Les mots de passe ne correspondent pas.",
+    "password": "Mot de passe",
+    "confirmPassword": "Confirmez le mot de passe",
+    "confirmPlaceholder": "Enter à nouveau le mot de passe",
+    "strength": "Force du mot de passe : {level}",
+    "strength_weak": "faible",
+    "strength_medium": "moyen",
+    "strength_strong": "fort",
+    "passwordRule": "(au moins 8 caractères avec lettres et chiffres)",
+    "skip": "Passer la connexion",
+    "welcomeBack": "Content de te revoir",
+    "firstUseBefore": "Première fois ici ? Inscrivez-vous avec votre email à",
+    "firstUseAfter": "puis revenez pour vous connecter. Pour utiliser votre propre déploiement à la place, choisissez Ignorer la connexion en haut à droite.",
+    "email": "E-mail",
+    "signIn": "Se connecter",
+    "signingIn": "Connexion…"
+  },
+  "agentView": {
+    "title": "Activité des agents",
+    "clear": "Effacer l'activité",
+    "emptyActivity": "Aucune activité pour le moment",
+    "emptyActivityHint": "Envoyez un message pour voir les étapes de l'agent ici au fur et à mesure qu'elles se déroulent.",
+    "runTool": "Exécuter l'outil : {tool}",
+    "editFile": "Modifier le fichier",
+    "generateContent": "Générer du contenu…",
+    "thinking": "Pensée…",
+    "skillsMarketplace": "Marché des compétences",
+    "installedCount": "{count} installé",
+    "recommended": "Intégrations recommandées",
+    "repos": {
+      "superpowers": "Développement piloté par les tests, révision du code et branchement Git",
+      "designerSkills": "91 compétences en conception",
+      "gardenSkills": "Concevoir des flux de travail pour les ingénieurs Web",
+      "engineeringSkills": "Flux de travail pour le génie logiciel",
+      "plugins": "Un répertoire de plugins communautaires"
+    },
+    "view": "Voir",
+    "installedSkills": "Compétences installées",
+    "emptySkills": "Aucune compétence installée pour le moment. Explorez les intégrations recommandées ci-dessus.",
+    "enabled": "Activé",
+    "disabled": "Désactivé",
+    "liveTab": "Activité en direct"
   }
 }

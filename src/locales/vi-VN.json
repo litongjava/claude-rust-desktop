@@ -2189,5 +2189,58 @@
       "enable": "Gửi bộ nhớ nhóm đến mô hình",
       "disable": "Dừng gửi kỷ niệm nhóm"
     }
+  },
+  "auth": {
+    "noApiKey": "Đã đăng nhập nhưng không có khóa API nào được trả lại.",
+    "loginFailed": "Đăng nhập không thành công.",
+    "codeSentToEmail": "Mã xác minh đã được gửi đến email của bạn.",
+    "codeSent": "Mã xác minh đã được gửi.",
+    "sendFailed": "Không thể gửi mã.",
+    "registerFailed": "Đăng ký không thành công.",
+    "resetDone": "Đặt lại mật khẩu. Đăng nhập bằng mật khẩu mới.",
+    "resetFailed": "Đặt lại mật khẩu không thành công.",
+    "passwordTooWeak": "Sử dụng ít nhất 8 ký tự bao gồm cả chữ cái và chữ số.",
+    "passwordMismatch": "Mật khẩu không khớp.",
+    "password": "Mật khẩu",
+    "confirmPassword": "Xác nhận mật khẩu",
+    "confirmPlaceholder": "Enter lại mật khẩu",
+    "strength": "Độ mạnh của mật khẩu: {level}",
+    "strength_weak": "yếu đuối",
+    "strength_medium": "trung bình",
+    "strength_strong": "mạnh",
+    "passwordRule": "(ít nhất 8 ký tự bao gồm cả chữ và số)",
+    "skip": "Bỏ qua đăng nhập",
+    "welcomeBack": "Chào mừng trở lại",
+    "firstUseBefore": "Lần đầu tiên ở đây? Đăng ký với email của bạn tại",
+    "firstUseAfter": "sau đó quay lại để đăng nhập. Để sử dụng cách triển khai của riêng bạn, hãy chọn Bỏ qua đăng nhập ở trên cùng bên phải.",
+    "email": "E-mail",
+    "signIn": "Đăng nhập",
+    "signingIn": "Đang đăng nhập…"
+  },
+  "agentView": {
+    "title": "Hoạt động đại lý",
+    "clear": "Xóa hoạt động",
+    "emptyActivity": "Chưa có hoạt động nào",
+    "emptyActivityHint": "Gửi tin nhắn để xem các bước của đại lý tại đây khi chúng diễn ra.",
+    "runTool": "Chạy công cụ: {tool}",
+    "editFile": "Chỉnh sửa tập tin",
+    "generateContent": "Đang tạo nội dung…",
+    "thinking": "Đang suy nghĩ…",
+    "skillsMarketplace": "Thị trường kỹ năng",
+    "installedCount": "{count} đã cài đặt",
+    "recommended": "Tích hợp được đề xuất",
+    "repos": {
+      "superpowers": "Phát triển dựa trên thử nghiệm, đánh giá mã và phân nhánh Git",
+      "designerSkills": "91 kỹ năng thiết kế",
+      "gardenSkills": "Quy trình thiết kế dành cho kỹ sư web",
+      "engineeringSkills": "Quy trình công việc cho công nghệ phần mềm",
+      "plugins": "Một thư mục các plugin cộng đồng"
+    },
+    "view": "Xem",
+    "installedSkills": "Kỹ năng được cài đặt",
+    "emptySkills": "Chưa có kỹ năng nào được cài đặt. Khám phá các tích hợp được đề xuất ở trên.",
+    "enabled": "Đã bật",
+    "disabled": "Tàn tật",
+    "liveTab": "Hoạt động trực tiếp"
   }
 }

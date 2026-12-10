@@ -2189,5 +2189,58 @@
       "enable": "Send team memory to the model",
       "disable": "Stop sending team memory"
     }
+  },
+  "auth": {
+    "noApiKey": "Signed in, but no API key was returned.",
+    "loginFailed": "Sign-in failed.",
+    "codeSentToEmail": "A verification code was sent to your email.",
+    "codeSent": "Verification code sent.",
+    "sendFailed": "Could not send the code.",
+    "registerFailed": "Registration failed.",
+    "resetDone": "Password reset. Sign in with the new password.",
+    "resetFailed": "Password reset failed.",
+    "passwordTooWeak": "Use at least 8 characters with letters and digits.",
+    "passwordMismatch": "The passwords do not match.",
+    "password": "Password",
+    "confirmPassword": "Confirm password",
+    "confirmPlaceholder": "Enter the password again",
+    "strength": "Password strength: {level}",
+    "strength_weak": "weak",
+    "strength_medium": "medium",
+    "strength_strong": "strong",
+    "passwordRule": "(at least 8 characters with letters and digits)",
+    "skip": "Skip sign-in",
+    "welcomeBack": "Welcome back",
+    "firstUseBefore": "First time here? Register with your email at",
+    "firstUseAfter": "then come back to sign in. To use your own deployment instead, choose Skip sign-in at the top right.",
+    "email": "Email",
+    "signIn": "Sign in",
+    "signingIn": "Signing in…"
+  },
+  "agentView": {
+    "title": "Agent activity",
+    "clear": "Clear activity",
+    "emptyActivity": "No activity yet",
+    "emptyActivityHint": "Send a message to see the agent’s steps here as they happen.",
+    "runTool": "Run tool: {tool}",
+    "editFile": "Edit file",
+    "generateContent": "Generating content…",
+    "thinking": "Thinking…",
+    "skillsMarketplace": "Skills marketplace",
+    "installedCount": "{count} installed",
+    "recommended": "Recommended integrations",
+    "repos": {
+      "superpowers": "Test-driven development, code review, and Git branching",
+      "designerSkills": "91 design skills",
+      "gardenSkills": "Design workflows for web engineers",
+      "engineeringSkills": "Workflows for software engineering",
+      "plugins": "A directory of community plugins"
+    },
+    "view": "View",
+    "installedSkills": "Installed skills",
+    "emptySkills": "No skills installed yet. Explore the recommended integrations above.",
+    "enabled": "Enabled",
+    "disabled": "Disabled",
+    "liveTab": "Live activity"
   }
 }

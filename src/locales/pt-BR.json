@@ -2189,5 +2189,58 @@
       "enable": "Envie a memória da equipe para o modelo",
       "disable": "Pare de enviar memória da equipe"
     }
+  },
+  "auth": {
+    "noApiKey": "Conectado, mas nenhuma chave API foi retornada.",
+    "loginFailed": "Falha no login.",
+    "codeSentToEmail": "Um código de verificação foi enviado para seu e-mail.",
+    "codeSent": "Código de verificação enviado.",
+    "sendFailed": "Não foi possível enviar o código.",
+    "registerFailed": "Falha no registro.",
+    "resetDone": "Redefinição de senha. Faça login com a nova senha.",
+    "resetFailed": "Falha na redefinição de senha.",
+    "passwordTooWeak": "Use pelo menos 8 caracteres com letras e dígitos.",
+    "passwordMismatch": "As senhas não coincidem.",
+    "password": "Senha",
+    "confirmPassword": "Confirme sua senha",
+    "confirmPlaceholder": "Enter a senha novamente",
+    "strength": "Força da senha: {level}",
+    "strength_weak": "fraco",
+    "strength_medium": "médio",
+    "strength_strong": "forte",
+    "passwordRule": "(pelo menos 8 caracteres com letras e dígitos)",
+    "skip": "Pular login",
+    "welcomeBack": "bem vindo de volta",
+    "firstUseBefore": "Primeira vez aqui? Cadastre-se com seu e-mail em",
+    "firstUseAfter": "em seguida, volte para fazer login. Para usar sua própria implantação, escolha Ignorar login no canto superior direito.",
+    "email": "E-mail",
+    "signIn": "Entrar",
+    "signingIn": "Fazendo login…"
+  },
+  "agentView": {
+    "title": "Atividade do agente",
+    "clear": "Limpar atividade",
+    "emptyActivity": "Nenhuma atividade ainda",
+    "emptyActivityHint": "Envie uma mensagem para ver as etapas do agente aqui conforme elas acontecem.",
+    "runTool": "Ferramenta de execução: {tool}",
+    "editFile": "Editar arquivo",
+    "generateContent": "Gerando conteúdo…",
+    "thinking": "Pensamento…",
+    "skillsMarketplace": "Mercado de habilidades",
+    "installedCount": "{count} instalado",
+    "recommended": "Integrações recomendadas",
+    "repos": {
+      "superpowers": "Desenvolvimento orientado a testes, revisão de código e ramificação Git",
+      "designerSkills": "91 habilidades de design",
+      "gardenSkills": "Fluxos de trabalho de design para engenheiros da web",
+      "engineeringSkills": "Fluxos de trabalho para engenharia de software",
+      "plugins": "Um diretório de plug-ins da comunidade"
+    },
+    "view": "Visualizar",
+    "installedSkills": "Habilidades instaladas",
+    "emptySkills": "Nenhuma habilidade instalada ainda. Explore as integrações recomendadas acima.",
+    "enabled": "Habilitado",
+    "disabled": "Desabilitado",
+    "liveTab": "Atividade ao vivo"
   }
 }
