@@ -67,12 +67,16 @@ impl ToolLoopExecutor {
         }
     }
 
-    pub(super) async fn execute_skill_tool(&mut self, input: &Value) -> Result<Value> {
-        let name = input["skill"]
-            .as_str()
-            .context("skill is required")?
-            .trim_start_matches('/');
-        let arguments = input.get("args").and_then(Value::as_str).unwrap_or("");
+    /// The data root, its service context and the skills the `Skill` tool can
+    /// resolve right now: plugin skills plus the enabled personal, bundled and
+    /// project skills of the active mode.
+    fn invocable_skills(
+        &self,
+    ) -> Result<(
+        std::path::PathBuf,
+        ServiceContext,
+        std::collections::BTreeMap<String, crate::skills::discovery::SkillCommand>,
+    )> {
         let root = self
             .search_config_path
             .as_deref()
@@ -88,6 +92,26 @@ impl ToolLoopExecutor {
             root,
             Path::new(&self.workspace_cwd),
         )?);
+        Ok((root.to_path_buf(), context, skills))
+    }
+
+    /// Whether the model could load `name` with the `Skill` tool now.
+    pub(super) fn model_can_load_skill(&self, name: &str) -> bool {
+        self.invocable_skills().is_ok_and(|(_, _, skills)| {
+            skills
+                .get(name)
+                .is_some_and(|skill| !skill.disable_model_invocation)
+        })
+    }
+
+    pub(super) async fn execute_skill_tool(&mut self, input: &Value) -> Result<Value> {
+        let name = input["skill"]
+            .as_str()
+            .context("skill is required")?
+            .trim_start_matches('/');
+        let arguments = input.get("args").and_then(Value::as_str).unwrap_or("");
+        let (root, context, skills) = self.invocable_skills()?;
+        let root = root.as_path();
         let skill = skills.get(name).context("Unknown skill")?;
         let bundled = crate::skills::discovery::is_bundled_path(&skill.path, root);
         ensure!(

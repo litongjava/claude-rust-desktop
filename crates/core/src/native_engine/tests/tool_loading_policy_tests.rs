@@ -812,6 +812,32 @@ fn tool_load_cua_js_brings_its_reset_tool_in_the_same_request() {
     assert!(reminder.ends_with("</system-reminder>"));
 }
 
+/// A mode that leaves out the `computer-use` skill gets no reminder to load
+/// it: the `Skill` call would fail with "Unknown skill".
+#[test]
+fn tool_load_cua_js_skips_the_skill_reminder_when_the_mode_hides_the_skill() {
+    let (root, mut executor) = setup();
+    crate::modes::upsert_mode(
+        root.path(),
+        crate::modes::ModeConfig {
+            id: "mobile".into(),
+            name: "mobile".into(),
+            description: String::new(),
+            mcp_servers: crate::modes::ResourceFilter::All,
+            skills: crate::modes::ResourceFilter::selected(["dc-docs".into()]),
+            tools: crate::modes::ResourceFilter::All,
+        },
+    )
+    .unwrap();
+    crate::modes::set_active_mode(root.path(), "mobile").unwrap();
+    let (_, output, failed) =
+        futures::executor::block_on(executor.execute_tool_load(&json!({"names":["cua_js"]})));
+    assert!(!failed, "{output}");
+    let parsed: Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(parsed["loaded_tools"], json!(["cua_js", "cua_js_reset"]));
+    assert!(executor.pending_tool_load_reminders.is_empty());
+}
+
 #[test]
 fn tool_load_ocr_image_queues_user_system_reminder() {
     let (_root, mut executor) = setup();
