@@ -124,12 +124,18 @@ impl ToolLoopExecutor {
             }
             let durable_len = conversation_messages.len();
             for context in self.drain_async_hook_messages() {
-                self.push_openai_reminder(
-                    &mut conversation_messages,
-                    format!(
+                // Async hook output is delivered once: it stays out of the
+                // recorded reminders, so a resumed history does not repeat it.
+                conversation_messages.push(OpenAIMessage {
+                    role: "user".into(),
+                    content: OpenAIContent::Text(format!(
                         "<system-reminder>\nAsync hook context:\n{context}\n</system-reminder>"
-                    ),
-                );
+                    )),
+                    tool_calls: None,
+                    tool_call_id: None,
+                    reasoning_content: None,
+                    provider_content: None,
+                });
             }
             for alert in self.drain_resource_alerts().await {
                 self.push_openai_reminder(&mut conversation_messages, alert.notification());

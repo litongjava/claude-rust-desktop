@@ -101,12 +101,14 @@ impl ToolLoopExecutor {
             }
             let durable_len = conversation_messages.len();
             for context in self.drain_async_hook_messages() {
-                self.push_anthropic_reminder(
-                    &mut conversation_messages,
-                    format!(
+                // Async hook output is delivered once: it stays out of the
+                // recorded reminders, so a resumed history does not repeat it.
+                conversation_messages.push(AnthropicMessage {
+                    role: "user".into(),
+                    content: AnthropicContent::Text(format!(
                         "<system-reminder>\nAsync hook context:\n{context}\n</system-reminder>"
-                    ),
-                );
+                    )),
+                });
             }
             for alert in self.drain_resource_alerts().await {
                 self.push_anthropic_reminder(&mut conversation_messages, alert.notification());
