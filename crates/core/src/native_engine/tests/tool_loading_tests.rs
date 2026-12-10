@@ -1495,8 +1495,21 @@ fn write_directory_switches(root: &std::path::Path, websearch_on_demand: bool) {
     crate::services::customization::save(root, &customization, &[]).unwrap();
 }
 
-fn request_tool_names(body: &Value, format: &str) -> Vec<String> {    body["tools"]
-        .as_array()
+/// Every tool definition a request offers: the `tools` array, plus on
+/// Responses the definitions a client tool search output carries in the input
+/// (where a loaded tool goes, so the `tools` prefix stays cached).
+fn offered_tools(body: &Value) -> Vec<Value> {
+    let mut tools: Vec<Value> = body["tools"].as_array().cloned().unwrap_or_default();
+    for item in body["input"].as_array().into_iter().flatten() {
+        if item["type"] == "tool_search_output" {
+            tools.extend(item["tools"].as_array().cloned().unwrap_or_default());
+        }
+    }
+    tools
+}
+
+fn request_tool_names(body: &Value, format: &str) -> Vec<String> {
+    Some(offered_tools(body))
         .map(|tools| {
             tools
                 .iter()
@@ -1545,8 +1558,7 @@ fn request_tool_outputs(body: &Value, format: &str) -> Vec<String> {
 /// The tools in a sent body, normalized to the `{name, description,
 /// input_schema}` shape the request snapshot stores.
 fn canonical_tools(body: &Value, format: &str) -> Vec<Value> {
-    body["tools"]
-        .as_array()
+    Some(offered_tools(body))
         .map(|tools| {
             tools
                 .iter()
@@ -1880,9 +1892,14 @@ async fn every_transport_adds_loaded_tools_to_the_next_request() {
             "{format}: {second:?}"
         );
         assert!(
-            requests[1]["tools"].to_string().contains("\"path\""),
+            json!(offered_tools(&requests[1])).to_string().contains("\"path\""),
             "{format}"
         );
+        // Responses delivers the loaded definitions after the ToolLoad result,
+        // so the tools array the provider caches first does not change.
+        if format == "responses" {
+            assert_eq!(requests[1]["tools"], requests[0]["tools"], "{format}");
+        }
         // The model-visible result is only the content line: the next request
         // already carries both definitions in its tools array.
         let outputs = request_tool_outputs(&requests[1], format);
@@ -2151,7 +2168,7 @@ async fn every_transport_moves_the_loadable_tool_list_to_the_first_message() {
         assert!(request_tool_names(&requests[1], format).contains(&"ListDir".to_owned()));
         // The loaded schema carries the same override the listing used.
         assert!(
-            requests[1]["tools"]
+            json!(offered_tools(&requests[1]))
                 .to_string()
                 .contains("Directory listing from the shared snapshot"),
             "{format}: {second}"
@@ -2985,10 +3002,18 @@ async fn every_attempt_of_a_request_shares_one_tool_schema_and_estimation() {
                 .as_u64()
                 .unwrap_or_default()
         };
-        assert!(
-            bytes(after) > bytes(before),
-            "{format}: loading a tool did not grow the measured schema bytes"
-        );
+        if format == "responses" {
+            // The loaded definitions travel in the input after the ToolLoad
+            // result, so the tools part stays the same size and the estimate
+            // above (recomputed from the sent body) counts them as history.
+            assert_eq!(bytes(after), bytes(before), "{format}");
+            assert!(requests[1]["input"].to_string().contains("tool_search_output"));
+        } else {
+            assert!(
+                bytes(after) > bytes(before),
+                "{format}: loading a tool did not grow the measured schema bytes"
+            );
+        }
         drop(requests);
     }
 }

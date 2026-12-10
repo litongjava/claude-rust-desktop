@@ -14,6 +14,7 @@ mod bedrock;
 mod cloud_auth;
 mod events;
 pub(super) mod messages;
+mod loaded_tools;
 #[cfg(test)]
 mod tests;
 
@@ -93,17 +94,18 @@ pub(crate) fn compaction_request(
 
 // The compact API accepts prompt_cache_options starting with GPT-5.6.
 fn supports_prompt_cache_options(model: &str) -> bool {
-    let Some(version) = model
+    gpt_version(model).is_some_and(|version| version >= (5, 6))
+}
+
+/// `(major, minor)` of a `gpt-X.Y…` model ID, with or without a vendor prefix.
+fn gpt_version(model: &str) -> Option<(u32, u32)> {
+    let version = model
         .rsplit('/')
         .next()
         .and_then(|id| id.strip_prefix("gpt-"))
-        .and_then(|s| s.split('-').next())
-    else {
-        return false;
-    };
+        .and_then(|s| s.split('-').next())?;
     let (major, minor) = version.split_once('.').unwrap_or((version, "0"));
     major.parse::<u32>().ok().zip(minor.parse::<u32>().ok())
-        .is_some_and(|version| version >= (5, 6))
 }
 
 pub(super) fn metadata(provider: &ResolvedProvider) -> Result<(&'static Value, &'static Value)> {
@@ -432,6 +434,9 @@ pub(super) fn request_body(
     if api == "openai-responses" {
         if let Some(key) = super::request_identity::prompt_cache_key(session) {
             body["prompt_cache_key"] = serde_json::json!(key);
+        }
+        if loaded_tools::supports_tool_search(&provider.model.id) {
+            loaded_tools::deliver_in_input(&mut body);
         }
     }
     if let Some(schema) = response_schema.filter(|_| {
