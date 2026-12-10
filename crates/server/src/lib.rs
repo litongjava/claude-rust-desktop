@@ -18,6 +18,10 @@ use serde::{Deserialize, Serialize};
 /// directory while it still holds the only database). Resolved once so the
 /// whole process keeps using one directory.
 pub fn app_data_dir() -> Result<std::path::PathBuf, String> {
+    // A multi-user server runs each request inside its account's directory.
+    if let Some(scoped) = deepseek_code_core::runtime::scoped_data_dir() {
+        return Ok(scoped);
+    }
     static DIR: std::sync::OnceLock<Result<std::path::PathBuf, String>> =
         std::sync::OnceLock::new();
     DIR.get_or_init(|| {

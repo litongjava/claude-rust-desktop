@@ -1,0 +1,19 @@
+[package]
+name = "deepseek-code-users"
+version.workspace = true
+edition.workspace = true
+description = "User accounts, password login and sessions for a multi-user DeepSeek Code server"
+
+[dependencies]
+anyhow = "1"
+argon2 = "0.5"
+chrono = { version = "0.4", features = ["serde"] }
+rand = "0.8"
+rusqlite = { version = "0.31", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.10"
+thiserror = "1"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3"

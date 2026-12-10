@@ -1,0 +1,586 @@
+//! A multi-user server: accounts sign in with a username and password and
+//! each one is served from its own data directory, so sessions, model
+//! configuration, memory, MCP servers and skills never mix.
+//!
+//! Every account gets a [tenant](Tenant): the ordinary single-user Bridge API
+//! built over that account's directory, running on a runtime whose threads are
+//! bound to the directory. Code that looks the data directory up instead of
+//! receiving it therefore sees the account's directory, even in tasks a request
+//! spawns. The holder of the server's access key is the server owner and keeps
+//! the server's own data directory.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::extract::{Path as UrlPath, Request, State};
+use axum::http::{header, HeaderMap, Method, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, patch, post};
+use axum::{Json, Router};
+use deepseek_code_users::{is_session_token, Role, User, UserError, UserStore};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use tower::ServiceExt;
+
+use super::server_mode::{self, AccessPolicy};
+
+/// Settings of a multi-user server.
+pub struct AccountsOptions {
+    /// The server's data directory: the owner's data and `users.db`.
+    pub root: PathBuf,
+    pub https: bool,
+    /// The login page offers signing in with the access key. API clients may
+    /// still send the key as a bearer token when this is off.
+    pub key_login: bool,
+    pub static_dir: Option<PathBuf>,
+    /// Access keys of the server owner and the origin rules for browsers.
+    pub policy: AccessPolicy,
+    /// Launch flags such as `--dangerously-skip-permissions`, for every account.
+    pub permissions: crate::launch_permissions::LaunchPermissions,
+}
+
+/// The Bridge API of one account.
+struct Tenant {
+    data_dir: PathBuf,
+    runtime: tokio::runtime::Handle,
+    router: Router,
+}
+
+/// Who a request comes from.
+#[derive(Clone)]
+enum Identity {
+    /// The access-key holder; uses the server's data directory.
+    Owner,
+    User(User),
+}
+
+impl Identity {
+    fn is_admin(&self) -> bool {
+        match self {
+            Identity::Owner => true,
+            Identity::User(user) => user.is_admin(),
+        }
+    }
+
+    fn tenant_key(&self) -> String {
+        match self {
+            Identity::Owner => String::new(),
+            Identity::User(user) => user.id.clone(),
+        }
+    }
+}
+
+pub struct AccountsHost {
+    users: Arc<UserStore>,
+    tenants: tokio::sync::Mutex<HashMap<String, Arc<Tenant>>>,
+    options: AccountsOptions,
+}
+
+type Host = Arc<AccountsHost>;
+
+impl AccountsHost {
+    pub fn open(options: AccountsOptions) -> anyhow::Result<Host> {
+        let users = UserStore::open(&options.root).map_err(|error| anyhow::anyhow!("{error}"))?;
+        Ok(Arc::new(Self {
+            users: Arc::new(users),
+            tenants: Default::default(),
+            options,
+        }))
+    }
+
+    /// The complete router: account routes, the web UI and every account's API.
+    pub fn router(self: &Host) -> Router {
+        Router::new()
+            .route("/api/auth/status", get(status))
+            .route("/api/auth/register", post(register))
+            .route("/api/auth/login", post(login))
+            .route("/api/auth/logout", post(logout))
+            .route("/api/auth/password", post(change_password))
+            .route("/api/admin/users", get(list_users).post(create_user))
+            .route("/api/admin/users/{id}", patch(update_user))
+            .route(
+                "/api/admin/settings",
+                get(admin_settings).put(update_admin_settings),
+            )
+            .route(
+                "/health",
+                get(|| async { Json(json!({"status": "healthy"})) }),
+            )
+            .fallback(dispatch)
+            .layer(axum::middleware::from_fn_with_state(self.clone(), guard))
+            .with_state(self.clone())
+    }
+
+    /// Opens the owner's data, starting its scheduler.
+    pub async fn start_owner(&self) -> anyhow::Result<()> {
+        self.tenant(&Identity::Owner).await.map(|_| ())
+    }
+
+    fn identify(&self, headers: &HeaderMap) -> Option<Identity> {
+        for credential in server_mode::request_credentials(headers) {
+            if is_session_token(&credential) {
+                if let Ok(Some(user)) = self.users.authenticate(&credential) {
+                    return Some(Identity::User(user));
+                }
+            } else if self.options.policy.accepts(credential.trim()) {
+                return Some(Identity::Owner);
+            }
+        }
+        None
+    }
+
+    fn data_dir(&self, identity: &Identity) -> PathBuf {
+        match identity {
+            Identity::Owner => self.options.root.clone(),
+            Identity::User(user) => self.users.user_dir(&user.id),
+        }
+    }
+
+    async fn tenant(&self, identity: &Identity) -> anyhow::Result<Arc<Tenant>> {
+        let key = identity.tenant_key();
+        let mut tenants = self.tenants.lock().await;
+        if let Some(tenant) = tenants.get(&key) {
+            return Ok(tenant.clone());
+        }
+        let tenant = Arc::new(
+            build_tenant(
+                self.data_dir(identity),
+                self.options.https,
+                self.options.permissions,
+            )
+            .await?,
+        );
+        tenants.insert(key, tenant.clone());
+        Ok(tenant)
+    }
+}
+
+/// Starts an account's Bridge on its own runtime. Tenants live as long as the
+/// server: the runtime is leaked because dropping one inside another runtime
+/// panics, and accounts are few.
+async fn build_tenant(
+    data_dir: PathBuf,
+    https: bool,
+    permissions: crate::launch_permissions::LaunchPermissions,
+) -> anyhow::Result<Tenant> {
+    std::fs::create_dir_all(&data_dir)?;
+    let bound = data_dir.clone();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .worker_threads(4)
+        .thread_stack_size(crate::WORKER_STACK_SIZE)
+        .thread_name("dc-account")
+        .on_thread_start(move || {
+            deepseek_code_core::runtime::bind_thread_data_dir(Some(bound.clone()))
+        })
+        .build()?;
+    let runtime: &'static tokio::runtime::Runtime = Box::leak(Box::new(runtime));
+    let dir = data_dir.clone();
+    let router = runtime
+        .spawn(async move {
+            let paths = deepseek_code_core::runtime::RuntimePaths::new(dir.clone())?;
+            paths.layout().migrate_if_needed()?;
+            let db = paths.open_database()?;
+            let scheduler_db = db.clone();
+            let scheduler_dir = dir.clone();
+            tokio::spawn(async move {
+                crate::scheduler::ScheduledTaskScheduler::new(scheduler_db)
+                    .with_data_dir(scheduler_dir)
+                    .start()
+                    .await;
+            });
+            let bridge = super::BridgeServer::new(dir, db).with_launch_permissions(permissions);
+            anyhow::Ok(bridge.tenant_router(https).await)
+        })
+        .await??;
+    Ok(Tenant {
+        data_dir,
+        runtime: runtime.handle().clone(),
+        router,
+    })
+}
+
+fn is_api_path(path: &str) -> bool {
+    path.starts_with("/api/")
+        || path == "/metrics"
+        || path.starts_with("/data/")
+        || path.starts_with("/custom/")
+}
+
+/// Rejects other sites' browsers, then lets account routes and the web UI
+/// through; API requests are authenticated in `dispatch`.
+async fn guard(
+    State(host): State<Host>,
+    mut request: Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let uri = request.uri().clone();
+    server_mode::fill_host_from_authority(request.headers_mut(), &uri);
+    if request.method() != Method::OPTIONS && !host.options.policy.origin_allowed(request.headers())
+    {
+        return failure(
+            StatusCode::FORBIDDEN,
+            "cross_origin",
+            "Cross-origin request rejected",
+        );
+    }
+    next.run(request).await
+}
+
+/// Sends an API request to the caller's account, or serves the web UI.
+async fn dispatch(State(host): State<Host>, request: Request) -> Response {
+    let path = request.uri().path().to_owned();
+    if !is_api_path(&path) {
+        return match &host.options.static_dir {
+            Some(static_dir) => serve_static(static_dir, request).await,
+            None => StatusCode::NOT_FOUND.into_response(),
+        };
+    }
+    let Some(identity) = host.identify(request.headers()) else {
+        return failure(
+            StatusCode::UNAUTHORIZED,
+            "unauthenticated",
+            "Sign in to continue",
+        );
+    };
+    let tenant = match host.tenant(&identity).await {
+        Ok(tenant) => tenant,
+        Err(error) => {
+            tracing::error!(
+                module = "Accounts",
+                "Opening account data failed: {error:#}"
+            );
+            return failure(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "account_unavailable",
+                "Your account data could not be opened; ask the server administrator to check the server log",
+            );
+        }
+    };
+    let router = tenant.router.clone();
+    let scope = tenant.data_dir.clone();
+    let run = deepseek_code_core::runtime::with_data_dir(scope, async move {
+        router.oneshot(request).await.into_response()
+    });
+    match tenant.runtime.spawn(run).await {
+        Ok(response) => response,
+        Err(error) => {
+            tracing::error!(module = "Accounts", "Request task failed: {error}");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        }
+    }
+}
+
+async fn serve_static(static_dir: &Path, request: Request) -> Response {
+    let files = tower_http::services::ServeDir::new(static_dir).fallback(
+        tower_http::services::ServeFile::new(static_dir.join("index.html")),
+    );
+    let path = request.uri().path().to_owned();
+    let mut response = match files.oneshot(request).await {
+        Ok(response) => response.map(Body::new),
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    };
+    if let Ok(value) = header::HeaderValue::from_str(server_mode::static_cache_control(&path)) {
+        response.headers_mut().insert(header::CACHE_CONTROL, value);
+    }
+    response
+}
+
+fn failure(status: StatusCode, code: &str, message: &str) -> Response {
+    (status, Json(json!({"error": message, "code": code}))).into_response()
+}
+
+fn user_failure(error: UserError) -> Response {
+    let status = match &error {
+        UserError::InvalidCredentials => StatusCode::UNAUTHORIZED,
+        UserError::Disabled | UserError::RegistrationClosed => StatusCode::FORBIDDEN,
+        UserError::UsernameTaken | UserError::LastAdmin => StatusCode::CONFLICT,
+        UserError::NotFound => StatusCode::NOT_FOUND,
+        UserError::Storage(inner) => {
+            tracing::error!(module = "Accounts", "User store failed: {inner:#}");
+            StatusCode::INTERNAL_SERVER_ERROR
+        }
+        UserError::InvalidUsername | UserError::WeakPassword => StatusCode::BAD_REQUEST,
+    };
+    failure(status, error.code(), &error.to_string())
+}
+
+/// Password hashing takes tens of milliseconds of CPU; keep it off the
+/// request threads.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, UserError> + Send + 'static,
+) -> Result<T, UserError> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|error| UserError::Storage(anyhow::anyhow!("{error}")))?
+}
+
+fn signed_in(host: &AccountsHost, token: &str, body: Value) -> Response {
+    let cookie = server_mode::session_cookie(token, host.options.https);
+    ([(header::SET_COOKIE, cookie)], Json(body)).into_response()
+}
+
+async fn status(State(host): State<Host>, headers: HeaderMap) -> Response {
+    let identity = host.identify(&headers);
+    let user = match &identity {
+        Some(Identity::User(user)) => json!(user),
+        _ => Value::Null,
+    };
+    Json(json!({
+        "server_mode": true,
+        "accounts": true,
+        "authenticated": identity.is_some(),
+        "owner": matches!(identity, Some(Identity::Owner)),
+        "admin": identity.as_ref().is_some_and(Identity::is_admin),
+        "user": user,
+        "registration_open": host.users.registration_open().unwrap_or(false),
+        "has_users": host.users.has_users().unwrap_or(true),
+        "key_login": host.options.key_login,
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct Credentials {
+    username: String,
+    password: String,
+}
+
+async fn register(State(host): State<Host>, Json(body): Json<Credentials>) -> Response {
+    let users = host.users.clone();
+    let result = blocking(move || {
+        users.register(&body.username, &body.password)?;
+        users.login(&body.username, &body.password)
+    })
+    .await;
+    match result {
+        Ok(login) => signed_in(
+            &host,
+            &login.token,
+            json!({"user": login.user, "token": login.token, "expires_at": login.expires_at}),
+        ),
+        Err(error) => user_failure(error),
+    }
+}
+
+#[derive(Deserialize)]
+struct LoginBody {
+    username: Option<String>,
+    password: Option<String>,
+    /// The server access key, for the owner.
+    token: Option<String>,
+}
+
+async fn login(State(host): State<Host>, Json(body): Json<LoginBody>) -> Response {
+    if let Some(key) = body
+        .token
+        .as_deref()
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+    {
+        if !host.options.key_login {
+            return failure(
+                StatusCode::FORBIDDEN,
+                "key_login_disabled",
+                "Signing in with the access key is turned off on this server; use your username and password",
+            );
+        }
+        if !host.options.policy.accepts(key) {
+            // Slow down guessing; keys are long random strings.
+            tokio::time::sleep(Duration::from_millis(800)).await;
+            return failure(
+                StatusCode::UNAUTHORIZED,
+                "invalid_key",
+                "Invalid access key",
+            );
+        }
+        return signed_in(&host, key, json!({"owner": true}));
+    }
+    let (Some(username), Some(password)) = (body.username, body.password) else {
+        return failure(
+            StatusCode::BAD_REQUEST,
+            "missing_credentials",
+            "Enter a username and password",
+        );
+    };
+    let users = host.users.clone();
+    match blocking(move || users.login(&username, &password)).await {
+        Ok(login) => signed_in(
+            &host,
+            &login.token,
+            json!({"user": login.user, "token": login.token, "expires_at": login.expires_at}),
+        ),
+        Err(error) => {
+            if matches!(error, UserError::InvalidCredentials) {
+                tokio::time::sleep(Duration::from_millis(800)).await;
+            }
+            user_failure(error)
+        }
+    }
+}
+
+async fn logout(State(host): State<Host>, headers: HeaderMap) -> Response {
+    for credential in server_mode::request_credentials(&headers) {
+        if is_session_token(&credential) {
+            let _ = host.users.logout(&credential);
+        }
+    }
+    let cookie = server_mode::clear_session_cookie(host.options.https);
+    ([(header::SET_COOKIE, cookie)], Json(json!({"ok": true}))).into_response()
+}
+
+#[derive(Deserialize)]
+struct PasswordChange {
+    current: String,
+    new: String,
+}
+
+async fn change_password(
+    State(host): State<Host>,
+    headers: HeaderMap,
+    Json(body): Json<PasswordChange>,
+) -> Response {
+    let Some(Identity::User(user)) = host.identify(&headers) else {
+        return failure(
+            StatusCode::UNAUTHORIZED,
+            "unauthenticated",
+            "Sign in with your account to change its password",
+        );
+    };
+    let users = host.users.clone();
+    let username = user.username.clone();
+    let result = blocking(move || {
+        users.change_password(&user.id, &body.current, &body.new)?;
+        users.login(&username, &body.new)
+    })
+    .await;
+    match result {
+        // Changing the password ends every login, so sign this browser in again.
+        Ok(login) => signed_in(
+            &host,
+            &login.token,
+            json!({"ok": true, "token": login.token}),
+        ),
+        Err(error) => user_failure(error),
+    }
+}
+
+fn require_admin(host: &AccountsHost, headers: &HeaderMap) -> Result<Identity, Response> {
+    match host.identify(headers) {
+        Some(identity) if identity.is_admin() => Ok(identity),
+        Some(_) => Err(failure(
+            StatusCode::FORBIDDEN,
+            "admin_required",
+            "Only administrators can manage accounts",
+        )),
+        None => Err(failure(
+            StatusCode::UNAUTHORIZED,
+            "unauthenticated",
+            "Sign in to continue",
+        )),
+    }
+}
+
+async fn list_users(State(host): State<Host>, headers: HeaderMap) -> Response {
+    if let Err(response) = require_admin(&host, &headers) {
+        return response;
+    }
+    match host.users.list() {
+        Ok(users) => Json(json!({"users": users})).into_response(),
+        Err(error) => user_failure(error),
+    }
+}
+
+#[derive(Deserialize)]
+struct NewUser {
+    username: String,
+    password: String,
+    #[serde(default)]
+    admin: bool,
+}
+
+async fn create_user(
+    State(host): State<Host>,
+    headers: HeaderMap,
+    Json(body): Json<NewUser>,
+) -> Response {
+    if let Err(response) = require_admin(&host, &headers) {
+        return response;
+    }
+    let users = host.users.clone();
+    let role = if body.admin {
+        Role::Admin
+    } else {
+        Role::Member
+    };
+    match blocking(move || users.create_user(&body.username, &body.password, role)).await {
+        Ok(user) => (StatusCode::CREATED, Json(json!({"user": user}))).into_response(),
+        Err(error) => user_failure(error),
+    }
+}
+
+#[derive(Deserialize)]
+struct UserUpdate {
+    disabled: Option<bool>,
+    admin: Option<bool>,
+    password: Option<String>,
+}
+
+async fn update_user(
+    State(host): State<Host>,
+    headers: HeaderMap,
+    UrlPath(id): UrlPath<String>,
+    Json(body): Json<UserUpdate>,
+) -> Response {
+    if let Err(response) = require_admin(&host, &headers) {
+        return response;
+    }
+    let users = host.users.clone();
+    let result = blocking(move || {
+        if let Some(password) = body.password.as_deref() {
+            users.set_password(&id, password)?;
+        }
+        if let Some(admin) = body.admin {
+            users.set_role(&id, if admin { Role::Admin } else { Role::Member })?;
+        }
+        if let Some(disabled) = body.disabled {
+            users.set_disabled(&id, disabled)?;
+        }
+        users.get(&id)
+    })
+    .await;
+    match result {
+        Ok(user) => Json(json!({"user": user})).into_response(),
+        Err(error) => user_failure(error),
+    }
+}
+
+async fn admin_settings(State(host): State<Host>, headers: HeaderMap) -> Response {
+    if let Err(response) = require_admin(&host, &headers) {
+        return response;
+    }
+    Json(json!({"registration_open": host.users.registration_open().unwrap_or(false)}))
+        .into_response()
+}
+
+#[derive(Deserialize)]
+struct SettingsUpdate {
+    registration_open: bool,
+}
+
+async fn update_admin_settings(
+    State(host): State<Host>,
+    headers: HeaderMap,
+    Json(body): Json<SettingsUpdate>,
+) -> Response {
+    if let Err(response) = require_admin(&host, &headers) {
+        return response;
+    }
+    match host.users.set_registration_open(body.registration_open) {
+        Ok(()) => Json(json!({"registration_open": body.registration_open})).into_response(),
+        Err(error) => user_failure(error),
+    }
+}

@@ -1,3 +1,4 @@
+pub mod accounts;
 pub mod im_runtime;
 pub mod routes;
 pub mod server_mode;
@@ -372,17 +373,9 @@ impl BridgeServer {
         self.serve(server_mode::ServeOptions::local(port)).await
     }
 
-    /// Serves the Bridge with explicit network options (see `server_mode`).
-    pub async fn serve(&self, mut options: server_mode::ServeOptions) -> Result<()> {
-        options.validate()?;
-        // `ServeOptions` starts with metrics off; the environment can opt in for
-        // Desktop and `dc-server` alike without a code change.
-        options.enable_metrics |= server_mode::metrics_enabled_from_env();
-        if let Err(e) = self.mcp_server_manager.initialize().await {
-            tracing::error!(module = "Bridge", "Failed to initialize MCP server manager: {}", e);
-        }
-
-        let state: AppState = AppState {
+    /// The shared state every route handler receives.
+    fn app_state(&self) -> AppState {
+        AppState {
             engine_pool: self.engine_pool.clone(),
             mcp_manager: self.mcp_server_manager.clone(),
             stream_manager: self.stream_manager.clone(),
@@ -423,7 +416,33 @@ impl BridgeServer {
                 self.native_engine.clone(),
                 self.config_manager.clone(),
             ),
-        };
+        }
+    }
+
+    /// The API of one account on a multi-user server. The caller authenticates
+    /// requests, applies CORS and serves the web UI, so this router has none of
+    /// those layers and no login routes of its own.
+    pub async fn tenant_router(&self, https: bool) -> axum::Router {
+        if let Err(e) = self.mcp_server_manager.initialize().await {
+            tracing::error!(module = "Bridge", "Failed to initialize MCP server manager: {}", e);
+        }
+        routes::build_all_routes()
+            .merge(routes::github::routes(https))
+            .layer(axum::extract::Extension(MetricsEndpoint { enabled: false }))
+            .with_state(self.app_state())
+    }
+
+    /// Serves the Bridge with explicit network options (see `server_mode`).
+    pub async fn serve(&self, mut options: server_mode::ServeOptions) -> Result<()> {
+        options.validate()?;
+        // `ServeOptions` starts with metrics off; the environment can opt in for
+        // Desktop and `dc-server` alike without a code change.
+        options.enable_metrics |= server_mode::metrics_enabled_from_env();
+        if let Err(e) = self.mcp_server_manager.initialize().await {
+            tracing::error!(module = "Bridge", "Failed to initialize MCP server manager: {}", e);
+        }
+
+        let state = self.app_state();
         tracing::info!(module = "Bridge", "Database manager ready");
 
         let allowed_origins: Vec<String> = [
@@ -516,51 +535,63 @@ impl BridgeServer {
                     .layer(middleware::from_fn(server_mode::static_cache_headers)),
             );
         }
-        let mut app = app
+        let app = app
             .layer(auth_middleware)
             .layer(axum::extract::Extension(MetricsEndpoint {
                 enabled: options.enable_metrics,
             }))
             .layer(cors)
             .with_state(state);
-        if options.is_server_mode() {
-            // Remote clients may be on slow links. The default predicate skips
-            // event streams, images and tiny bodies, so chat streaming is unchanged.
-            app = app.layer(tower_http::compression::CompressionLayer::new());
-        }
+        serve_app(app, &options, Some(self.api_key.clone())).await
+    }
+}
 
-        let ports: Vec<u16> = if options.try_next_ports {
-            (0..5).filter_map(|offset| options.port.checked_add(offset)).collect()
-        } else {
-            vec![options.port]
-        };
-        let mut bound_port = None;
-        for attempt_port in ports.iter().copied() {
-            match tokio::net::TcpListener::bind((options.host, attempt_port)).await {
-                Ok(l) => {
-                    bound_port = Some((l, attempt_port));
-                    break;
-                }
-                Err(e) => {
-                    tracing::warn!(module = "Bridge", "Port {} bind failed: {}, trying next...", attempt_port, e);
-                }
+/// Binds the listener named by `options` and serves `app` until it stops.
+/// `local_key` is recorded with the bound port for in-process callers.
+pub async fn serve_app(
+    mut app: axum::Router,
+    options: &server_mode::ServeOptions,
+    local_key: Option<String>,
+) -> Result<()> {
+    if options.is_server_mode() {
+        // Remote clients may be on slow links. The default predicate skips
+        // event streams, images and tiny bodies, so chat streaming is unchanged.
+        app = app.layer(tower_http::compression::CompressionLayer::new());
+    }
+
+    let ports: Vec<u16> = if options.try_next_ports {
+        (0..5).filter_map(|offset| options.port.checked_add(offset)).collect()
+    } else {
+        vec![options.port]
+    };
+    let mut bound_port = None;
+    for attempt_port in ports.iter().copied() {
+        match tokio::net::TcpListener::bind((options.host, attempt_port)).await {
+            Ok(l) => {
+                bound_port = Some((l, attempt_port));
+                break;
+            }
+            Err(e) => {
+                tracing::warn!(module = "Bridge", "Port {} bind failed: {}, trying next...", attempt_port, e);
             }
         }
-        let (listener, actual_port) = bound_port.ok_or_else(|| {
-            anyhow::anyhow!("Failed to bind {} on port(s) {:?}", options.host, ports)
-        })?;
-        if actual_port != options.port {
-            tracing::warn!(module = "Bridge", "Original port {} unavailable, using port {} instead", options.port, actual_port);
-        }
-        let scheme = if options.tls.is_some() { "https" } else { "http" };
-        tracing::info!(module = "Bridge", "Server running on {}://{}:{}", scheme, options.host, actual_port);
-        *LOCAL_ENDPOINT.write().unwrap_or_else(|e| e.into_inner()) = Some((actual_port, self.api_key.clone()));
-        match &options.tls {
-            Some(tls) => server_mode::serve_tls(listener, app, tls).await?,
-            None => axum::serve(listener, app).await?,
-        }
-        Ok(())
     }
+    let (listener, actual_port) = bound_port.ok_or_else(|| {
+        anyhow::anyhow!("Failed to bind {} on port(s) {:?}", options.host, ports)
+    })?;
+    if actual_port != options.port {
+        tracing::warn!(module = "Bridge", "Original port {} unavailable, using port {} instead", options.port, actual_port);
+    }
+    let scheme = if options.tls.is_some() { "https" } else { "http" };
+    tracing::info!(module = "Bridge", "Server running on {}://{}:{}", scheme, options.host, actual_port);
+    if let Some(key) = local_key {
+        *LOCAL_ENDPOINT.write().unwrap_or_else(|e| e.into_inner()) = Some((actual_port, key));
+    }
+    match &options.tls {
+        Some(tls) => server_mode::serve_tls(listener, app, tls).await?,
+        None => axum::serve(listener, app).await?,
+    }
+    Ok(())
 }
 
 /// Login endpoints for browsers. The access token is exchanged for an HttpOnly
@@ -937,18 +968,22 @@ static UPLOAD_DIR: once_cell::sync::Lazy<std::sync::Mutex<Option<PathBuf>>> =
     once_cell::sync::Lazy::new(|| std::sync::Mutex::new(None));
 
 fn get_upload_dir() -> PathBuf {
-    let guard = UPLOAD_DIR.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(dir) = guard.as_ref() {
-        return dir.clone();
+    // An account scope (multi-user server) always uses its own directory; the
+    // cache below would otherwise hand every account the first one resolved.
+    if deepseek_code_core::runtime::scoped_data_dir().is_none() {
+        let guard = UPLOAD_DIR.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(dir) = guard.as_ref() {
+            return dir.clone();
+        }
     }
-    drop(guard);
     let default_dir = crate::app_data_dir()
         .map(PathBuf::from)
         .unwrap_or_else(|_| std::env::temp_dir().join("deepseek-code"));
     let default_dir =
         deepseek_code_core::data_layout::DataLayout::from_root(&default_dir).uploads();
-    let mut guard = UPLOAD_DIR.lock().unwrap_or_else(|e| e.into_inner());
-    *guard = Some(default_dir.clone());
+    if deepseek_code_core::runtime::scoped_data_dir().is_none() {
+        *UPLOAD_DIR.lock().unwrap_or_else(|e| e.into_inner()) = Some(default_dir.clone());
+    }
     default_dir
 }
 

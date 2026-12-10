@@ -34,8 +34,44 @@ pub const DATA_DIR_NAME: &str = ".deepseek-code";
 /// Explicit data directory override.
 pub const DATA_DIR_ENV: &str = "DEEPSEEK_CODE_DATA_DIR";
 
-/// The data directory: `DEEPSEEK_CODE_DATA_DIR` when set, else `~/.deepseek-code`.
+tokio::task_local! {
+    /// The data directory of the account a request or engine runs for. A
+    /// multi-user server serves each account from its own directory, so code
+    /// that looks the directory up instead of receiving it must see that
+    /// account's directory, never the server's.
+    static SCOPED_DATA_DIR: PathBuf;
+}
+
+/// Runs `future` with [`resolve_default_data_dir`] answering `data_dir`.
+pub async fn with_data_dir<F: std::future::Future>(data_dir: PathBuf, future: F) -> F::Output {
+    SCOPED_DATA_DIR.scope(data_dir, future).await
+}
+
+std::thread_local! {
+    static THREAD_DATA_DIR: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Binds this thread to an account's data directory. A multi-user server
+/// gives each account its own runtime and binds every thread of it, so tasks
+/// spawned from a request keep that account's directory.
+pub fn bind_thread_data_dir(data_dir: Option<PathBuf>) {
+    THREAD_DATA_DIR.with(|slot| *slot.borrow_mut() = data_dir);
+}
+
+/// The data directory of the current account scope, if any.
+pub fn scoped_data_dir() -> Option<PathBuf> {
+    SCOPED_DATA_DIR
+        .try_with(Clone::clone)
+        .ok()
+        .or_else(|| THREAD_DATA_DIR.with(|slot| slot.borrow().clone()))
+}
+
+/// The data directory: the current account scope ([`with_data_dir`]), else
+/// `DEEPSEEK_CODE_DATA_DIR` when set, else `~/.deepseek-code`.
 pub fn resolve_default_data_dir() -> Result<PathBuf> {
+    if let Some(scoped) = scoped_data_dir() {
+        return Ok(scoped);
+    }
     resolve(std::env::var_os(DATA_DIR_ENV), dirs::home_dir())
 }
 

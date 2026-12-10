@@ -187,7 +187,7 @@ impl AccessPolicy {
 
     /// Same-origin requests and configured origins pass; other browsers are refused
     /// so that a page on another site cannot drive this server with a stored cookie.
-    fn origin_allowed(&self, headers: &HeaderMap) -> bool {
+    pub(crate) fn origin_allowed(&self, headers: &HeaderMap) -> bool {
         let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) else {
             // Non-browser clients and same-origin GETs omit Origin; the cookie is
             // SameSite=Strict, so a cross-site navigation does not carry it.

@@ -39,6 +39,10 @@ Serves the DeepSeek Code web UI and API.
   --remote-name <name>       Host display name on deepseek-remote-server (env: DS_REMOTE_NAME)
   --dangerously-skip-permissions
                              Start in bypass mode
+  --no-accounts              Turn off user accounts: everyone signs in with the access
+                             key and shares one data directory
+  --hide-key-login           Do not offer signing in with the access key on the login
+                             page (API clients may still send it)
 
 Data is stored in DEEPSEEK_CODE_DATA_DIR or ~/.deepseek-code, shared with Desktop.
 Run only one of Desktop and dc-server on the same data directory at a time.";
@@ -55,6 +59,8 @@ struct Args {
     remote_email: Option<String>,
     remote_password: Option<String>,
     remote_name: Option<String>,
+    accounts: bool,
+    key_login: bool,
 }
 
 fn parse_args(args: Vec<String>) -> anyhow::Result<Args> {
@@ -70,6 +76,8 @@ fn parse_args(args: Vec<String>) -> anyhow::Result<Args> {
         remote_email: std::env::var("DS_REMOTE_EMAIL").ok(),
         remote_password: std::env::var("DS_REMOTE_PASSWORD").ok(),
         remote_name: std::env::var("DS_REMOTE_NAME").ok(),
+        accounts: true,
+        key_login: true,
     };
     parsed.options.try_next_ports = false;
     // App origins cannot be produced by web pages, so mobile clients work by default.
@@ -111,6 +119,8 @@ fn parse_args(args: Vec<String>) -> anyhow::Result<Args> {
             "--dangerously-skip-permissions" | "--allow-dangerously-skip-permissions" => {
                 parsed.permissions.push(arg)
             }
+            "--no-accounts" => parsed.accounts = false,
+            "--hide-key-login" => parsed.key_login = false,
             other => anyhow::bail!("Unknown option: {other}"),
         }
     }
@@ -195,6 +205,9 @@ fn run(mut args: Args) -> anyhow::Result<()> {
         }
     }
     args.options.validate()?;
+    if args.accounts && args.options.enable_mcp_server {
+        anyhow::bail!("--enable-mcp-server does not support user accounts yet; add --no-accounts");
+    }
     let permissions = LaunchPermissions::parse(args.permissions.clone())?;
 
     tracing_subscriber::fmt()
@@ -204,18 +217,25 @@ fn run(mut args: Args) -> anyhow::Result<()> {
         )
         .init();
 
-    let db = paths.open_database()?;
+    // With accounts every account, the owner included, opens its own data
+    // and scheduler when its tenant starts.
+    let db = if args.accounts {
+        None
+    } else {
+        Some(paths.open_database()?)
+    };
 
     let runtime = deepseek_code_server::build_runtime()?;
     runtime.block_on(async move {
-        let scheduler_db = db.clone();
-        let scheduler_dir = data_dir.clone();
-        tokio::spawn(async move {
-            deepseek_code_server::scheduler::ScheduledTaskScheduler::new(scheduler_db)
-                .with_data_dir(scheduler_dir)
-                .start()
-                .await;
-        });
+        if let Some(db) = db.clone() {
+            let scheduler_dir = data_dir.clone();
+            tokio::spawn(async move {
+                deepseek_code_server::scheduler::ScheduledTaskScheduler::new(db)
+                    .with_data_dir(scheduler_dir)
+                    .start()
+                    .await;
+            });
+        }
         let scheme = if args.options.is_https() {
             "https"
         } else {
@@ -275,9 +295,64 @@ fn run(mut args: Args) -> anyhow::Result<()> {
                 },
             );
         }
+        let Some(db) = db else {
+            return serve_accounts(args, data_dir, token, permissions).await;
+        };
         let bridge = BridgeServer::new(data_dir, db).with_launch_permissions(permissions);
         bridge.serve(args.options).await
     })
+}
+
+/// Serves user accounts: each account signs in with a username and password
+/// and gets its own data directory; the access key opens the owner's data.
+async fn serve_accounts(
+    args: Args,
+    data_dir: PathBuf,
+    token: String,
+    permissions: LaunchPermissions,
+) -> anyhow::Result<()> {
+    use deepseek_code_server::bridge::accounts::{AccountsHost, AccountsOptions};
+    let options = args.options;
+    let host = AccountsHost::open(AccountsOptions {
+        root: data_dir,
+        https: options.is_https(),
+        key_login: args.key_login,
+        static_dir: options.static_dir.clone(),
+        policy: server_mode::AccessPolicy {
+            keys: vec![token],
+            server_mode: true,
+            allowed_origins: options.allowed_origins.clone(),
+            mcp_server: false,
+        },
+        permissions,
+    })?;
+    // Start the owner's data now so its scheduled tasks run before anyone signs in.
+    host.start_owner().await?;
+    let origins: Vec<axum::http::HeaderValue> = options
+        .allowed_origins
+        .iter()
+        .filter_map(|origin| origin.parse().ok())
+        .collect();
+    let cors = tower_http::cors::CorsLayer::new()
+        .allow_origin(tower_http::cors::AllowOrigin::list(origins))
+        .allow_credentials(true)
+        .allow_methods([
+            axum::http::Method::GET,
+            axum::http::Method::POST,
+            axum::http::Method::PUT,
+            axum::http::Method::PATCH,
+            axum::http::Method::DELETE,
+            axum::http::Method::OPTIONS,
+        ])
+        .allow_headers([
+            axum::http::header::CONTENT_TYPE,
+            axum::http::header::AUTHORIZATION,
+            axum::http::header::ACCEPT,
+            axum::http::HeaderName::from_static("x-conversation-id"),
+            axum::http::HeaderName::from_static("x-api-key"),
+        ]);
+    let app = host.router().layer(cors);
+    deepseek_code_server::bridge::serve_app(app, &options, None).await
 }
 
 #[cfg(test)]
