@@ -2279,8 +2279,10 @@ async fn run(cli: &mut Cli) -> Result<()> {
                 },
                 Some(finished) = idle_compaction.finished() => {
                     idle_compaction.deliver_finished(finished, &session, &paths, input.as_ref());
-                    if let Some(status) = last_observation_status.as_ref() {
-                        if let Some(reader) = input.as_ref() {
+                    if let Some(reader) = input.as_ref() {
+                        let bar = session_commands::status_bar(&session).await;
+                        reader.set_status_bar(bar);
+                        if let Some(status) = last_observation_status.as_ref() {
                             reader.set_observation_status(Some(status.clone()));
                         }
                     }

@@ -2526,3 +2526,18 @@ cargo test --locked -p deepseek-code-core --lib native_engine::request_context::
 cargo test --locked --no-fail-fast -p deepseek-code-core --test compaction mid_turn_auto_compact::
 cargo check --locked -p deepseek-code-cli --all-targets
 ```
+
+### I61. idle 压缩完成后刷新状态栏与 `ensure_request_fits` 硬容量校验恢复
+
+改动范围：`crates/cli/src/main.rs`、`crates/core/src/native_engine/history_replay.rs`。
+
+1. **idle 压缩完成后刷新状态栏**：`crates/cli/src/main.rs` 在 `idle_compaction.deliver_finished(...)` 后重新计算 `session_commands::status_bar(&session).await` 并调用 `reader.set_status_bar(bar)`，使状态栏立即更新为压缩后的 `context_tokens_after` 而非停留在压缩前主请求用量。
+2. **`ensure_request_fits` 保留完整 wire 校验**：硬容量检查继续保留 `.max(usage.text_subtotal())`，确保大额 `steer` 叠加 `instructions`/`tools`/`output_schema` 时仍能在本地及时拦截。
+
+验证命令：
+
+```bash
+cargo test --locked --no-fail-fast -p deepseek-code-core --test compaction -- native_compaction::protected_exchange_must_fit_with_the_host_boundary_and_request_overhead mid_turn_auto_compact::reported_input_tokens_prevent_premature_mid_turn_auto_compact
+cargo test --locked -p deepseek-code-cli --bin dcl -- idle_compaction::
+cargo check --locked -p deepseek-code-cli --all-targets
+```

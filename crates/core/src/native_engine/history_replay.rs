@@ -471,12 +471,9 @@ impl ToolLoopExecutor {
             model.context_window,
             self.max_tokens,
         );
-        let estimated = if self.last_reported_input_tokens.is_some_and(|t| t > 0) {
-            self.estimated_input_tokens(TokenCounter::estimate(rows) as u64)
-        } else {
-            self.estimated_input_tokens(TokenCounter::estimate(rows) as u64)
-                .max(usage.text_subtotal())
-        };
+        let estimated = self
+            .estimated_input_tokens(TokenCounter::estimate(rows) as u64)
+            .max(usage.text_subtotal());
         let limit = model
             .context_window
             .map(u64::from)
