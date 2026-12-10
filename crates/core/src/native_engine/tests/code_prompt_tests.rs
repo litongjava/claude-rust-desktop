@@ -48,17 +48,23 @@ async fn fresh_read_retains_requested_source_range_beyond_spill_limit() {
     assert!(range.contains("line_400"));
     assert!(!range.contains("line_349"));
 
+    // Edits reach the model as a status line; the diff payload stays out,
+    // however large, and is not spilled to a file.
     let write = executor.retained_tool_output(
         "Write",
         &json!({
-            "success":true, "file_change":{"before":source,"after":"replacement"},
+            "success": true, "content": "Successfully wrote to source.ts", "bytes_written": 11,
+            "file_change": {"before": source, "after": "replacement"},
         })
         .to_string(),
     );
-    assert_eq!(
-        serde_json::from_str::<Value>(&write).unwrap(),
-        json!({"success":true})
+    assert_eq!(write, "Successfully wrote to source.ts (11 bytes)");
+    let bare = executor.retained_tool_output(
+        "Write",
+        &json!({"success": true, "file_change": {"before": source, "after": "replacement"}}).to_string(),
     );
+    assert_eq!(bare, "Succeeded");
+    assert!(!dir.path().join("cache/tool-outputs").exists());
 }
 
 #[tokio::test]

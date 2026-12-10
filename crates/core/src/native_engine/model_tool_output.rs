@@ -996,6 +996,9 @@ fn file_edit_model_content(output: &str) -> Option<String> {
             .map(str::to_owned)
             .unwrap_or_else(|| error.to_string());
         lines.push(format!("Error: {msg}"));
+    } else if let Some(success) = fields.get("success").and_then(Value::as_bool) {
+        // A result with only a status still drops its diff payload.
+        lines.push(if success { "Succeeded" } else { "Failed" }.to_owned());
     } else {
         return None;
     }
