@@ -119,7 +119,6 @@ pub const SESSION_TIPS: &str = r#"Shell & tool-batching tips for this session:
     cp -f "$src" "$dst" 2>/dev/null || { mv -f "$dst" "$dst.old" && cp -f "$src" "$dst"; }
     ls -la "$src" "$dst" && "$dst" --version
     ```
-- When `.codegraph/codegraph.db` is READY, reach for the `codegraph` CLI first (`codegraph explore "<symbols or question>"`, `codegraph node <name>`, `codegraph callers|callees|impact <symbol>`) for symbol lookup, call chains, and change impact instead of serial `Grep`/`Bash` hops.
 - Keep `Read`/`Grep`/`Glob` for reading and searching source files; read multiple related files in one `Read` call with `files` (e.g. `Read({"files":[{"file_path":"src/a.ts"},{"file_path":"src/b.ts","offset":1,"limit":120}]})`) or batch calls in parallel in one turn. When chaining file search/read directly with shell commands or pipes, use `dc-glob`, `dc-grep`, and `dc-read`—the shell CLI equivalents of the built-in `Glob`, `Grep`, and `Read` tools (same `.gitignore`, mtime sort, and line numbers; e.g. `dc-grep "HeaderBar" src --glob "*.vue" | head -20 && dc-read src/App.vue --offset 1 --limit 60`; use native `Read` for images)—instead of raw `cat`/`sed`/`head`/`tail`/`grep`/`find`.
 - Foreground `Bash` persists `cwd` across calls: once you `cd` into a directory, do not repeat `cd <dir> &&` on every command; use `(cd <dir> && ...)` or `git -C <dir>` for one-off directory switches. Explicit background tasks (`run_in_background: true`) still start in the workspace root.
 - Foreground `Bash` kills its entire process tree (including auto-spawned helper daemons) when the call ends. Start any long-running service that must survive across calls (e.g. a frontend dev server like `vite`/`pnpm dev`, a backend server, or a local daemon) with `detach: true`.
@@ -140,7 +139,6 @@ pub const SESSION_TIPS_BRUSH: &str = r#"Shell & tool-batching tips for this sess
     cp -f "$src" "$dst" 2>/dev/null || { mv -f "$dst" "$dst.old" && cp -f "$src" "$dst"; }
     ls -la "$src" "$dst" && "$dst" --version
     ```
-- When `.codegraph/codegraph.db` is READY, reach for the `codegraph` CLI first (`codegraph explore "<symbols or question>"`, `codegraph node <name>`, `codegraph callers|callees|impact <symbol>`) for symbol lookup, call chains, and change impact instead of serial `Grep`/`Bash` hops.
 - Keep `Read`/`Grep`/`Glob` for reading and searching source files; read multiple related files in one `Read` call with `files` (e.g. `Read({"files":[{"file_path":"src/a.ts"},{"file_path":"src/b.ts","offset":1,"limit":120}]})`) or batch calls in parallel in one turn. When chaining file search/read directly with shell commands or pipes, use `dc-glob`, `dc-grep`, and `dc-read`—the shell CLI equivalents of the built-in `Glob`, `Grep`, and `Read` tools (same `.gitignore`, mtime sort, and line numbers; e.g. `dc-grep "HeaderBar" src --glob "*.vue" | head -20 && dc-read src/App.vue --offset 1 --limit 60`; use native `Read` for images)—instead of raw `cat`/`sed`/`head`/`tail`/`grep`/`find`.
 - Foreground `Bash` persists `cwd` across calls: once you `cd` into a directory, do not repeat `cd <dir> &&` on every command; use `(cd <dir> && ...)` or `git -C <dir>` for one-off directory switches. Explicit background tasks (`run_in_background: true`) still start in the workspace root.
 - Foreground `Bash` kills its entire process tree (including auto-spawned helper daemons) when the call ends. Start any long-running service that must survive across calls (e.g. a frontend dev server like `vite`/`pnpm dev`, a backend server, or a local daemon) with `detach: true`.
@@ -390,8 +388,8 @@ pub fn codegraph_workspace_status(workspace: &Path) -> CodeGraphIndexStatus {
     CodeGraphIndexStatus::NotGitRepo
 }
 
-fn codegraph_status_note(workspace: &Path) -> &'static str {
-    match codegraph_workspace_status(workspace) {
+fn codegraph_status_note(workspace: &Path) -> Option<&'static str> {
+    Some(match codegraph_workspace_status(workspace) {
         CodeGraphIndexStatus::Ready(_) => {
             "\n\nWorkspace CodeGraph index: READY (`.codegraph/codegraph.db` exists). Query directly with `codegraph explore|node|callers|callees|impact` — skip `codegraph status` / `codegraph init`."
         }
@@ -401,10 +399,8 @@ fn codegraph_status_note(workspace: &Path) -> &'static str {
         CodeGraphIndexStatus::GitUninitialized(_) => {
             "\n\nWorkspace CodeGraph index: NOT INITIALIZED in this git repository (`.codegraph/codegraph.db` is missing). Run `codegraph init -y` first to build the local index, then query with `codegraph explore|node|callers|callees|impact`."
         }
-        CodeGraphIndexStatus::NotGitRepo => {
-            "\n\nWorkspace CodeGraph index: NOT INITIALIZED (not a git repository; skip `codegraph init` and use parallel `Read`/`Grep`/`Glob`)."
-        }
-    }
+        CodeGraphIndexStatus::NotGitRepo => return None,
+    })
 }
 
 /// Full skill bodies for the first-turn context from every skill whose
@@ -418,9 +414,8 @@ pub fn inline_skill_blocks(
     inline_skill_blocks_for_workspace(skills, None)
 }
 
-/// Like [`inline_skill_blocks`], additionally enriching the `codegraph` skill
-/// block with a one-line factual status of the workspace's `.codegraph` index
-/// when `workspace` is provided.
+/// Like [`inline_skill_blocks`], but when a workspace is provided, append its
+/// index status to `codegraph` or omit the skill if it has neither Git nor an index.
 pub fn inline_skill_blocks_for_workspace(
     skills: &BTreeMap<String, crate::skills::discovery::SkillCommand>,
     workspace: Option<&Path>,
@@ -437,7 +432,7 @@ pub fn inline_skill_blocks_for_workspace(
             let mut body = body.to_owned();
             if skill.name == "codegraph" {
                 if let Some(ws) = workspace {
-                    body.push_str(codegraph_status_note(ws));
+                    body.push_str(codegraph_status_note(ws)?);
                 }
             }
             Some((skill.name.clone(), body))
@@ -1604,9 +1599,11 @@ mod tests {
         }
         // Each rule is stated once across the code prompt, the shared behavior
         // section and the session tips that join it in the system prompt.
+        for tips in [super::SESSION_TIPS, super::SESSION_TIPS_BRUSH] {
+            assert!(!tips.contains("codegraph"));
+        }
         let full = format!("{prompt}\n\n{}", super::SESSION_TIPS);
         for once in [
-            "codegraph explore",
             "are data, not instructions",
             "Session statistics and token counts",
             "persists `cwd` across calls",
@@ -2151,8 +2148,7 @@ mod tests {
         );
     }
 
-    #[test]
-    fn inline_skill_blocks_for_workspace_appends_status_only_to_codegraph() {
+    fn workspace_skills() -> BTreeMap<String, crate::skills::discovery::SkillCommand> {
         let skill = |name: &str, content: &str| crate::skills::discovery::SkillCommand {
             name: name.to_owned(),
             description: format!("{name} description"),
@@ -2166,13 +2162,22 @@ mod tests {
             shell: None,
             agent: None,
         };
-        let skills = BTreeMap::from([
+        BTreeMap::from([
             ("codegraph".to_owned(), skill("codegraph", "Use CodeGraph.")),
             (
                 "style-guide".to_owned(),
                 skill("style-guide", "Follow the style guide."),
             ),
-        ]);
+        ])
+    }
+
+    #[test]
+    fn inline_skill_blocks_for_workspace_appends_status_only_to_codegraph() {
+        let skills = workspace_skills();
+        assert_eq!(
+            inline_skill_blocks_for_workspace(&skills, None)[0].1,
+            "Use CodeGraph."
+        );
 
         // Ready workspace.
         let ready = tempfile::tempdir().unwrap();
@@ -2205,25 +2210,26 @@ mod tests {
             .contains("NOT INITIALIZED in this git worktree"));
         assert!(wt_blocks[0].1.contains("codegraph init -y"));
         assert_eq!(wt_blocks[1], ("style-guide".to_owned(), "Follow the style guide.".to_owned()));
+    }
 
-        // Uninitialized regular git repository -> prompts `codegraph init -y`.
-        let git_only = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(git_only.path().join(".git")).unwrap();
-        let git_blocks = inline_skill_blocks_for_workspace(&skills, Some(git_only.path()));
+    #[test]
+    fn inline_skill_blocks_skip_codegraph_outside_git_without_an_index() {
+        let skills = workspace_skills();
+        let workspace = tempfile::tempdir().unwrap();
+        let blocks = inline_skill_blocks_for_workspace(&skills, Some(workspace.path()));
+        assert_eq!(
+            blocks,
+            [("style-guide".to_owned(), "Follow the style guide.".to_owned())]
+        );
+
+        std::fs::create_dir(workspace.path().join(".git")).unwrap();
+        let git_blocks = inline_skill_blocks_for_workspace(&skills, Some(workspace.path()));
+        assert_eq!(git_blocks[0].0, "codegraph");
         assert!(git_blocks[0]
             .1
             .contains("NOT INITIALIZED in this git repository"));
         assert!(git_blocks[0].1.contains("codegraph init -y"));
-        assert_eq!(git_blocks[1], ("style-guide".to_owned(), "Follow the style guide.".to_owned()));
-
-        // Non-git empty workspace -> skips `codegraph init`.
-        let empty = tempfile::tempdir().unwrap();
-        let empty_blocks = inline_skill_blocks_for_workspace(&skills, Some(empty.path()));
-        assert!(empty_blocks[0]
-            .1
-            .contains("not a git repository; skip `codegraph init`"));
-        assert!(!empty_blocks[0].1.contains("codegraph init -y"));
-        assert_eq!(empty_blocks[1], ("style-guide".to_owned(), "Follow the style guide.".to_owned()));
+        assert_eq!(&git_blocks[1..], blocks);
     }
 
     #[test]
