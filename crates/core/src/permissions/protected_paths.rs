@@ -6,7 +6,31 @@ use std::path::{Path, PathBuf};
 /// the sandbox keeps them read-only at the top of every writable root.
 pub const PROTECTED_METADATA: [&str; 4] = [".git", ".agents", ".claude", ".deepseek-code"];
 
-fn sensitive(path: &Path) -> bool {
+/// Only direct Markdown entries in this workspace are ordinary edits. Reject
+/// links (including dangling ones) even when they point to an unprotected path.
+fn experience_entry_root<'a>(path: &'a Path, cwd: &Path) -> Option<&'a Path> {
+    let directory = path.parent()?;
+    if path.extension()? != "md" || !directory.ends_with(".agents/experience") {
+        return None;
+    }
+    let root = directory.parent()?.parent()?;
+    if root != cwd && !cwd.canonicalize().is_ok_and(|resolved| resolved == root) {
+        return None;
+    }
+    for component in path.ancestors().take_while(|p| *p != root) {
+        match component.symlink_metadata() {
+            Ok(m) if component == path && m.is_file() => (),
+            Ok(m) if component != path && m.is_dir() => (),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            _ => return None,
+        }
+    }
+    Some(root)
+}
+
+fn sensitive(path: &Path, cwd: &Path) -> bool {
+    // Still check the workspace itself for protected ancestors.
+    let path = experience_entry_root(path, cwd).unwrap_or(path);
     let parts: Vec<_> = path
         .components()
         .map(|c| c.as_os_str().to_string_lossy().to_lowercase())
@@ -63,15 +87,16 @@ pub(super) fn requires_edit_approval(path: &str, cwd: &Path, home: Option<&Path>
             cwd.join(p)
         }
     };
-    if sensitive(&path) {
+    if sensitive(&path, cwd) {
         return true;
     }
     // Resolve the existing ancestor too, including a symlink parent of a new file.
     let mut ancestor = path.as_path();
     let mut suffix = PathBuf::new();
     loop {
-        if let Ok(resolved) = ancestor.canonicalize() {
-            return sensitive(&resolved.join(suffix));
+        if let Ok(mut resolved) = ancestor.canonicalize() {
+            resolved.extend(suffix.components());
+            return sensitive(&resolved, cwd);
         }
         let Some(name) = ancestor.file_name() else {
             return false;
@@ -87,6 +112,46 @@ pub(super) fn requires_edit_approval(path: &str, cwd: &Path, home: Option<&Path>
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_workspace_experience_entries_are_ordinary_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path();
+        let needs_approval = |path: &str| requires_edit_approval(path, workspace, None);
+        let entry = ".agents/experience/x.md";
+        assert!(!needs_approval(entry));
+        let entry = workspace.join(entry);
+        std::fs::create_dir_all(entry.parent().unwrap()).unwrap();
+        std::fs::write(&entry, "existing").unwrap();
+        assert!(!needs_approval(entry.to_str().unwrap()));
+        for path in [
+            ".agents/settings.json",
+            ".agents/other/x.md",
+            ".agents/experience/../settings.json",
+            ".agents/experience/config.json",
+            ".agents/experience/sub/x.md",
+            "other/.agents/experience/x.md",
+        ] {
+            assert!(needs_approval(path), "{path}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_experience_entries_still_require_approval() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let experience = dir.path().join(".agents/experience");
+        std::fs::create_dir(experience.parent().unwrap()).unwrap();
+        symlink(elsewhere.path(), &experience).unwrap();
+        let needs_approval = || requires_edit_approval(".agents/experience/x.md", dir.path(), None);
+        assert!(needs_approval());
+        std::fs::remove_file(&experience).unwrap();
+        std::fs::create_dir(&experience).unwrap();
+        symlink(elsewhere.path().join("missing.md"), experience.join("x.md")).unwrap();
+        assert!(needs_approval());
+    }
+
     #[test]
     fn config_edits_require_approval_but_reads_and_explicit_grants_work() {
         use crate::permissions::{

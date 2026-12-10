@@ -734,6 +734,24 @@ async fn accept_edits_persisted_confirmation_blocks_apply_patch_and_edit_alike()
 }
 
 #[tokio::test]
+async fn accept_edits_can_add_a_workspace_experience_entry() {
+    let env = start(vec![(
+        "ApplyPatch",
+        json!({"patch": "*** Begin Patch\n*** Add File: .agents/experience/x.md\n+Verified fix\n*** End Patch"}),
+    )])
+    .await;
+    tool_loading::enable(&env.data, &["ApplyPatch"]);
+    let output = run(&env, "record the fix", &["accept-edits"]).await;
+    let events = stdout_events(&output);
+    let result = tool_result(&events, "ApplyPatch");
+    assert_eq!(result["is_error"], false, "{result}");
+    assert_eq!(
+        std::fs::read_to_string(env.workspace.join(".agents/experience/x.md")).unwrap(),
+        "Verified fix\n"
+    );
+}
+
+#[tokio::test]
 async fn accept_edits_without_a_path_rule_still_applies_apply_patch() {
     let env = start(vec![
         ("Read", json!({"file_path": "allowed.txt"})),
