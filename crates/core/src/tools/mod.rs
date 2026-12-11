@@ -25,7 +25,7 @@ pub mod ocr;
 pub mod plan_import;
 pub(crate) mod read;
 pub use read::allow_user_selected_file;
-mod search;
+pub(crate) mod search;
 mod sleep_guard;
 pub(crate) mod ssh;
 pub mod tasks;

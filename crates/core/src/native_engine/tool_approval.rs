@@ -293,11 +293,19 @@ impl ToolLoopExecutor {
             .map_err(|error| anyhow!("Invalid approved tool input: {error}"))?;
         let paths_to_validate: Vec<&str> = if tool == "Read" {
             crate::tools::read::requested_paths(input)
+        } else if matches!(tool, "Grep" | "Glob") {
+            input["searches"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_else(|| std::slice::from_ref(input))
+                .iter()
+                .filter_map(|entry| entry["path"].as_str())
+                .collect()
         } else {
             let path_keys: &[&str] = match tool {
                 "Write" | "Edit" | "MultiEdit" => &["file_path"],
                 "NotebookEdit" => &["notebook_path", "path"],
-                "ListDir" | "Grep" | "Glob" => &["path"],
+                "ListDir" => &["path"],
                 "Bash" | "Shell" => &["cwd"],
                 "LSP" | "lsp" => &["filePath", "path"],
                 "worktree" | "EnterWorktree" => &["path", "name"],

@@ -215,8 +215,15 @@ pub(super) async fn execute_builtin_tool(
             crate::tools::apply_patch_tool::execute_bound(input, cwd, session.as_ref())?
         } else if matches!(name, "Glob" | "Grep" | "ListDir") {
             let (name, cwd) = (name.to_owned(), cwd.to_owned());
+            let root = search_config_path
+                .and_then(crate::data_layout::data_root_of)
+                .map(ToOwned::to_owned);
             tokio::task::spawn_blocking(crate::tools::path_scope::carry(move || {
-                crate::tools::execute_tool(&name, input, &cwd)
+                if name == "ListDir" {
+                    crate::tools::execute_tool(&name, input, &cwd)
+                } else {
+                    crate::tools::search::execute(&name, input, &cwd, root.as_deref())
+                }
             }))
             .await??
         } else if name == "WebFetch" {

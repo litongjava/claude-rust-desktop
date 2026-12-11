@@ -144,6 +144,33 @@ Prefer the dedicated `Grep` tool over standalone `Bash` `grep` calls: `Grep` run
 const MULTI_SINGLE_READ_COACHING_TEXT: &str = "\
 Read multiple files in a single `Read` call using `files` instead of issuing multiple single-file `Read` calls, e.g. `Read({\"files\":[{\"file_path\":\"a.ts\",\"offset\":1,\"limit\":120},{\"file_path\":\"b.ts\"}]})`.";
 
+const MULTI_SINGLE_GREP_COACHING_TEXT: &str =
+    "Put independent searches in one `Grep` call using `searches`; results are grouped in request order.";
+
+#[derive(Debug, Default)]
+struct BatchReminder {
+    consecutive: usize,
+    cooldown: usize,
+}
+
+impl BatchReminder {
+    fn triggered(&mut self, calls: usize) -> bool {
+        self.consecutive = if calls == 1 { self.consecutive + 1 } else { 0 };
+        let triggered = calls >= 2 || self.consecutive == 3;
+        if triggered {
+            self.consecutive = 0;
+        }
+        if self.cooldown > 0 {
+            self.cooldown -= 1;
+            return false;
+        }
+        if triggered {
+            self.cooldown = BASH_COACHING_COOLDOWN_TURNS;
+        }
+        triggered
+    }
+}
+
 const MULTI_SAME_FILE_EDIT_COACHING_TEXT: &str = "\
 Combine multiple changes to the same file into a single `Edit` call using `edits` instead of issuing separate `Edit` calls, e.g. `Edit({\"file_path\":\"a.vue\",\"edits\":[{\"old_string\":\"...\",\"new_string\":\"...\"},{\"old_string\":\"...\",\"new_string\":\"...\"}]})`.";
 
@@ -162,8 +189,9 @@ pub(super) struct BashCoachingState {
     redundant_ps_utf8_cooldown: usize,
     standalone_grep_count: usize,
     standalone_grep_cooldown: usize,
-    consecutive_single_read_turns: usize,
-    multi_single_read_cooldown: usize,
+    read_batch: BatchReminder,
+    grep_batch: BatchReminder,
+    single_greps: usize,
     last_single_edit_target: Option<String>,
     multi_same_file_edit_cooldown: usize,
     db_cli_cooldown: usize,
@@ -224,8 +252,9 @@ impl BashCoachingState {
         self.redundant_ps_utf8_cooldown = 0;
         self.standalone_grep_count = 0;
         self.standalone_grep_cooldown = 0;
-        self.consecutive_single_read_turns = 0;
-        self.multi_single_read_cooldown = 0;
+        self.read_batch = BatchReminder::default();
+        self.grep_batch = BatchReminder::default();
+        self.single_greps = 0;
         self.last_single_edit_target = None;
         self.multi_same_file_edit_cooldown = 0;
         self.db_cli_cooldown = 0;
@@ -241,6 +270,24 @@ impl BashCoachingState {
     /// [`Self::build_turn_reminder`].
     pub(super) fn observe_shell_turn(&mut self, turn: ShellTurn) {
         self.shell_turn_pending = Some(turn);
+    }
+
+    pub(super) fn observe_grep_turn(&mut self, calls: &[PendingToolCall]) {
+        let singles = calls
+            .iter()
+            .filter(|call| {
+                call.name == "Grep"
+                    && call.input["pattern"].is_string()
+                    && call.input.get("searches").is_none()
+            })
+            .count();
+        // A mixed turn can trigger the same-response notice, but it breaks
+        // the streak of consecutive single-search requests.
+        self.single_greps = if singles == 1 && calls.len() != 1 {
+            0
+        } else {
+            singles
+        };
     }
 
     pub(super) fn observe_nested_powershell(&mut self) {
@@ -352,27 +399,14 @@ impl BashCoachingState {
             notices.push(notice);
         }
 
-        let multi_single_read_triggered = if single_file_read_calls >= 2 {
-            self.consecutive_single_read_turns = 0;
-            true
-        } else if single_file_read_calls == 1 {
-            self.consecutive_single_read_turns =
-                self.consecutive_single_read_turns.saturating_add(1);
-            if self.consecutive_single_read_turns >= 3 {
-                self.consecutive_single_read_turns = 0;
-                true
-            } else {
-                false
-            }
-        } else {
-            self.consecutive_single_read_turns = 0;
-            false
-        };
-        if self.multi_single_read_cooldown > 0 {
-            self.multi_single_read_cooldown -= 1;
-        } else if multi_single_read_triggered {
+        if self.read_batch.triggered(single_file_read_calls) {
             notices.push(MULTI_SINGLE_READ_COACHING_TEXT.to_owned());
-            self.multi_single_read_cooldown = BASH_COACHING_COOLDOWN_TURNS;
+        }
+        if self
+            .grep_batch
+            .triggered(std::mem::take(&mut self.single_greps))
+        {
+            notices.push(MULTI_SINGLE_GREP_COACHING_TEXT.to_owned());
         }
 
         let mut seen_edit_targets = std::collections::HashSet::new();
@@ -1103,6 +1137,42 @@ mod bash_coaching_tests {
         assert!(all_eight.contains(MULTI_SAME_FILE_EDIT_COACHING_TEXT));
         assert!(all_eight.contains(&format_db_cli_coaching("MySQL")));
         assert_eq!(all_eight.matches("<system-reminder>").count(), 1);
+    }
+
+    #[test]
+    fn grep_batch_coaching_groups_singles_and_observes_cooldown() {
+        let mut state = BashCoachingState::default();
+        let mut turn = |inputs: &[serde_json::Value]| {
+            let calls: Vec<_> = inputs
+                .iter()
+                .map(|input| super::PendingToolCall {
+                    name: if input.get("command").is_some() { "Bash" } else { "Grep" }.into(),
+                    input: input.clone(),
+                    ..shell_call("")
+                })
+                .collect();
+            state.observe_grep_turn(&calls);
+            state.build_turn_reminder(None, false, 0, false, 0, 0, false, 0, &[], None)
+        };
+        let one = [json!({"pattern":"x"})];
+        let two = [one[0].clone(), json!({"pattern":"y"})];
+        let batched = [json!({"searches": two})];
+        let notice = Some(format!(
+            "<system-reminder>\n{}\n</system-reminder>",
+            super::MULTI_SINGLE_GREP_COACHING_TEXT
+        ));
+        assert_eq!(turn(&two), notice);
+        for _ in 0..BASH_COACHING_COOLDOWN_TURNS {
+            assert_eq!(turn(&two), None);
+        }
+        assert_eq!(turn(&one), None);
+        assert_eq!(turn(&one), None);
+        assert_eq!(turn(&batched), None);
+        assert_eq!(turn(&one), None);
+        assert_eq!(turn(&[one[0].clone(), json!({"command":"pwd"})]), None);
+        assert_eq!(turn(&one), None);
+        assert_eq!(turn(&one), None);
+        assert_eq!(turn(&one), notice);
     }
 
     #[test]

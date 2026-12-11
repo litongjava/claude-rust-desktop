@@ -5,6 +5,11 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+mod batch;
+pub(crate) use batch::execute;
+#[cfg(test)]
+mod batch_tests;
+
 const GLOB_LIMIT: usize = 100;
 const GLOB_MAX_PATTERNS: usize = 50;
 const DEFAULT_HEAD_LIMIT: usize = 250;
@@ -15,22 +20,23 @@ pub fn definitions() -> Vec<super::ToolDefinition> {
         super::ToolDefinition {
             summary: Some("Find files by glob pattern".into()),
             name: "Glob".into(),
-            description: "Find files by glob pattern(s). Glob walks the directory (the working directory by default), skips .git and .gitignore matches, and matches `pattern` (or all entries in `patterns` in a single walk) against each file path. Results are deduplicated file paths ordered newest first and capped at 100; when more match, the result says how to narrow the search. Prefer Glob over shell find and batch independent Glob calls in parallel in one turn.".into(),
-            input_schema: json!({
+            description: "Find files by glob pattern(s). Glob walks the directory (the working directory by default), skips .git and .gitignore matches, and matches `pattern` (or all entries in `patterns` in a single walk) against each file path. Results are deduplicated file paths ordered newest first and capped at 100 per search. Use `searches` for independent searches in one call, including different directories; results are grouped in request order. Prefer Glob over shell find.".into(),
+            input_schema: batch::schema(json!({
                 "type": "object",
                 "properties": {
                     "pattern": {"description": "Single glob pattern matched against file paths, such as \"src/**/*.rs\". Provide either pattern or patterns.", "type": "string"},
                     "patterns": {"description": "Multiple glob patterns matched in a single directory walk, such as [\"src/**/*.rs\", \"crates/**/Cargo.toml\"]. Results are deduplicated and ordered newest first.", "type": "array", "items": {"type": "string"}, "minItems": 1},
                     "path": {"description": "Directory to walk; defaults to the working directory.", "type": "string"}
                 },
+                "oneOf": [{"required":["pattern"]}, {"required":["patterns"]}],
                 "additionalProperties": false
-            }),
+            })),
         },
         super::ToolDefinition {
             summary: Some("Search file contents with a regular expression".into()),
             name: "Grep".into(),
-            description: "Search file contents using regular expressions (powered by ripgrep). Use Grep to find unknown content or file locations; use Read directly when inspecting a known file's contents. Write patterns in ripgrep (Rust) regex syntax, which differs from POSIX grep syntax (for example, braces are special, so escape them as `\\{` to match a literal `{`). Grep walks the path recursively, honors .gitignore, searches hidden files by default, and skips .git and binary files. output_mode selects the result shape: files_with_matches (default) lists paths, content shows matching lines with optional context, count reports matches per file. head_limit caps the result at 250 entries by default and 0 removes the cap; offset skips entries. Narrow the walk with glob or type; multiline lets a pattern span lines. Prefer Grep for standalone searches and batch independent Grep calls in parallel in one turn; use built-in `rg` when chaining with pipes or `&&` in Bash.".into(),
-            input_schema: json!({
+            description: r#"Search file contents using regular expressions (powered by ripgrep). Use Grep to find unknown content or file locations; use Read directly when inspecting a known file's contents. Write patterns in ripgrep (Rust) regex syntax, which differs from POSIX grep syntax (for example, escape braces as `\{` to match a literal `{`). Grep walks the path recursively, honors .gitignore, searches hidden files by default, and skips .git and binary files. output_mode selects the result shape: files_with_matches (default) lists paths, content shows matching lines with optional context, count reports matches per file. head_limit caps the result at 250 entries by default and 0 removes the cap; offset skips entries. Narrow the walk with glob or type; multiline lets a pattern span lines. Put several independent searches in one call via `searches`, e.g. {"searches":[{"pattern":"fn static_decision","path":"crates/core/src/permissions"},{"pattern":"covered_gh_write","glob":"*.rs"}]}; results are grouped in request order. Use built-in `rg` when chaining with pipes or `&&` in Bash."#.into(),
+            input_schema: batch::schema(json!({
                 "type": "object",
                 "properties": {
                     "pattern": {"description": "Regular expression to match, using Rust regex syntax.", "type": "string"},
@@ -51,7 +57,7 @@ pub fn definitions() -> Vec<super::ToolDefinition> {
                 },
                 "required": ["pattern"],
                 "additionalProperties": false
-            }),
+            })),
         },
     ]
 }
@@ -127,6 +133,10 @@ fn parse_glob_patterns(input: &Value) -> Result<Vec<String>> {
 }
 
 pub fn glob(input: Value, cwd: &str) -> Result<Value> {
+    execute("Glob", input, cwd, None)
+}
+
+fn glob_one(input: Value, cwd: &str) -> Result<Value> {
     let patterns = parse_glob_patterns(&input)?;
     let base = super::resolve_read_path(input["path"].as_str().unwrap_or(cwd), cwd)?;
     anyhow::ensure!(
@@ -196,6 +206,10 @@ fn number(input: &Value, key: &str) -> Option<usize> {
 }
 
 pub fn grep(input: Value, cwd: &str) -> Result<Value> {
+    execute("Grep", input, cwd, None)
+}
+
+fn grep_one(input: Value, cwd: &str) -> Result<Value> {
     let pattern = input["pattern"]
         .as_str()
         .ok_or_else(|| anyhow!("pattern required"))?;

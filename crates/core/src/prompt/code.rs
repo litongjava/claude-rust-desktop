@@ -56,8 +56,8 @@ mod tests {
         };
         assert!(desc("Read").contains("in parallel in one turn"));
         assert!(desc("Read").contains("cat/sed/head/tail"));
-        assert!(desc("Glob").contains("in parallel in one turn"));
-        assert!(desc("Grep").contains("in parallel in one turn"));
+        assert!(desc("Glob").contains("`searches`"));
+        assert!(desc("Grep").contains("`searches`"));
         assert!(desc("Edit").contains("edits"));
         assert!(desc("ApplyPatch").contains("File has been modified since read"));
         assert!(desc("Bash").contains("Read`, `Grep`, and `Glob`"));

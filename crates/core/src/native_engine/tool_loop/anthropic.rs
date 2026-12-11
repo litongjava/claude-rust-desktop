@@ -707,6 +707,7 @@ impl ToolLoopExecutor {
                 }
 
                 let shell_turn = ShellTurn::of(&pending_tool_calls, || self.read_alternatives());
+                self.bash_coaching.observe_grep_turn(&pending_tool_calls);
                 if let Ok(mut slot) = self.shell_redundant_cd.lock() {
                     *slot = None;
                 }
