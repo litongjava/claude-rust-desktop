@@ -49,7 +49,7 @@ function runForceSimulation(graphNodes: KnowledgeNode[], edges: GraphEdge[]): Gr
       const s = idMap.get(e.source), t = idMap.get(e.target);
       if (!s || !t) continue;
       const dx = t.x - s.x, dy = t.y - s.y;
-      const dist = Math.sqrt(dx * dx + dy * dy);
+      const dist = Math.sqrt(dx * dx + dy * dy) || 1;
       const force = (dist - 80) * 0.005;
       s.vx += force * dx / dist; s.vy += force * dy / dist;
       t.vx -= force * dx / dist; t.vy -= force * dy / dist;
@@ -58,6 +58,20 @@ function runForceSimulation(graphNodes: KnowledgeNode[], edges: GraphEdge[]): Gr
     for (const n of nodes) { n.x += n.vx; n.y += n.vy; n.vx *= 0.85; n.vy *= 0.85; }
   }
   return nodes;
+}
+
+export function fitGraphToCanvas<T extends { x: number; y: number }>(points: T[], width: number, height: number): T[] {
+  if (!points.length) return [];
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const { x, y } of points) {
+    minX = Math.min(minX, x); maxX = Math.max(maxX, x);
+    minY = Math.min(minY, y); maxY = Math.max(maxY, y);
+  }
+  const scale = Math.max(0, Math.min(1, (width - 32) / (maxX - minX || 1), (height - 32) / (maxY - minY || 1)));
+  return points.map(p => ({ ...p,
+    x: width / 2 + (p.x - (minX + maxX) / 2) * scale,
+    y: height / 2 + (p.y - (minY + maxY) / 2) * scale,
+  }));
 }
 
 /* ── Component ── */
@@ -79,6 +93,7 @@ const KnowledgePanel: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [importText, setImportText] = useState<string | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const drawnNodes = useRef<GraphNode[]>([]);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -94,10 +109,7 @@ const KnowledgePanel: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
 
   useEffect(() => { loadData(); }, [loadData]);
 
-  // Draw graph on canvas
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas || graph.length === 0) return;
+  const drawGraph = useCallback((canvas: HTMLCanvasElement) => {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     const dpr = window.devicePixelRatio || 1;
@@ -105,11 +117,13 @@ const KnowledgePanel: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
     canvas.height = canvas.clientHeight * dpr;
     ctx.scale(dpr, dpr);
     const w = canvas.clientWidth, h = canvas.clientHeight;
+    const positions = fitGraphToCanvas(graph, w, h);
+    drawnNodes.current = positions;
 
     ctx.clearRect(0, 0, w, h);
 
     // Draw edges
-    const nodeMap = new Map(graph.map(n => [n.id, n]));
+    const nodeMap = new Map(positions.map(n => [n.id, n]));
     for (const e of edges) {
       const s = nodeMap.get(e.source), t = nodeMap.get(e.target);
       if (!s || !t) continue;
@@ -117,14 +131,14 @@ const KnowledgePanel: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
         ? 'rgba(204,124,94,0.6)' : 'rgba(150,150,150,0.2)';
       ctx.lineWidth = (hoveredId && (e.source === hoveredId || e.target === hoveredId)) ? 2 : 1;
       ctx.beginPath();
-      ctx.moveTo(s.x + w / 2, s.y + h / 2);
-      ctx.lineTo(t.x + w / 2, t.y + h / 2);
+      ctx.moveTo(s.x, s.y);
+      ctx.lineTo(t.x, t.y);
       ctx.stroke();
     }
 
     // Draw nodes
-    for (const n of graph) {
-      const x = n.x + w / 2, y = n.y + h / 2;
+    for (const n of positions) {
+      const { x, y } = n;
       const isHover = hoveredId === n.id;
       const isSelected = selectedId === n.id;
       const radius = isHover ? 14 : (isSelected ? 12 : 8);
@@ -144,6 +158,15 @@ const KnowledgePanel: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
       }
     }
   }, [graph, edges, hoveredId, selectedId]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    drawGraph(canvas);
+    const observer = new ResizeObserver(() => drawGraph(canvas));
+    observer.observe(canvas);
+    return () => observer.disconnect();
+  }, [drawGraph, viewMode, loading]);
 
   const selectedNode = nodes.find(n => n.id === selectedId) || null;
 
@@ -224,12 +247,12 @@ const KnowledgePanel: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
             <div className="flex-1 flex items-center justify-center"><Loader2 size={20} className="animate-spin text-accent" /></div>
           ) : viewMode === 'graph' && graph.length > 0 ? (
             <div className="flex-1 relative">
-              <canvas ref={canvasRef} className="w-full h-full cursor-pointer"
+              <canvas ref={canvasRef} className="absolute inset-0 w-full h-full cursor-pointer"
                 onMouseMove={e => {
                   const rect = canvasRef.current?.getBoundingClientRect();
                   if (!rect) return;
-                  const mx = e.clientX - rect.left - rect.width / 2, my = e.clientY - rect.top - rect.height / 2;
-                  const found = graph.find(n => Math.abs(n.x - mx) < 12 && Math.abs(n.y - my) < 12);
+                  const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+                  const found = drawnNodes.current.find(n => Math.abs(n.x - mx) < 12 && Math.abs(n.y - my) < 12);
                   setHoveredId(found?.id || null);
                 }}
                 onClick={() => {
