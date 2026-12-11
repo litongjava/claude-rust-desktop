@@ -339,7 +339,8 @@
     "executeFailed": "Failed to execute task: {error}",
     "toggleFailed": "Failed to toggle task: {error}",
     "desktopOnly": "Scheduled tasks run inside the DeepSeek Code Desktop app. Open this page in Desktop to create or manage them.",
-    "nextRun": "Next run: {time}"
+    "nextRun": "Next run: {time}",
+    "history": "Run history"
   },
   "settings": {
     "title": "Settings",

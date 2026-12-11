@@ -11,6 +11,7 @@ import SearchSettings from './SearchSettings';
 import ServicesSettings from './ServicesSettings';
 import CustomizePage from './CustomizePage';
 import TaskList from './TaskList';
+import TaskRunHistory, { type HistoryState } from './TaskRunHistory';
 import NewTaskModal from './NewTaskModal';
 import { taskAPI, TaskInfo } from '../utils/tauriAPI';
 import { useI18n } from '../hooks/useI18n';
@@ -79,6 +80,7 @@ const SettingsPage = ({ onCreateWithDeepSeek }: { onCreateWithDeepSeek?: () => v
   const [showNewTaskModal, setShowNewTaskModal] = useState(false);
   const [editingTask, setEditingTask] = useState<TaskInfo | undefined>(undefined);
   const [tasksLoading, setTasksLoading] = useState(false);
+  const [history, setHistory] = useState<HistoryState | null>(null);
 
   const isSelfHosted = localStorage.getItem('user_mode') === 'selfhosted';
 
@@ -272,13 +274,18 @@ const SettingsPage = ({ onCreateWithDeepSeek }: { onCreateWithDeepSeek?: () => v
     }
   };
 
-  const handleExecuteNow = async (id: string) => {
+  const showHistory = async (task: TaskInfo, execute = false) => {
+    const selection = { task };
+    setHistory(selection);
     try {
-      await taskAPI.executeNow(id);
-      await loadTasks();
+      if (execute) {
+        await taskAPI.executeNow(task.id);
+        void loadTasks();
+      }
+      const runs = await taskAPI.getTaskRuns(task.id);
+      setHistory(current => current === selection ? { task, runs } : current);
     } catch (e) {
-      console.error('Failed to execute task:', e);
-      window.alert(t('tasks.executeFailed', { error: e instanceof Error ? getErrorMessage(e) : String(e) }));
+      setHistory(current => current === selection ? { task, error: getErrorMessage(e, t('common.error')) } : current);
     }
   };
 
@@ -360,11 +367,13 @@ const SettingsPage = ({ onCreateWithDeepSeek }: { onCreateWithDeepSeek?: () => v
                     tasks={tasks}
                     onEdit={handleEditTask}
                     onDelete={handleDeleteTask}
-                    onExecute={handleExecuteNow}
+                    onExecute={task => showHistory(task, true)}
+                    onHistory={task => showHistory(task)}
                     onToggle={handleToggleTask}
                     onAdd={handleAddTask}
                   />
                 )}
+                {history && <TaskRunHistory history={history} onClose={() => setHistory(null)} />}
                 <NewTaskModal
                   open={showNewTaskModal}
                   initialTask={editingTask}

@@ -97,6 +97,53 @@ describe('general preferences', () => {
     expect(screen.getByDisplayValue('Weekday report')).toBeVisible();
   });
 
+  it.each(['Web', 'Desktop'])('opens saved run history and shows new output after Execute now on %s', async platform => {
+    const tasks = [{ id: '1', name: 'Check', task_type: 'system', cron_expression: '* * * * *', task_config: 'echo check', is_enabled: true }];
+    const started = '2026-12-10T21:30:59+00:00';
+    const output = 'manual-check '.repeat(90) + 'end-of-output';
+    let executed = false;
+    const runs = () => executed ? [
+      { id: '2', started_at: started, status: 'success', duration_ms: 17, output },
+      { id: '1', started_at: started, status: 'failed', duration_ms: 0, error_message: 'Previous failure' },
+    ] : [];
+    if (platform === 'Desktop') {
+      (window as any).__TAURI_INTERNALS__ = { invoke };
+      vi.mocked(invoke).mockImplementation(async (cmd, args) => {
+        if (cmd === 'list_scheduled_tasks') return tasks;
+        if (cmd === 'execute_task_now' && (args as any).taskId === '1') { executed = true; return 'executed'; }
+        if (cmd === 'get_task_runs' && (args as any).taskId === '1') return runs();
+        throw new Error(String(cmd));
+      });
+    } else {
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+        if (String(url).endsWith('/api/scheduled-tasks')) return Response.json(tasks);
+        if (String(url).endsWith('/1/run') && init?.method === 'POST') { executed = true; return Response.json('executed'); }
+        if (String(url).endsWith('/1/runs')) return Response.json(runs());
+        throw new Error(String(url));
+      });
+    }
+    await renderSettings();
+    fireEvent.click(screen.getByRole('button', { name: en.tasks.title }));
+    await screen.findByText('Check');
+    fireEvent.click(screen.getByRole('button', { name: 'Run history' }));
+    const empty = within(await screen.findByRole('dialog', { name: 'Run history' }));
+    expect(await empty.findByText(en.tasks.notRun)).toBeVisible();
+    fireEvent.click(empty.getByRole('button', { name: en.common.close }));
+    fireEvent.click(screen.getByRole('button', { name: en.tasks.execute }));
+    const history = within(await screen.findByRole('dialog', { name: 'Run history' }));
+    expect(await history.findByText(en.toolPanel.statusDone)).toBeVisible();
+    expect(history.getByText(en.toolPanel.statusError)).toBeVisible();
+    expect(history.getByText('Previous failure')).toBeVisible();
+    expect(history.getAllByText(new Date(started).toLocaleString('en-US'))).toHaveLength(2);
+    expect(history.getByText('17 ms')).toBeVisible();
+    expect(history.getByText('0 ms')).toBeVisible();
+    expect(history.queryByText(/end-of-output/)).not.toBeInTheDocument();
+    fireEvent.click(history.getByRole('button', { name: en.sidebar.showMore }));
+    expect(history.getByText(/end-of-output/)).toHaveTextContent(output);
+    fireEvent.click(history.getByRole('button', { name: en.sidebar.showLess }));
+    expect(history.queryByText(/end-of-output/)).not.toBeInTheDocument();
+  });
+
   it('opens services and team from its navigation item', async () => {
     await renderSettings();
     fireEvent.click(screen.getByRole('button', { name: en.services.nav }));

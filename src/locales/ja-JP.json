@@ -300,7 +300,8 @@
     "executeFailed": "タスクの実行に失敗しました: {error}",
     "toggleFailed": "タスクの切り替えに失敗しました: {error}",
     "desktopOnly": "Scheduled tasks run inside the DeepSeek Code Desktop app. Open this page in Desktop to create or manage them.",
-    "nextRun": "次回の実行: {time}"
+    "nextRun": "次回の実行: {time}",
+    "history": "実行履歴"
   },
   "settings": {
     "title": "設定",

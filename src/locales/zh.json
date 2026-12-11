@@ -339,7 +339,8 @@
     "executeFailed": "执行任务失败：{error}",
     "toggleFailed": "切换任务状态失败：{error}",
     "desktopOnly": "定时任务由 DeepSeek Code 桌面版运行。请在桌面版中打开此页面来创建和管理。",
-    "nextRun": "下次运行：{time}"
+    "nextRun": "下次运行：{time}",
+    "history": "运行记录"
   },
   "settings": {
     "title": "设置",

@@ -300,7 +300,8 @@
     "executeFailed": "Görev yürütülemedi: {error}",
     "toggleFailed": "Görev değiştirilemedi: {error}",
     "desktopOnly": "Scheduled tasks run inside the DeepSeek Code Desktop app. Open this page in Desktop to create or manage them.",
-    "nextRun": "Sonraki çalıştırma: {time}"
+    "nextRun": "Sonraki çalıştırma: {time}",
+    "history": "Geçmişi çalıştır"
   },
   "settings": {
     "title": "Ayarlar",

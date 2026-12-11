@@ -1,5 +1,5 @@
 import React from 'react';
-import { Clock, Edit, Trash2, Play, ToggleLeft, ToggleRight } from 'lucide-react';
+import { Clock, Edit, History, Trash2, Play, ToggleLeft, ToggleRight } from 'lucide-react';
 import { TaskInfo } from '../utils/tauriAPI';
 import { useI18n } from '../hooks/useI18n';
 
@@ -9,6 +9,7 @@ interface TaskRowProps {
   onEdit: () => void;
   onDelete: () => void;
   onExecute: () => void;
+  onHistory: () => void;
 }
 
 function formatLastRun(lastRunAt: string, lastRunStatus: string | null, language: string): string {
@@ -28,7 +29,7 @@ function configPreview(task: TaskInfo): string {
   return task.task_config;
 }
 
-export default function TaskRow({ task, onToggle, onEdit, onDelete, onExecute }: TaskRowProps) {
+export default function TaskRow({ task, onToggle, onEdit, onDelete, onExecute, onHistory }: TaskRowProps) {
   const { t, locale } = useI18n();
   const preview = configPreview(task);
   const nextRun = task.is_enabled && task.next_run_at
@@ -74,6 +75,13 @@ export default function TaskRow({ task, onToggle, onEdit, onDelete, onExecute }:
           title={t('tasks.execute')}
         >
           <Play size={14} />
+        </button>
+        <button
+          onClick={onHistory}
+          className="p-1.5 rounded-md hover:bg-deepseek-btn-hover text-deepseek-textSecondary hover:text-deepseek-text transition-colors"
+          title={t('tasks.history')}
+        >
+          <History size={14} />
         </button>
         <button
           onClick={onEdit}

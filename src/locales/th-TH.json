@@ -300,7 +300,8 @@
     "executeFailed": "ล้มเหลวในการดำเนินงาน: {error}",
     "toggleFailed": "ไม่สามารถสลับงาน: {error}",
     "desktopOnly": "Scheduled tasks run inside the DeepSeek Code Desktop app. Open this page in Desktop to create or manage them.",
-    "nextRun": "วิ่งครั้งต่อไป: {time}"
+    "nextRun": "วิ่งครั้งต่อไป: {time}",
+    "history": "เรียกใช้ประวัติ"
   },
   "settings": {
     "title": "การตั้งค่า",
