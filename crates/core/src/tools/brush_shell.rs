@@ -1112,7 +1112,11 @@ fn mcp_command_names_for_shell(
 const CAPTURE_LIMIT: usize = 1024 * 1024;
 const CAPTURE_MARKER: &[u8] = b"\n... (capture truncated; middle omitted) ...\n";
 
-fn read_bounded(mut reader: std::io::PipeReader, log_path: Option<PathBuf>) -> (Vec<u8>, bool) {
+fn read_bounded(
+    mut reader: std::io::PipeReader,
+    log_path: Option<PathBuf>,
+    spill: super::bash_spill::Writer,
+) -> (Vec<u8>, bool) {
     let mut log_file = log_path.and_then(|p| std::fs::File::create(p).ok());
     let mut head = Vec::new();
     let mut tail = std::collections::VecDeque::new();
@@ -1123,6 +1127,7 @@ fn read_bounded(mut reader: std::io::PipeReader, log_path: Option<PathBuf>) -> (
             Ok(0) => break,
             Ok(n) => {
                 let slice = &buf[..n];
+                spill.push(slice);
                 let keep = n.min(CAPTURE_LIMIT.saturating_sub(total));
                 total += n;
                 if let Some(file) = log_file.as_mut() {
@@ -1168,6 +1173,7 @@ pub async fn execute(
     let cwd = cwd.to_path_buf();
     let env_script = env_script.map(str::to_owned);
     let job = BrushJob::new();
+    let writers = super::bash_spill::writers();
     let task = tokio::spawn(super::path_scope::carry_future({
         let job = job.clone();
         async move {
@@ -1179,6 +1185,7 @@ pub async fn execute(
                 None,
                 None,
                 job,
+                writers,
             )
             .await
         }
@@ -1308,6 +1315,7 @@ pub(crate) fn spawn_background_thread(
     let permissions = super::path_scope::permission_manager();
     let allowed_roots = super::path_scope::allowed_roots();
     let (tx, rx) = tokio::sync::oneshot::channel();
+    let writers = super::bash_spill::writers();
     std::thread::Builder::new()
         .name("dcl-brush-bg".into())
         .stack_size(8 * 1024 * 1024)
@@ -1330,6 +1338,7 @@ pub(crate) fn spawn_background_thread(
                                 Some(logs),
                                 stdin_file,
                                 job_for_thread,
+                                writers,
                             ),
                         ),
                     ),
@@ -1451,6 +1460,7 @@ async fn execute_inner(
     logs: Option<(PathBuf, PathBuf)>,
     stdin_file: Option<std::fs::File>,
     job: Option<Arc<BrushJob>>,
+    [out_spill, err_spill]: [super::bash_spill::Writer; 2],
 ) -> Result<BrushOutput> {
     let started = Instant::now();
     let script = match env_script {
@@ -1475,9 +1485,9 @@ async fn execute_inner(
         None => (None, None),
     };
     let stdout_task =
-        tokio::task::spawn_blocking(move || read_bounded(stdout_reader, stdout_log));
+        tokio::task::spawn_blocking(move || read_bounded(stdout_reader, stdout_log, out_spill));
     let stderr_task =
-        tokio::task::spawn_blocking(move || read_bounded(stderr_reader, stderr_log));
+        tokio::task::spawn_blocking(move || read_bounded(stderr_reader, stderr_log, err_spill));
 
     let launcher = JobProcessLauncher::Embedded(job.clone());
     let mut shell = build_brush_shell(cwd.to_path_buf(), launcher, true).await?;

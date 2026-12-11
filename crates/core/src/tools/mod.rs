@@ -11,6 +11,7 @@ use tokio::process::Command;
 use tokio::sync::RwLock;
 
 pub(crate) mod base64_collapse;
+pub(crate) mod bash_spill;
 pub(crate) mod brush_mcp;
 pub mod brush_shell;
 pub(crate) mod database;

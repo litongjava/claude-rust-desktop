@@ -212,7 +212,7 @@ pub(crate) fn ordinary_preview(
 ) -> String {
     if is_shell_result(tool_name) {
         let enabled = crate::config::command_output::enabled(root, cwd);
-        let metadata = if enabled {
+        let metadata = if enabled || tool_name == "Bash" {
             root.zip(id)
                 .and_then(|(root, id)| std::fs::read(metadata_path(root, id)).ok())
                 .and_then(|bytes| serde_json::from_slice(&bytes).ok())
@@ -1287,6 +1287,52 @@ pub(super) fn command_preview(
     command_preview_with_room(name, raw, root, metadata, enabled, 0, &mut None)
 }
 
+pub(super) fn bash_needs_spill(result: &Value) -> bool {
+    if result["backgrounded"] == true {
+        return false;
+    }
+    let streams = ["stdout", "stderr"].map(|key| result[key].as_str().unwrap_or(""));
+    let count = streams.iter().filter(|s| !s.is_empty()).count();
+    if count == 0 {
+        return false;
+    }
+    if result["stdout_truncated"] == true
+        || result["stderr_truncated"] == true
+        || streams
+            .iter()
+            .any(|s| s.len() > LONG_COMMAND_OUTPUT_BYTES / count)
+    {
+        return true;
+    }
+    let raw = result.to_string();
+    (raw.len() >= MODEL_TOOL_OUTPUT_BYTES
+        && render("Bash", &raw, None).len() > MODEL_TOOL_OUTPUT_BYTES)
+        || super::model_projection::has_qualifying_result("Bash", &raw)
+}
+
+fn saved_bash_note(root: Option<&Path>, metadata: Option<&CommandMetadata>) -> Option<String> {
+    let CommandMetadata::SavedBash { streams, .. } = metadata? else {
+        return None;
+    };
+    let directory = root?.join("cache/tool-outputs");
+    let mut note = String::new();
+    for (label, stream) in ["stdout", "stderr"].into_iter().zip(streams) {
+        if let Some(stream) = stream {
+            let state = if stream.capped {
+                ", file stops at the disk cap"
+            } else {
+                ", complete"
+            };
+            let path = super::model_projection::recovery_path(&directory.join(&stream.file));
+            note.push_str(&format!(
+                "\nSaved tool result ({label}, {} bytes{state}): {path}",
+                stream.bytes
+            ));
+        }
+    }
+    Some(note)
+}
+
 pub(crate) fn projected_command_notes(
     name: &str,
     raw: &str,
@@ -1297,12 +1343,16 @@ pub(crate) fn projected_command_notes(
     let Some(root) = root else {
         return String::new();
     };
-    if !is_shell_result(name) || raw.len() < LONG_COMMAND_OUTPUT_BYTES {
+    if !is_shell_result(name) || (name != "Bash" && raw.len() < LONG_COMMAND_OUTPUT_BYTES) {
         return String::new();
     }
     let metadata = id
         .and_then(|id| std::fs::read(metadata_path(root, id)).ok())
         .and_then(|v| serde_json::from_slice(&v).ok());
+    let mut notes = saved_bash_note(Some(root), metadata.as_ref()).unwrap_or_default();
+    if raw.len() < LONG_COMMAND_OUTPUT_BYTES {
+        return notes;
+    }
     let mut digest = None;
     command_preview_with_room(
         name,
@@ -1313,9 +1363,8 @@ pub(crate) fn projected_command_notes(
         0,
         &mut digest,
     );
-    let mut notes = String::new();
     let cleaned = render(name, raw, None);
-    if cleaned.len() > MODEL_TOOL_OUTPUT_BYTES {
+    if notes.is_empty() && cleaned.len() > MODEL_TOOL_OUTPUT_BYTES {
         if let Ok(path) =
             crate::performance::save_output_in(&root.join("cache/tool-outputs"), cleaned.as_bytes())
         {
@@ -1345,7 +1394,12 @@ fn command_preview_with_room(
     use command_output_summary::Stream;
     let shell_like = matches!(name, "Bash" | "Python");
     let capture = match metadata {
-        Some(CommandMetadata::Shell(s)) => Some(s),
+        Some(
+            CommandMetadata::Shell(s)
+            | CommandMetadata::SavedBash {
+                capture: Some(s), ..
+            },
+        ) => Some(s),
         _ => None,
     };
     let page_bytes = match metadata {
@@ -1362,9 +1416,14 @@ fn command_preview_with_room(
         }
         cleaned.clone()
     };
-    let retain = |limit| match root {
-        Some(root) => retain_tool_output_with_ranges(root, &cleaned, &draft, limit),
-        None => (draft.clone(), Some(PreviewRanges::whole(draft.len()))),
+    let saved_note = saved_bash_note(root, metadata);
+    let retain = |limit: usize| match (root, &saved_note) {
+        (_, Some(note)) => {
+            let (text, ranges) = preview_with_ranges(&draft, limit.saturating_sub(note.len()));
+            (format!("{text}{note}"), Some(ranges))
+        }
+        (Some(root), None) => retain_tool_output_with_ranges(root, &cleaned, &draft, limit),
+        (None, None) => (draft.clone(), Some(PreviewRanges::whole(draft.len()))),
     };
     let (mut base, retained) = retain(MODEL_TOOL_OUTPUT_BYTES - reserved);
     if !enabled {
@@ -1826,6 +1885,10 @@ fn shell_matches(requested: &str, shell_path: &str) -> bool {
 #[cfg(test)]
 #[path = "tests/model_projection_tests.rs"]
 mod projection_tests;
+
+#[cfg(all(test, unix))]
+#[path = "tests/bash_spill_tests.rs"]
+mod bash_spill_tests;
 
 #[cfg(test)]
 mod tests {

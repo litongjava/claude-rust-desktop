@@ -161,6 +161,8 @@ cargo test --locked -p deepseek-code-cli --test worker_sessions session_worker::
 
 在 `accept-edits` 模式下，令工作区与数据目录互不包含。对长 Bash 输出提示的 `Saved tool result` 路径调用 Read 和 Grep，确认能找到预览中省略的行；Glob 也应能列出缓存目录中的文件。直接缓存和按会话保存的子目录都适用。Write 不得修改该文件，Read 不得直接或通过 `cache/tool-outputs/../../config/config.json` 读取配置。自动检查：`cargo test --locked -p deepseek-code-core --lib -- tools:: model_tool_output model_projection`。
 
+前台 Bash 另跑 `cargo test --locked -p deepseek-code-core --lib bash_spill_tests`：输出 60,000 行后用 Read 从第 59,990 行读取，并逐字节比较整个 stdout 和非 UTF-8 stderr。每个流单独保存，默认上限 64 MiB；用小上限核对超限的流只保存前缀、恰好达到上限仍报完整。未裁剪的短输出不建文件。
+
 ### 收藏回复与 Agent 任务中心
 
 用隔离数据目录和本地模拟提供商启动真实终端。还没有回复时输入 `/favorite`，确认不创建文件；让模型返回含代码块的 Markdown，再让标题请求返回与会话标题不同的短语。输入 `/favorite`，对照 `saved to …` 提示逐字核对 `knowledge/favorites/<标题>.md` 的路径和回复正文。再次返回同一标题时，检查两个文件都在且第一个没有被覆盖；重启后收藏仍在原处。

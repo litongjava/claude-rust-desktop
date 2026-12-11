@@ -174,6 +174,7 @@ async fn capture(
     stderr: bool,
 ) -> std::io::Result<()> {
     let observer = OBSERVATION.try_with(Clone::clone).ok();
+    let writer = &super::bash_spill::writers()[usize::from(stderr)];
     let mut log = log.map(std::fs::File::create).transpose()?;
     let mut buffer = [0u8; 8192];
     loop {
@@ -182,6 +183,7 @@ async fn capture(
             break;
         }
         let keep = count.min(OUTPUT_LIMIT.saturating_sub(output.extent.bytes));
+        writer.push(&buffer[..count]);
         output.push(&buffer[..count]);
         if let Some(observer) = &observer {
             observer.bytes(stderr, &buffer[..count]);
@@ -295,6 +297,10 @@ pub(crate) struct ShellCapture {
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) enum CommandMetadata {
     Shell(ShellCapture),
+    SavedBash {
+        capture: Option<ShellCapture>,
+        streams: [Option<super::bash_spill::SavedStream>; 2],
+    },
     Snapshot([crate::performance::command_output::SnapshotSize; 2]),
     ShellSnapshot {
         streams: [crate::performance::command_output::SnapshotSize; 2],

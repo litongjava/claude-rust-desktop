@@ -729,7 +729,7 @@ impl ToolLoopExecutor {
                 let run = crate::tools::tasks::execute_for_session_async(
                     tool_name, tool_input.clone(), root, session,
                 );
-                self.retain_command_metadata(tool_name, _tool_use_id, run).await
+                self.retain_command_metadata(tool_name, _tool_use_id, None, run).await
             }.await;
             return CallStep::Finished((
                 tool_input.clone(),

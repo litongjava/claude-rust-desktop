@@ -345,16 +345,23 @@ impl ToolLoopExecutor {
         cwd: &str,
         approved: bool,
     ) -> Result<Value> {
-        let run = self.run_builtin_inner_with_id(tool_name, tool_input, Some(id), cwd, approved);
+        // Keep the builtin's large future out of the nested per-call capture scopes.
+        let run = Box::pin(self.run_builtin_inner_with_id(
+            tool_name,
+            tool_input,
+            Some(id),
+            cwd,
+            approved,
+        ));
+        let spill_cap = is_foreground_bash_call(tool_name, tool_input)
+            .then_some(crate::tools::bash_spill::DISK_CAP);
+        let run = self.retain_command_metadata(tool_name, id, spill_cap, run);
         if matches!(tool_name, "Bash" | "PowerShell" | "Python") {
             crate::tools::background_shell::FOREGROUND_CALL
-                .scope(
-                    id.to_owned(),
-                    self.retain_command_metadata(tool_name, id, run),
-                )
+                .scope(id.to_owned(), run)
                 .await
         } else {
-            self.retain_command_metadata(tool_name, id, run).await
+            run.await
         }
     }
 
@@ -362,25 +369,51 @@ impl ToolLoopExecutor {
         &self,
         tool_name: &str,
         id: &str,
+        spill_cap: Option<usize>,
         run: impl std::future::Future<Output = Result<Value>>,
     ) -> Result<Value> {
         let root = self
             .search_config_path
             .as_deref()
             .and_then(crate::data_layout::data_root_of);
-        if let Some(root) = root.filter(|root| {
-            model_output::is_shell_result(tool_name) && self.summary_enabled(Some(root))
-        }) {
-            let (result, metadata) = crate::tools::bash_process::with_capture(run).await;
-            if let Some(metadata) = metadata {
-                if let Err(error) = model_output::save_metadata(root, id, &metadata) {
-                    tracing::debug!(%error, "Could not retain shell capture metadata");
+        let enabled = model_output::is_shell_result(tool_name) && self.summary_enabled(root);
+        let Some(root) = root.filter(|_| enabled || spill_cap.is_some()) else {
+            return run.await;
+        };
+        let run = crate::tools::bash_process::with_capture(run);
+        let (result, metadata) = if let Some(cap) = spill_cap {
+            use crate::tools::bash_process::CommandMetadata;
+            let pending = crate::tools::bash_spill::Pending::new(root, cap);
+            let (result, metadata) = pending.scope(run).await;
+            let mut metadata = metadata.filter(|_| enabled);
+            // Nonzero exits travel through the builtin error path as the same JSON payload.
+            let cut = match &result {
+                Ok(value) => model_output::bash_needs_spill(value),
+                Err(error) => serde_json::from_str(&error.to_string())
+                    .ok()
+                    .as_ref()
+                    .is_some_and(model_output::bash_needs_spill),
+            };
+            if cut {
+                let streams = pending.save();
+                if streams.iter().any(Option::is_some) {
+                    let capture = match metadata {
+                        Some(CommandMetadata::Shell(capture)) => Some(capture),
+                        _ => None,
+                    };
+                    metadata = Some(CommandMetadata::SavedBash { capture, streams });
                 }
             }
-            result
+            (result, metadata)
         } else {
             run.await
+        };
+        if let Some(metadata) = metadata {
+            if let Err(error) = model_output::save_metadata(root, id, &metadata) {
+                tracing::debug!(%error, "Could not retain shell capture metadata");
+            }
         }
+        result
     }
 
     /// Runs a built-in tool. While a sandboxed command with a domain
