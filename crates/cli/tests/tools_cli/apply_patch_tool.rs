@@ -298,6 +298,28 @@ async fn unread_patch_tells_the_model_to_read_the_file_before_retrying() {
 }
 
 #[tokio::test]
+async fn both_full_replacement_forms_require_a_read_and_apply_as_one_update() {
+    for delete in ["", "*** Delete File: edit.txt\n"] {
+        let patch = json!({"patch":format!("*** Begin Patch\n{delete}*** Add File: edit.txt\n+replacement\n*** End Patch")});
+        let env = start(vec![
+            ("ApplyPatch", patch.clone()),
+            ("Read", json!({"file_path":"edit.txt"})),
+            ("ApplyPatch", patch),
+        ]).await;
+        let path = env.workspace.join("edit.txt");
+        std::fs::write(&path, "original sentinel\n").unwrap();
+        tool_loading::enable(&env.data, &["ApplyPatch"]);
+        let output = run(&env, "replace edit.txt", &["bypass"]).await;
+        assert!(output.status.success());
+        let requests = env.fixture.requests.lock().unwrap();
+        assert!(last_tool_output(&requests[1]).unwrap().contains("Call Read"));
+        assert!(last_tool_output(&requests[2]).unwrap().contains("original sentinel"));
+        assert!(last_tool_output(&requests[3]).unwrap().contains("1 updated"));
+        assert_eq!(std::fs::read(&path).unwrap(), b"replacement\n");
+    }
+}
+
+#[tokio::test]
 async fn mixed_patch_applies_through_the_engine_and_persists_one_call() {
     let env = start(vec![
         (

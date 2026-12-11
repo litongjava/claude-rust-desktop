@@ -1068,6 +1068,8 @@ stream-json 宿主在一轮进行中发送的普通用户消息不再只等这�
 
 ## ApplyPatch 补丁工具
 
+`both_full_replacement_forms_require_a_read_and_apply_as_one_update` 覆盖 Add 覆盖已有文件和相邻 Delete + Add：未读时整补丁拒绝，Read 仍读到原内容，重试只报告一次 update。
+
 `tools_cli apply_patch_tool::` 的非交互用例：先 `Read` 再修改 `.agents/skills/x/SKILL.md`。`--print --yolo` 写入成功且没有 `permission_denials`；`ask` / `accept-edits` 拒绝，指出具体路径与无人审批，文件不变。同一命令用 `ask --allowed-tools Read` 写普通文件时，才提示补丁调用不在本次免审批授权内。`--allowed-tools` 不是工具白名单。
 
 `unread_patch_tells_the_model_to_read_the_file_before_retrying` 检查发给模型的工具说明、未读文件被拒时的路径与 `Read` 提示，以及读过文件后同一补丁能否成功。

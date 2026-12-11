@@ -211,6 +211,8 @@ pub(super) async fn execute_builtin_tool(
                 event_tx.clone(),
             )
             .await?
+        } else if name == "ApplyPatch" {
+            crate::tools::apply_patch_tool::execute_bound(input, cwd, session.as_ref())?
         } else if matches!(name, "Glob" | "Grep" | "ListDir") {
             let (name, cwd) = (name.to_owned(), cwd.to_owned());
             tokio::task::spawn_blocking(crate::tools::path_scope::carry(move || {
