@@ -919,6 +919,7 @@ impl ToolLoopExecutor {
                 }
 
                 let shell_turn = ShellTurn::of(&pending_tool_calls, || self.read_alternatives());
+                let mut missing_playwright_webfetch = false;
                 self.bash_coaching.observe_grep_turn(&pending_tool_calls);
                 if let Ok(mut slot) = self.shell_redundant_cd.lock() {
                     *slot = None;
@@ -1009,6 +1010,13 @@ impl ToolLoopExecutor {
                                 is_error,
                             })
                             .await;
+                        if tc.name == "WebFetch"
+                            && is_error
+                            && output_str
+                                .contains(crate::tools::web_playwright::MISSING_PLAYWRIGHT_MARKER)
+                        {
+                            missing_playwright_webfetch = true;
+                        }
                         tool_results.push(OpenAIMessage {
                             role: "tool".to_string(),
                             content: OpenAIContent::Text(compacted),
@@ -1082,6 +1090,12 @@ impl ToolLoopExecutor {
                     .await
                 {
                     self.push_openai_reminder(&mut conversation_messages, reminder);
+                }
+                if missing_playwright_webfetch {
+                    self.push_openai_reminder(
+                        &mut conversation_messages,
+                        crate::tools::web_playwright::missing_playwright_reminder(),
+                    );
                 }
                 if let Some(cwd) = switched_cwd.as_deref() {
                     if is_deepseek_v4_1_model(&self.provider.model.id) {

@@ -112,6 +112,9 @@ pub(super) async fn execute_builtin_tool(
     let web_fetch_proxy = (name == "WebFetch")
         .then(|| configured_web_fetch_proxy(search_config_path))
         .flatten();
+    let web_fetch_settings = (name == "WebFetch")
+        .then(|| configured_web_fetch_settings(search_config_path))
+        .unwrap_or_default();
     if crate::tools::external_agents::is_external_agent(name) {
         let tx = event_tx.clone();
         let agent_type = name.to_owned();
@@ -177,6 +180,9 @@ pub(super) async fn execute_builtin_tool(
         )
         .await;
     }
+    let web_fetch_data_root = (name == "WebFetch")
+        .then(|| search_config_path.and_then(crate::data_layout::data_root_of))
+        .flatten();
     if name == "WebFetch"
         && input["prompt"]
             .as_str()
@@ -186,6 +192,9 @@ pub(super) async fn execute_builtin_tool(
             input,
             provider,
             web_fetch_proxy.as_deref(),
+            &web_fetch_settings,
+            web_fetch_data_root,
+            Some(event_tx.clone()),
             None,
             options.clone(),
         ))
@@ -227,7 +236,14 @@ pub(super) async fn execute_builtin_tool(
             }))
             .await??
         } else if name == "WebFetch" {
-            crate::tools::execute_web_fetch_async(input, web_fetch_proxy.as_deref()).await?
+            crate::tools::execute_web_fetch_async_with_settings(
+                input,
+                web_fetch_proxy.as_deref(),
+                &web_fetch_settings,
+                web_fetch_data_root,
+                Some(event_tx.clone()),
+            )
+            .await?
         } else if name == "OcrImage" {
             // The tool reports its stages through the turn's event channel;
             // the task-local leaves the `Tool` trait and every other tool
@@ -445,6 +461,11 @@ impl ToolLoopExecutor {
         approved: Option<(&str, bool)>,
     ) -> Result<Value> {
         let proxy = configured_web_fetch_proxy(self.search_config_path.as_deref());
+        let settings = configured_web_fetch_settings(self.search_config_path.as_deref());
+        let data_root = self
+            .search_config_path
+            .as_deref()
+            .and_then(crate::data_layout::data_root_of);
         if !self.raw_web_fetch
             && input["prompt"]
                 .as_str()
@@ -454,12 +475,23 @@ impl ToolLoopExecutor {
                 input.clone(),
                 &self.provider.current()?,
                 proxy.as_deref(),
+                &settings,
+                data_root,
+                Some(self.event_tx.clone()),
                 approved,
                 self.openai_client.request_options.clone(),
             ))
             .await;
         }
-        fetch_web_page(input.clone(), proxy.as_deref(), approved).await
+        fetch_web_page(
+            input.clone(),
+            proxy.as_deref(),
+            &settings,
+            data_root,
+            Some(self.event_tx.clone()),
+            approved,
+        )
+        .await
     }
 
     async fn run_builtin_inner_with_id(
