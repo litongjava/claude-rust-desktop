@@ -31,6 +31,7 @@ DeepSeek Code 让模型在用户选定的工作区里读写代码、调用工具
 - 定时任务: src/components/SettingsPage.tsx, crates/core/src/scheduler → scheduled-tasks.md
 - 工具循环: crates/core/src/native_engine/tool_loop.rs, crates/core/src/native_engine/tool_loop → tool-loop.md
 - 权限判定: crates/core/src/permissions, crates/core/src/native_engine/tool_loop/permission_check.rs → permission-decision.md
+- 界面语言: src/locales, src/hooks/useI18n.ts → ui-languages.md
 - 桌面操控: crates/computer-use, crates/computer-control → (no card)
 - 系统提示词: crates/core/src/prompt, crates/core/src/native_engine/engine_core.rs, crates/core/src/performance/mod.rs → system-prompt.md
 - 经验文件: crates/core/src/experience.rs, crates/core/src/experience → (no card)
