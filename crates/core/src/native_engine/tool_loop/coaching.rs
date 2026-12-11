@@ -106,6 +106,15 @@ fn format_read_only_coaching(alternatives: ReadAlternatives) -> Option<String> {
     ))
 }
 
+fn missing_command_name(line: &str) -> Option<&str> {
+    let line = line.trim();
+    let name = line.strip_prefix("error: command not found: ")
+        .or_else(|| line.strip_prefix("command not found: "))
+        .or_else(|| line.strip_suffix(": command not found")?.rsplit_once(": ").map(|(_, name)| name))?;
+    // Interpolate only plain program names from untrusted stderr.
+    (!name.is_empty() && name.len() <= 255 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))).then_some(name)
+}
+
 /// Number of subsequent tool-using turns to skip after emitting an ephemeral
 /// `<system-reminder>` Bash coaching message for a given category.
 const BASH_COACHING_COOLDOWN_TURNS: usize = 4;
@@ -140,6 +149,7 @@ Combine multiple changes to the same file into a single `Edit` call using `edits
 
 #[derive(Debug, Default)]
 pub(super) struct BashCoachingState {
+    missing_commands: std::collections::HashSet<String>,
     redundant_cd_cooldown: usize,
     foreground_sleep_cooldown: usize,
     inline_python_count: usize,
@@ -166,6 +176,41 @@ pub(super) struct BashCoachingState {
 }
 
 impl BashCoachingState {
+    /// Only a failed shell result's stderr, never its command or stdout,
+    /// can produce an installation reminder.
+    pub(super) fn append_missing_command_notice(
+        &mut self,
+        error: &str,
+        session: Option<&crate::db::session_store::SessionDb>,
+        output: &mut String,
+    ) {
+        if !error.contains("command not found") {
+            return;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(error) else { return };
+        let Some(stderr) = value["stderr"].as_str() else { return };
+        for name in stderr.lines().filter_map(missing_command_name) {
+            if !self.missing_commands.insert(name.to_owned()) {
+                continue;
+            }
+            if let Some(session) = session {
+                use crate::db::session_store::settings::MISSING_COMMAND_NOTICES;
+                let first = session.write(|w| {
+                    let mut seen = w.setting(MISSING_COMMAND_NOTICES)?.unwrap_or_default();
+                    let first = seen.insert(name.to_owned());
+                    if first {
+                        w.set_setting(MISSING_COMMAND_NOTICES, &seen)?;
+                    }
+                    Ok(first)
+                });
+                if matches!(first, Ok(false)) {
+                    continue;
+                }
+            }
+            output.push_str(&format!("\n<system-reminder>{name} is not installed. Install it first (user-local, no sudo), then rerun; do not retry the same command before installing.</system-reminder>"));
+        }
+    }
+
     pub(super) fn reset(&mut self) {
         self.redundant_cd_cooldown = 0;
         self.foreground_sleep_cooldown = 0;

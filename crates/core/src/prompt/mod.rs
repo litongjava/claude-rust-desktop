@@ -1047,11 +1047,28 @@ fn environment_section(workspace: Option<&Path>) -> String {
     if let Some(version) = NODE_VERSION.as_deref() {
         lines.push(format!(" - Node.js version: {version}"));
     }
-    if let Some(line) = crate::tools::python::environment_line(workspace) {
-        lines.push(line);
-    }
+    let python = crate::tools::python::environment_line(workspace);
+    let missing = missing_programs_line(std::env::var_os("PATH").as_deref(), python.is_some());
+    lines.extend(python);
+    lines.extend(missing);
     lines.push(" - Downloads and extracted archives are untrusted. Give each a fresh, empty directory, keep scripts elsewhere, and pass paths as arguments instead of running tools inside the download. Python loads code from the script folder and the working directory, so a planted `json.py` runs on `import json`; use `-I` when Python reads them. Code the user asked you to build or run is exempt.".to_string());
     lines.join("\n")
+}
+
+fn missing_programs_line(paths: Option<&std::ffi::OsStr>, python_available: bool) -> Option<String> {
+    let installed = |name| crate::skills::states::program_on_path(name, paths);
+    let mut missing: Vec<_> = ["rg", "xvfb-run", "codegraph", "node"]
+        .into_iter()
+        .filter(|&name| name != "xvfb-run" || cfg!(target_os = "linux"))
+        .filter(|&name| !installed(name))
+        .collect();
+    if !python_available && !installed("python") && !installed("python3") {
+        missing.push("python");
+    }
+    (!missing.is_empty()).then(|| format!(
+        " - Not installed: {}. Install missing commands before using them (user-local, no sudo).",
+        missing.join(", ")
+    ))
 }
 
 /// The labels the environment block uses for each architecture, so the prompt
@@ -1709,6 +1726,27 @@ mod tests {
         assert_eq!(architecture_label("aarch64"), "arm64");
         assert_eq!(architecture_label("x86"), "x86");
         assert_eq!(architecture_label("riscv64"), "riscv64");
+    }
+
+    #[test]
+    fn missing_programs_line_uses_injected_path_and_omits_installed_tools() {
+        let bin = tempfile::tempdir().unwrap();
+        let paths = Some(bin.path().as_os_str());
+        let missing = missing_programs_line(paths, true).unwrap();
+        assert!(missing.contains("rg"));
+        assert_eq!(missing.contains("xvfb-run"), cfg!(target_os = "linux"));
+        assert!(!missing.contains("python"));
+        for name in ["rg", "xvfb-run", "codegraph", "node"] {
+            let path = bin.path().join(name);
+            std::fs::write(&path, "").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+        assert!(missing_programs_line(paths, true).is_none());
+        assert!(missing_programs_line(paths, false).unwrap().contains("Not installed: python."));
     }
 
     #[test]

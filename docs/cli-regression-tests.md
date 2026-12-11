@@ -1066,6 +1066,8 @@ stream-json 宿主在一轮进行中发送的普通用户消息不再只等这�
 
 `cargo test --locked -p deepseek-code-core --lib web_fetch`：对本地 Responses 端点核对长页面摘要的首个请求：`gpt-6.2-astra` 使用 `low`，`gpt-5.4` 使用 `none`，`gpt-5.4-pro` 使用 `medium`，`gpt-4.1` 不发送 `reasoning`。已知模型不依赖进程内重试记录；未知模型仍覆盖拒绝 `none` 后降级、下一页不再探测的路径。
 
+`prompt::tests::missing_programs_line_uses_injected_path_and_omits_installed_tools` 用隔离的 PATH 验证环境提示；Linux 的 `tools_cli bash_missing_command_reminder_survives_resume_and_ignores_other_failures` 检查 brush/bash 的真实错误输出，同一会话恢复后不再重复提示，普通非零退出不提示安装。
+
 ## ApplyPatch 补丁工具
 
 `both_full_replacement_forms_require_a_read_and_apply_as_one_update` 覆盖 Add 覆盖已有文件和相邻 Delete + Add：未读时整补丁拒绝，Read 仍读到原内容，重试只报告一次 update。

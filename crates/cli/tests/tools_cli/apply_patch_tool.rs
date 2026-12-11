@@ -223,6 +223,34 @@ fn session_id(output: &std::process::Output, data: &Path) -> String {
         .expect("a session row")
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn bash_missing_command_reminder_survives_resume_and_ignores_other_failures() {
+    let call = |shell, command| ("Bash", json!({"shell": shell, "command": command}));
+    let env = start(vec![call("brush", "b3-absent-first")]).await;
+    let first = run(&env, "Run the first command", &["bypassPermissions"]).await;
+    assert!(first.status.success(), "{}", String::from_utf8_lossy(&first.stderr));
+    let id = session_id(&first, &env.data);
+    let first_reply = last_tool_output(&env.fixture.requests.lock().unwrap()[1]).unwrap();
+    assert!(first_reply.contains("<system-reminder>b3-absent-first is not installed."), "{first_reply}");
+
+    // A fresh process, same session shard. Exercise both real shell wordings.
+    let next = start(vec![
+        call("bash", "b3-absent-first"),
+        call("bash", "b3-absent-second"),
+        call("brush", "false"),
+    ]).await;
+    let resumed_env = Env { data: env.data.clone(), workspace: env.workspace.clone(), ..next };
+    let second = run(&resumed_env, "Run the next commands", &["bypassPermissions", "--resume", &id]).await;
+    assert!(second.status.success(), "{}", String::from_utf8_lossy(&second.stderr));
+    let requests = resumed_env.fixture.requests.lock().unwrap();
+    let outputs: Vec<_> = requests.iter().skip(1).map(|r| last_tool_output(r).unwrap()).collect();
+    assert_eq!(outputs.len(), 3, "{outputs:?}");
+    assert!(outputs[0].contains("command not found") && !outputs[0].contains("is not installed"), "{}", outputs[0]);
+    assert!(outputs[1].contains("<system-reminder>b3-absent-second is not installed."), "{}", outputs[1]);
+    assert!(!outputs[2].contains("is not installed"), "{}", outputs[2]);
+}
+
 const MIXED_PATCH: &str = "\
 *** Begin Patch
 *** Add File: sub/added.txt

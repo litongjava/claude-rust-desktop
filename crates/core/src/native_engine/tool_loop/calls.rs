@@ -810,7 +810,16 @@ impl ToolLoopExecutor {
     ) -> (String, bool) {
         let mut value = match result {
             Ok(value) => value,
-            Err(error) => return (format!("Error: {}", error), true),
+            Err(error) => {
+                let error = error.to_string();
+                let mut output = format!("Error: {error}");
+                if tool_name == "Bash" {
+                    self.bash_coaching.append_missing_command_notice(
+                        &error, self.file_state.session.as_ref(), &mut output,
+                    );
+                }
+                return (output, true);
+            }
         };
         if tool_name == "Browser" {
             if let Value::String(text) = value {
