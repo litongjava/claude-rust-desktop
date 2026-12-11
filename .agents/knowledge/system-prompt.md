@@ -3,7 +3,7 @@ name: system-prompt
 description: 修改系统提示词、首条消息的提醒顺序或 Anthropic 缓存边界时读。
 paths: crates/core/src/prompt/**, crates/core/src/native_engine/engine_core.rs, crates/core/src/performance/mod.rs
 symbols: QueryEngine::prepare_turn, compose_customized, static_sections, first_message_reminders, cache_blocks, apply_prompt_cache
-verified_at: d571533c2c44eaade26f931e7bd1b454e46b1f1e
+verified_at: 8dd97b1f3800a3adf17d77ba0933bad171001f7f
 ---
 ## 职责
 
@@ -19,6 +19,7 @@ verified_at: d571533c2c44eaade26f931e7bd1b454e46b1f1e
 ## 不变量与坑
 
 - `environment_section` 的缺失程序列表按 Bash 工具配置的默认 shell 判断：Brush 内建 `rg`，外部 shell 才需要在 `PATH` 上找到它。单次调用可以覆盖默认 shell，所以 `BashCoachingState::append_missing_command_notice` 以错误结果里的 `shell` 为准。
+- `tool_loop/catalog.rs::request_system_prompt` 在无交互宿主时追加不应提问的提示；首条消息的按需工具清单和逐请求工具定义仍按相同的加载设置处理 `AskUserQuestion`，不因宿主能否应答而改变。
 
 `cache_blocks` 按文字和分隔符识别前缀，不是按标题模糊匹配。改变段间空行也可能让提示词落到后备分支。不要把每轮变化的卡片或工具清单重新拼到首条消息里；变化提醒属于当前用户消息，不是新的静态段。
 

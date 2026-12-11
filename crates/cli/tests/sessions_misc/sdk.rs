@@ -677,6 +677,11 @@ struct Client {
     /// Only captured when the test asserts the process's own diagnostics.
     stderr: Option<tokio::process::ChildStderr>,
 }
+
+fn fixture_cli() -> Command {
+    Command::new(std::env::var_os("CLAUDE_SDK_TEST_EXE").unwrap_or_else(|| env!("CARGO_BIN_EXE_dcl").into()))
+}
+
 impl Client {
     async fn frame(&mut self, kind: &str) -> Value {
         self.frame_with_timeout(kind, Duration::from_secs(10)).await
@@ -770,7 +775,7 @@ impl Client {
         browser: &str,
     ) -> Self {
         std::fs::write(root.join("fixture.txt"), "SDK_READ_SENTINEL").unwrap();
-        let mut command = Command::new(std::env::var_os("CLAUDE_SDK_TEST_EXE").unwrap_or_else(|| env!("CARGO_BIN_EXE_dcl").into()));
+        let mut command = fixture_cli();
         if let Some(directory) = directory {
             command.current_dir(directory);
         }
@@ -1112,7 +1117,7 @@ async fn sdk_question_answers_reach_model_and_history_without_rewriting_question
         ("answer", false),
         ("answer", true),
         ("changed", false),
-        ("deny", false),
+        ("deny_interrupt", false),
         ("interrupt", false),
         ("eof", false),
     ] {
@@ -1146,18 +1151,28 @@ async fn sdk_question_answers_reach_model_and_history_without_rewriting_question
         if outcome == "interrupt" {
             client.send(json!({"type":"control_request","request_id":"cancel-question","request":{"subtype":"interrupt"}})).await;
             client.frame("control_response").await;
+        } else if outcome == "deny_interrupt" {
+            client.send(json!({"type":"control_response","response":{"subtype":"success","request_id":request["request_id"],"response":{"behavior":"deny","interrupt":true,"message":"Stop this run"}}})).await;
         } else {
             let mut updated = request["request"]["input"].clone();
             updated["answers"] = json!({"Which language?":"Rust 中文😀 and custom free text"});
             if outcome == "changed" {
                 updated["questions"][0]["question"] = json!("Injected replacement");
             }
-            client.send(json!({"type":"control_response","response":{"subtype":"success","request_id":request["request_id"],"response":{"behavior":if outcome=="deny" {"deny"} else {"allow"},"updatedInput":updated}}})).await;
+            client.send(json!({"type":"control_response","response":{"subtype":"success","request_id":request["request_id"],"response":{"behavior":"allow","updatedInput":updated}}})).await;
         }
         let result = client.result().await;
         assert_eq!(result["is_error"], outcome != "answer", "{result}");
         let (status, _) = client.finish().await;
         assert_eq!(status.success(), outcome == "answer");
+        if matches!(outcome, "interrupt" | "deny_interrupt") {
+            let rows = turn_rows(
+                &root.path().join("data"),
+                result["session_id"].as_str().unwrap(),
+            );
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].1, "cancelled", "{outcome}");
+        }
         let requests = server.fixture.requests.lock().unwrap();
         assert_eq!(requests.len(), if outcome == "answer" { 2 } else { 1 });
         if outcome == "answer" {
@@ -1177,6 +1192,100 @@ async fn sdk_question_answers_reach_model_and_history_without_rewriting_question
                 .contains("Rust 中文😀 and custom free text"));
         }
     }
+}
+
+#[tokio::test]
+async fn sdk_unanswered_question_returns_a_tool_result_and_finishes() {
+    for (anthropic, can_answer) in [(false, true), (true, true), (false, false)] {
+        let server = Server::start(anthropic, Mode::Question).await;
+        let root = tempfile::tempdir().unwrap();
+        let mut client = Client::start(
+            root.path(),
+            &server,
+            &["--permission-mode", "bypass", "--yolo"],
+        );
+        if !can_answer {
+            client
+                .send(initialize_request("init", json!({"canUseTool":false})))
+                .await;
+            assert_eq!(
+                client.frame("control_response").await["response"]["subtype"],
+                "success"
+            );
+        }
+        client.send(user("Ask my preference")).await;
+        if can_answer {
+            let request = client.frame("control_request").await;
+            assert_eq!(request["request"]["tool_name"], "AskUserQuestion");
+            client.send(json!({"type":"control_response","response":{"subtype":"success","request_id":request["request_id"],"response":{"behavior":"deny","message":"No user attached"}}})).await;
+        }
+        let tool = client.frame("tool_result").await;
+        assert_eq!(tool["name"], "AskUserQuestion");
+        assert_eq!(tool["is_error"], false);
+        let output: Value = serde_json::from_str(tool["output"].as_str().unwrap()).unwrap();
+        assert_eq!(output["answers"], json!({}));
+        assert_eq!(output["requires_user_input"], false);
+        let result = client.result().await;
+        assert_eq!(result["is_error"], false, "{result}");
+        assert_eq!(result["result"], "reply-2");
+        assert_eq!(client.finish().await.0.code(), Some(0));
+        assert_unanswered_question_reached_model(&server);
+    }
+}
+
+#[tokio::test]
+async fn plain_print_unanswered_question_returns_a_tool_result_and_finishes() {
+    let server = Server::start(false, Mode::Question).await;
+    let root = tempfile::tempdir().unwrap();
+    let child = fixture_cli()
+        .current_dir(root.path())
+        .arg("--data-dir")
+        .arg(root.path().join("data"))
+        .args(["--base-url", &server.url, "--api-format", "openai"])
+        .args(["--model", "fixture-model", "--api-key-env", "DCL_FIXTURE_KEY"])
+        .args(["--print", "Ask my preference"])
+        .env("DCL_FIXTURE_KEY", "fixture-only")
+        .stdin(Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    let output = tokio::time::timeout(Duration::from_secs(20), child)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "reply-2");
+    assert_unanswered_question_reached_model(&server);
+}
+
+fn assert_unanswered_question_reached_model(server: &Server) {
+    let requests = server.fixture.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(request_tool_names(&requests[0], server.fixture.anthropic)
+        .contains(&"AskUserQuestion".to_owned()));
+    assert_eq!(requests[0]["tools"], requests[1]["tools"]);
+    let messages = requests[1]["messages"].as_array().unwrap();
+    let result = if server.fixture.anthropic {
+        messages
+            .iter()
+            .filter_map(|m| m["content"].as_array())
+            .flatten()
+            .find(|b| b["type"] == "tool_result" && b["tool_use_id"] == "question-1")
+    } else {
+        messages
+            .iter()
+            .find(|m| m["role"] == "tool" && m["tool_call_id"] == "question-1")
+    }
+    .expect("result paired with the provider's question");
+    let content = result["content"].to_string();
+    let notices = content.matches("No one can answer questions in this run.").count();
+    assert_eq!(notices, 1, "{content}");
+    assert!(
+        content.contains("state your assumption in the final report"),
+        "{content}"
+    );
+    assert!(!content.contains("User has answered"), "{content}");
 }
 
 #[tokio::test]
