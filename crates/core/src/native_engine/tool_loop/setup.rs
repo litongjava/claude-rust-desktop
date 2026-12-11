@@ -61,6 +61,7 @@ impl ToolLoopExecutor {
             anthropic_client: AnthropicClient::new(),
             openai_client: OpenAIClient::new(),
             workspace_cwd,
+            fallback_cwd: None,
             mcp_registry: None,
             mcp_outputs: HashMap::new(),
             file_state: Default::default(),

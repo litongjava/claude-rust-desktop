@@ -531,6 +531,8 @@ cargo test --locked -p deepseek-code-cli --bin dcl -- monitor_events_are_queued_
 
 ### H. 提示词与工具配置
 
+回合中删除工作区：`cargo test --locked -p deepseek-code-cli --test tools_cli -- removed_workspace`。Unix 上用实际 `dcl` 和本地 mock：OpenAI 的 Bash 切到另一个目录再删除工作区，Anthropic 的 Bash 删除当前目录及其父目录。检查相对路径 Read 和 Bash pwd 使用保存的 cwd 或最近仍存在的祖先，每个后续请求只有一条工作区提醒，最终文本正常返回、退出 0。另查 resume 不能把临时 cwd 当成项目，新启动缺失的 `-C` 仍在请求 provider 前报错。
+
 `namespaced_direct_read_resolves_once_and_unknown_still_fails` 和 `namespaced_nested_read_uses_normal_permissions`：直接调用和脚本内的 `functions.Read` 都按 `Read` 分发，只移除一层前缀；拒绝规则按原工具名生效。
 
 并行工具计时：`cargo test --locked -p deepseek-code-core --lib parallel_tool`。Unix 用例 `parallel_tool_durations_measure_each_body` 对 OpenAI 与 Anthropic 各发一批只读调用：`Bash` 等一秒读取管道，随后列出的 `Read` 立即读取普通文件。核对执行耗时分别大于 900 ms、小于 300 ms，下一次模型请求的结果仍按调用顺序配对。
