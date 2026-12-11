@@ -1726,7 +1726,10 @@ mod policy_tests {
             (PermissionMode::BypassPermissions, "bypass", false),
         ] {
             let manager = manager(mode);
-            for tool in ["Bash", "PowerShell"] {
+            for (tool, env_write) in [
+                ("Bash", "GH_REPO=o/r gh issue create -t x"),
+                ("PowerShell", "$env:GH_REPO='o/r'; gh issue create -t x"),
+            ] {
                 let mut call = context(tool);
                 for (command, op) in [
                     ("gh pr create --title t --body-file -", "pr_create"),
@@ -1735,35 +1738,34 @@ mod policy_tests {
                         "pr_create",
                     ),
                     ("a && gh pr merge 5 --squash", "pr_merge"),
-                    ("GH_REPO=o/r gh issue create -t x", "issue_create"),
+                    (env_write, "issue_create"),
                     ("gh -R o/r pr comment 1 -b x", "pr_comment"),
                     ("$(gh pr create -t t)", "pr_create"),
                     ("gh issue comment 1 -b x", "issue_comment"),
                 ] {
                     call.tool_input = serde_json::json!({"command": command});
                     let decision = manager.evaluate_permission(&call);
+                    let case = format!("{name} {tool}: {command}");
                     if guarded {
-                        assert_eq!(
-                            decision.origin,
-                            DecisionOrigin::GitHubWrite,
-                            "{name}: {command}"
-                        );
+                        assert_eq!(decision.origin, DecisionOrigin::GitHubWrite, "{case}");
                         let PermissionResult::Denied(reason) = decision.result else {
-                            panic!("{name}: {command} was not refused");
+                            panic!("{case} was not refused");
                         };
-                        assert!(reason.contains(&format!("operation \"{op}\"")), "{reason}");
+                        assert!(
+                            reason.contains(&format!("operation \"{op}\"")),
+                            "{case}: {reason}"
+                        );
                         assert!(
                             reason.contains(&format!("In {name} mode {tool}")),
-                            "{reason}"
+                            "{case}: {reason}"
                         );
-                        assert!(reason.contains("ToolLoad names [\"GitHub\"]"), "{reason}");
-                        assert!(!decision.classifier_eligible);
+                        assert!(
+                            reason.contains("ToolLoad names [\"GitHub\"]"),
+                            "{case}: {reason}"
+                        );
+                        assert!(!decision.classifier_eligible, "{case}");
                     } else {
-                        assert_eq!(
-                            decision.result,
-                            PermissionResult::Granted,
-                            "{name}: {command}"
-                        );
+                        assert_eq!(decision.result, PermissionResult::Granted, "{case}");
                     }
                 }
             }
