@@ -1661,8 +1661,6 @@ impl QueryEngine {
                 compaction_requests,
                 true,
                 true,
-                self.permission_host_available
-                    .load(std::sync::atomic::Ordering::Relaxed),
             );
             catalog.extend(mcp_tools.iter().filter(|tool| crate::mcp::tool_executor::is_resource_tool(&tool.name)).cloned());
             if self.mcp_registry.is_none() {
@@ -3004,14 +3002,27 @@ impl QueryEngine {
             )
             .await;
         }
-        let mut waiters = self.answer_waiters.lock().await;
-        if let Some(tx) = waiters.remove(conv_id) {
+        self.resume_with_question_answer(conv_id, Some(answer)).await
+    }
+
+    /// A host can resolve a question without supplying user text. Dropping its
+    /// one-shot sender wakes just that tool, not the whole turn.
+    pub async fn resume_with_question_answer(
+        &self,
+        request_id: &str,
+        answer: Option<String>,
+    ) -> Result<()> {
+        let tx = self
+            .answer_waiters
+            .lock()
+            .await
+            .remove(request_id)
+            .ok_or_else(|| anyhow!("No pending AskUserQuestion for request {request_id}"))?;
+        if let Some(answer) = answer {
             tx.send(answer)
                 .map_err(|_| anyhow!("Failed to send answer: receiver already dropped"))?;
-            Ok(())
-        } else {
-            anyhow::bail!("No pending AskUserQuestion for conversation {}", conv_id)
         }
+        Ok(())
     }
 
     pub async fn record_tool_call(

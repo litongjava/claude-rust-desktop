@@ -15,6 +15,7 @@ verified_at: a1526ef6156ed5ce281cdeba8c53afc064a96676
 2. `execute_tool_batch` 委派给 `run_tool_batch`。单调用或含 `CrpRunTest` 的批次走串行路径。多调用的并行路径依次准备每次调用，只有获准执行的内置工具本体并发运行；并发数受 `max_tool_concurrency` 限制，结果按原顺序完成和记账。
 3. 准备期间，`dispatch.rs::dispatch_tool_call` 处理硬拒绝、工具许可和各类专用分支。已处理的调用返回 `CallStep::Finished`；待执行的内置调用返回 `CallStep::Builtin`，执行阶段由 `builtins.rs::execute_builtin_tool` 及具体工具实现处理。
 4. `execute_tool_batch` 收到结果后，只为成功结果调用 `project_knowledge/hints.rs` 的 `CardHints::for_result`。提示加在输出末尾；MCP 还要追加到模型可见的内容。协议循环按各自格式送回结果。
+5. `questions.rs::execute_ask_user_question` 按题目收集答案；没有可应答的宿主，或 SDK 经 `QueryEngine::resume_with_question_answer` 关闭本题的发送端时，返回已收集的答案和一条无人可答的说明。说明不是用户答案。SDK 的显式中断走回合取消，不走这条返回路径。
 
 ## 不变量与坑
 

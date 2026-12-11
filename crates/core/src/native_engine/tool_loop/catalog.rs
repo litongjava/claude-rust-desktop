@@ -131,12 +131,8 @@ pub(crate) fn builtin_catalog_for_session(
     compaction_requests: bool,
     delegation: bool,
     workflow: bool,
-    interactive_user: bool,
 ) -> Vec<crate::tools::ToolDefinition> {
     let mut tools = get_tool_definitions();
-    if !interactive_user {
-        tools.retain(|tool| tool.name != "AskUserQuestion");
-    }
     if !session_search {
         tools.retain(|tool| tool.name != crate::tools::context_search::NAME);
     }
@@ -748,11 +744,6 @@ impl ToolLoopExecutor {
         tools.extend(self.mcp_tools.iter().filter(|tool| is_resource_tool(&tool.name)).cloned());
         if self.mcp_registry.is_none() || self.delegation_depth != 0 || self.mode_override.is_some() {
             tools.retain(|tool| tool.name != "McpInstall");
-        }
-        if !self.permission_host_available {
-            // Asking the user needs a host that can answer. A non-interactive
-            // run must not be offered a tool that can only time out.
-            tools.retain(|tool| tool.name != "AskUserQuestion");
         }
         if self.session_search_storage().is_none() {
             tools.retain(|tool| tool.name != crate::tools::context_search::NAME);
