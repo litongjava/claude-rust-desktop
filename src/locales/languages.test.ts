@@ -48,6 +48,13 @@ describe('supported interface languages', () => {
     expect(getLanguageDisplayName(language.id, 'en')).not.toBe(language.locale);
   });
 
+  it.each(supportedLanguages.filter(lang => lang.id !== 'en'))('$id translates installed plugin controls', ({ id }) => {
+    const dictionary = flatten(getTranslations(id));
+    for (const [key, english] of Object.entries(en.installedPlugins)) {
+      expect(dictionary[`installedPlugins.${key}`], `${id}: ${key}`).not.toBe(english);
+    }
+  });
+
   it('falls back safely and preserves literal parameters and intentionally empty strings', () => {
     expect(translate('not-a-language', 'common.save')).toBe('Save');
     expect(translate('en', 'missing.key')).toBe('missing.key');

@@ -1956,7 +1956,7 @@
     "open": "展开",
     "hide": "收起",
     "chooseProject": "选择已信任的项目",
-    "providerId": "Provider ID",
+    "providerId": "提供商 ID",
     "providerPlaceholder": "已保存的 Provider ID",
     "modelId": "模型 ID",
     "modelPlaceholder": "模型 ID",
