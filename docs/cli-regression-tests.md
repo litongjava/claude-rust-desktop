@@ -595,8 +595,8 @@ provider mock 直接驱动公开 executor，覆盖 Anthropic、Chat Completions�
 
 ### H2. web-fetch 子代理
 
-1. `cargo test --locked -p deepseek-code-core --lib -- services::agents customization web_fetch` 和 `cargo test --locked -p deepseek-code-core --test agent_memory delegation::web_fetch_agent`：主会话默认请求不带 `WebFetch`；`explore`、`plan`、`guide`、`web-fetch` 的首个请求直接带有它；`web-fetch` 只有这一个工具，未传 `run_in_background` 时在同一轮返回答案，传 `true` 时仍在后台运行。
-2. 真实模型：在全新数据目录和临时工作区运行 `dcl -p`，给一个公开网址并提问。请求记录中主会话应调用 `Agent`（`subagent_type: "web-fetch"`），子会话调用 `WebFetch`，最终回答带来源网址。
+1. `cargo test --locked -p deepseek-code-core --lib -- services::agents customization web_fetch` 和 `cargo test --locked -p deepseek-code-core --test agent_memory delegation::web_fetch_agent`：主会话默认请求直接带 `WebFetch`，也可选择委派；`explore`、`plan`、`guide`、`web-fetch` 的首个请求直接带有它；`web-fetch` 只有这一个工具，未传 `run_in_background` 时在同一轮返回答案，传 `true` 时仍在后台运行。
+2. 真实模型：在全新数据目录和临时工作区运行 `dcl -p`，给一个公开网址并要求用 `web-fetch` 子代理回答。请求记录中主会话应调用 `Agent`（`subagent_type: "web-fetch"`），子会话调用 `WebFetch`，最终回答带来源网址。
 3. ask 模式的真实终端：读取未授权的新域名，审批框应出现在主会话；选择 “No” 后显示 `Rejected` 和 `Interrupted`，整轮停下，不再通过 `ToolLoad` 或另一个子代理重复询问。对应单元测试：`a_rejection_inside_a_child_interrupts_the_parent_turn`。
 4. 在 `/tools` 打开 `WebFetch` 的“启用”，下一次请求主会话应直接带有它；两个开关都关闭时，`web-fetch` 子代理不能读取网页。
 5. 首轮就启动子代理时，标题可能同时生成。`cargo test --locked -p deepseek-code-core --test session_db renaming_the_parent`：改标题不影响子会话创建，改模型仍会拒绝。
