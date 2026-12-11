@@ -509,7 +509,7 @@ impl ToolLoopExecutor {
         let mut input = shell_state_input(
             tool_name,
             &self.tool_run_input(tool_name, tool_input),
-            cwd,
+            &self.workspace_cwd,
             self.search_config_path.as_deref(),
             self.conv_id.as_deref(),
             self.permission_manager

@@ -470,6 +470,13 @@ impl ToolLoopExecutor {
             return finished(input.clone(), format!("Permission denied: {error:#}"));
         }
         self.sync_parent_permission_mode();
+        if let Some(cwd) = &self.fallback_cwd {
+            if !crate::tools::is_shell_cwd_allowed(std::path::Path::new(cwd), &self.workspace_cwd) {
+                return finished(input.clone(), format!(
+                    "The fallback directory {cwd} is outside the session's allowed directories. Tool not executed."
+                ));
+            }
+        }
         self.mcp_outputs.remove(id);
         if let Err(error) = self.ensure_permission_continuation() {
             return finished(input.clone(), error.to_string());

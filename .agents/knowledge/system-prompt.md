@@ -3,7 +3,7 @@ name: system-prompt
 description: 修改系统提示词、首条消息的提醒顺序或 Anthropic 缓存边界时读。
 paths: crates/core/src/prompt/**, crates/core/src/native_engine/engine_core.rs, crates/core/src/performance/mod.rs
 symbols: QueryEngine::prepare_turn, compose_customized, static_sections, first_message_reminders, cache_blocks, apply_prompt_cache
-verified_at: fbb0109d679c287416f467138640f9bd9016f99a
+verified_at: d571533c2c44eaade26f931e7bd1b454e46b1f1e
 ---
 ## 职责
 
@@ -17,6 +17,8 @@ verified_at: fbb0109d679c287416f467138640f9bd9016f99a
 4. `performance/mod.rs` 的 `apply_prompt_cache` 调 `prompt/mod.rs` 的 `cache_blocks` 识别内置前缀，转成 Anthropic 文本块：静态块加 `cache_control`，动态尾部不标记。无法识别且至少 4096 字节的系统文本走整块标记的后备分支。
 
 ## 不变量与坑
+
+- `environment_section` 的缺失程序列表按 Bash 工具配置的默认 shell 判断：Brush 内建 `rg`，外部 shell 才需要在 `PATH` 上找到它。单次调用可以覆盖默认 shell，所以 `BashCoachingState::append_missing_command_notice` 以错误结果里的 `shell` 为准。
 
 `cache_blocks` 按文字和分隔符识别前缀，不是按标题模糊匹配。改变段间空行也可能让提示词落到后备分支。不要把每轮变化的卡片或工具清单重新拼到首条消息里；变化提醒属于当前用户消息，不是新的静态段。
 

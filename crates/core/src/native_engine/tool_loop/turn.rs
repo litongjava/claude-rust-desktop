@@ -438,7 +438,11 @@ impl ToolLoopExecutor {
                     context,
                     crate::tools::path_scope::with_permissions(
                         self.permission_manager.clone(),
-                        crate::tools::path_scope::scope(directories, self.execute_scoped(main_turn)),
+                        crate::tools::path_scope::scope(
+                            directories,
+                            crate::services::memory_files::prompt::REMOVED_WORKSPACE
+                                .scope(Default::default(), self.execute_scoped(main_turn)),
+                        ),
                     ),
                 ),
             ))
@@ -765,6 +769,6 @@ impl ToolLoopExecutor {
     }
 
     pub(super) fn get_workspace_cwd(&self) -> &str {
-        &self.workspace_cwd
+        self.fallback_cwd.as_deref().unwrap_or(&self.workspace_cwd)
     }
 }

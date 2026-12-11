@@ -1,4 +1,6 @@
 //! File memories through actual CLI requests and tools, both supported protocols.
+#[path = "removed_workspace.rs"]
+mod removed_workspace;
 #[path = "../support/tool_loading.rs"]
 mod tool_loading;
 use axum::{extract::State, routing::post, Json, Router};

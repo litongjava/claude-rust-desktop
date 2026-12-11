@@ -254,6 +254,8 @@ pub struct ToolLoopExecutor {
     anthropic_client: AnthropicClient,
     openai_client: OpenAIClient,
     workspace_cwd: String,
+    /// Tool default only; never a project, configuration or permission root.
+    fallback_cwd: Option<String>,
     mcp_registry: Option<Arc<McpToolRegistry>>,
     mcp_outputs: HashMap<String, McpOutput>,
     /// Files read or written in this conversation and the state seen then.

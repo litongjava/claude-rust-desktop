@@ -3,7 +3,7 @@ name: tool-loop
 description: 修改双协议的工具调用、并发调度、耗时事件或结果提醒时读。
 paths: crates/core/src/native_engine/tool_loop.rs, crates/core/src/native_engine/tool_loop/**
 symbols: continue_openai, continue_anthropic, tool_batches, execute_tool_batch, dispatch_tool_call, execute_builtin_tool, CardHints::for_result
-verified_at: 095cd2d2ec4d2f39db7bf69a7c20854571760f8a
+verified_at: 504db6ba5f428f32ed223df2e39a45ca7d265253
 ---
 ## 职责
 
@@ -17,6 +17,8 @@ verified_at: 095cd2d2ec4d2f39db7bf69a7c20854571760f8a
 4. `execute_tool_batch` 收到结果后，只为成功结果调用 `project_knowledge/hints.rs` 的 `CardHints::for_result`。提示加在输出末尾；MCP 还要追加到模型可见的内容。协议循环按各自格式送回结果。
 
 ## 不变量与坑
+
+- `workspace_cwd` 是项目与权限的依据，不能随工具的默认目录改变。OpenAI 和 Anthropic 每步刷新记忆前都调用 `recover_removed_workspace`；`get_workspace_cwd` 只为本回合的工具选择临时 cwd。记忆索引刷新和历史重放都经 `memory_files/prompt.rs` 的 `memory_for_prompt`，不会把临时 cwd 当成项目记忆来源。
 
 `calls.rs::run_tool_batch` 在每个模型调用的 `ToolUseDone` 前按本地调用标识发出 `ToolBodyDuration`。内置工具在本体运行时计时；在 `dispatch_tool_call` 内完成的工具也要在执行时取耗时，不能到交付结果时再计时。CLI 的 `session.rs` 用同一数值显示工具行、保存耗时；不要用协议提前发出的 `ToolUseStart` 推算排队调用的执行时间。原始协议调用 ID 只用于协议配对。`coaching.rs` 的 `BashCoachingState::build_turn_reminder` 是独立提醒，不与单个结果末尾的知识卡提示混用。
 
