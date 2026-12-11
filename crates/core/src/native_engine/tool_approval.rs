@@ -746,7 +746,9 @@ impl ToolLoopExecutor {
         {
             CallStep::Finished(result) => result,
             CallStep::Builtin(actual, approved) => {
-                self.run_prepared_builtin(tool, &actual, id, approved).await
+                self.run_prepared_builtin(tool, &actual, id, approved)
+                    .await
+                    .0
             }
         }
     }
@@ -759,7 +761,7 @@ impl ToolLoopExecutor {
         id: &str,
         message: &str,
     ) -> CallStep {
-        self.prepare_after_confirmation_with(tool, input, id, id, message)
+        self.prepare_after_confirmation_with(tool, input, id, id, message, &mut None)
             .await
     }
 
@@ -770,6 +772,7 @@ impl ToolLoopExecutor {
         id: &str,
         provider_id: &str,
         message: &str,
+        body_start: &mut Option<std::time::Instant>,
     ) -> CallStep {
         let actual = match self.request_tool_approval_with(tool, input, id).await {
             Ok(actual) => actual,
@@ -787,7 +790,8 @@ impl ToolLoopExecutor {
             id: id.into(),
             pre_tool_hook: false,
         });
-        let result = Box::pin(self.execute_tool_call_inner(tool, &actual, id, provider_id)).await;
+        let result =
+            Box::pin(self.dispatch_tool_call(tool, &actual, id, provider_id, body_start)).await;
         self.approved_call = None;
         result
     }

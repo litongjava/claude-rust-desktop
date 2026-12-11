@@ -533,6 +533,8 @@ cargo test --locked -p deepseek-code-cli --bin dcl -- monitor_events_are_queued_
 
 并行工具计时：`cargo test --locked -p deepseek-code-core --lib parallel_tool`。Unix 用例 `parallel_tool_durations_measure_each_body` 对 OpenAI 与 Anthropic 各发一批只读调用：`Bash` 等一秒读取管道，随后列出的 `Read` 立即读取普通文件。核对执行耗时分别大于 900 ms、小于 300 ms，下一次模型请求的结果仍按调用顺序配对。
 
+同一过滤器下的 `serial_tool_durations_exclude_earlier_calls_on_both_protocols` 让两个协议各在一条响应里请求 `Bash`、`Write`、`ToolLoad`。`Write` 不可并发，三个调用依次执行；核对 `Bash` 超过 900 ms、后两项各小于 300 ms，文件内容与回送结果的顺序不变。
+
 在数据目录写 `customization.json` 后，用 `dcl -p` 验证：
 
 1. `custom_tools`：模型调用后得到命令的标准输出；`bypass` 下直接运行，其他模式需要授权。

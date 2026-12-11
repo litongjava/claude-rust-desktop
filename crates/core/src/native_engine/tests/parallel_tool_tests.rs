@@ -170,6 +170,46 @@ async fn parallel_tool_durations_measure_each_body() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn serial_tool_durations_exclude_earlier_calls_on_both_protocols() {
+    use super::occurrence_identity_tests::*;
+
+    for anthropic in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        // Write forces a batch boundary on each side. ToolLoad runs inline
+        // during dispatch, whereas Bash and Write are prepared builtins.
+        let calls = [
+            ("slow", "Bash", json!({"command":"sleep 1", "shell":"bash"})),
+            (
+                "write",
+                "Write",
+                json!({"file_path":"marker", "content":"written"}),
+            ),
+            ("load", "ToolLoad", json!({"names":["Read"]})),
+        ];
+        let responses = if anthropic {
+            vec![anthropic_two_tool_uses(&calls), anthropic_text("DONE")]
+        } else {
+            vec![openai_two_tool_calls(&calls), openai_text("DONE")]
+        };
+        let (done, requests) = run_fixture_in(temp.path(), anthropic, responses).await;
+        assert_eq!(
+            result_ids(&requests[1], anthropic),
+            ["slow", "write", "load"]
+        );
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join("marker")).unwrap(),
+            "written"
+        );
+        let durations: Vec<_> = done.iter().map(|call| call.duration_ms.unwrap()).collect();
+        assert!(
+            matches!(durations.as_slice(), [slow, write, load] if *slow > 900 && *write < 300 && *load < 300),
+            "anthropic={anthropic}: {durations:?} ms"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn a_batch_runs_together_with_hooks_and_ordered_results() {
     crate::config::OrchestrationConfig::init_global().unwrap();
     let temp = tempfile::tempdir().unwrap();

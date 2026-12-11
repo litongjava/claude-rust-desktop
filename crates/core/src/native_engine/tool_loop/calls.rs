@@ -1,5 +1,12 @@
 //! One batch of tool calls: scheduling, preparation, completion and the text kept for the model.
 use super::*;
+use std::time::Instant;
+
+async fn timed<T>(run: impl std::future::Future<Output = T>) -> (T, Duration) {
+    let start = Instant::now();
+    let result = run.await;
+    (result, start.elapsed())
+}
 
 /// Consecutive concurrency-safe calls form one batch; any other call is a batch of its own.
 pub(super) fn tool_batches(calls: &[PendingToolCall]) -> Vec<&[PendingToolCall]> {
@@ -55,7 +62,7 @@ impl ToolLoopExecutor {
         input: &Value,
         id: &str,
     ) -> (Value, String, bool) {
-        self.execute_tool_call_with(name, input, id, id).await
+        self.execute_tool_call_with(name, input, id, id).await.0
     }
 
     /// `id` is the occurrence identity used by events, persistence, hooks and
@@ -67,10 +74,11 @@ impl ToolLoopExecutor {
         input: &Value,
         id: &str,
         provider_id: &str,
-    ) -> (Value, String, bool) {
+    ) -> ((Value, String, bool), Duration) {
         let prepared = Box::pin(self.prepare_tool_call_with(name, input, id, provider_id)).await;
-        let ran = match prepared.step {
+        let (ran, elapsed) = match prepared.step {
             CallStep::Builtin(input, _) if name == "CrpRunTest" => {
+                let start = Instant::now();
                 let result = match self.super_agent.clone() {
                     Some(runtime) => {
                         crate::super_agent::tester::submission::run(&runtime, self, input.clone())
@@ -80,20 +88,25 @@ impl ToolLoopExecutor {
                 };
                 let failed = result.is_err();
                 (
-                    input,
-                    result
-                        .map(|v| v.to_string())
-                        .unwrap_or_else(|e| format!("Error: {e:#}")),
-                    failed,
+                    (
+                        input,
+                        result
+                            .map(|v| v.to_string())
+                            .unwrap_or_else(|e| format!("Error: {e:#}")),
+                        failed,
+                    ),
+                    start.elapsed(),
                 )
             }
-            CallStep::Finished(result) => result,
+            CallStep::Finished(result) => (result, prepared.inline_duration),
             CallStep::Builtin(input, approved) => {
                 self.run_prepared_builtin(name, &input, id, approved).await
             }
         };
-        self.complete_tool_call_with(name, id, prepared.pre_contexts, ran)
-            .await
+        let result = self
+            .complete_tool_call_with(name, id, prepared.pre_contexts, ran)
+            .await;
+        (result, elapsed)
     }
 
     /// Runs a call the host decided on, such as a bundled skill that drives
@@ -146,15 +159,11 @@ impl ToolLoopExecutor {
         if calls.len() < 2 || calls.iter().any(|call| call.name == "CrpRunTest") {
             let mut results = Vec::new();
             for call in calls {
-                results.push(
-                    self.execute_tool_call_with(
-                        &call.name,
-                        &call.input,
-                        &call.id,
-                        &call.provider_id,
-                    )
-                    .await,
-                );
+                let (result, elapsed) = self
+                    .execute_tool_call_with(&call.name, &call.input, &call.id, &call.provider_id)
+                    .await;
+                self.emit_tool_body_duration(&call.id, elapsed).await;
+                results.push(result);
             }
             if let Some(guard) = turn_cwd_guard {
                 guard.commit();
@@ -181,11 +190,7 @@ impl ToolLoopExecutor {
                 let CallStep::Builtin(input, approved) = &prepared.step else {
                     return None;
                 };
-                let start = std::time::Instant::now();
-                let result = executor
-                    .run_builtin(&call.name, input, &call.id, cwd, *approved)
-                    .await;
-                Some((result, start.elapsed()))
+                Some(timed(executor.run_builtin(&call.name, input, &call.id, cwd, *approved)).await)
             });
         }
         let runs: Vec<_> = futures::stream::iter(pending)
@@ -194,22 +199,16 @@ impl ToolLoopExecutor {
             .await;
         let mut results = Vec::with_capacity(calls.len());
         for ((call, prepared), run) in calls.iter().zip(prepared).zip(runs) {
-            let ran = match (prepared.step, run) {
-                (CallStep::Finished(result), _) => result,
+            let (ran, elapsed) = match (prepared.step, run) {
+                (CallStep::Finished(result), _) => (result, prepared.inline_duration),
                 (CallStep::Builtin(input, _), Some((result, elapsed))) => {
-                    let _ = self
-                        .event_tx
-                        .send(EngineEvent::ToolBodyDuration {
-                            tool_use_id: call.id.clone(),
-                            duration_ms: elapsed.as_millis() as u64,
-                        })
-                        .await;
                     let (output, failed) =
                         self.finish_builtin(&call.name, &input, &call.id, result);
-                    (input, output, failed)
+                    ((input, output, failed), elapsed)
                 }
                 (CallStep::Builtin(_, _), None) => unreachable!("every prepared builtin ran"),
             };
+            self.emit_tool_body_duration(&call.id, elapsed).await;
             results.push(
                 self.complete_tool_call_with(&call.name, &call.id, prepared.pre_contexts, ran)
                     .await,
@@ -221,17 +220,27 @@ impl ToolLoopExecutor {
         results
     }
 
+    async fn emit_tool_body_duration(&self, id: &str, elapsed: Duration) {
+        let _ = self
+            .event_tx
+            .send(EngineEvent::ToolBodyDuration {
+                tool_use_id: id.to_owned(),
+                duration_ms: elapsed.as_millis() as u64,
+            })
+            .await;
+    }
+
     pub(super) async fn run_prepared_builtin(
         &mut self,
         name: &str,
         input: &Value,
         id: &str,
         approved: bool,
-    ) -> (Value, String, bool) {
+    ) -> ((Value, String, bool), Duration) {
         let cwd = self.get_workspace_cwd().to_owned();
-        let result = self.run_builtin(name, input, id, &cwd, approved).await;
+        let (result, elapsed) = timed(self.run_builtin(name, input, id, &cwd, approved)).await;
         let (output, failed) = self.finish_builtin(name, input, id, result);
-        (input.clone(), output, failed)
+        ((input.clone(), output, failed), elapsed)
     }
 
     /// Runs one ToolScript job through its durable owner.
@@ -438,6 +447,7 @@ impl ToolLoopExecutor {
         let finished = |input: Value, output: String| PreparedCall {
             pre_contexts: None,
             step: CallStep::Finished((input, output, true)),
+            inline_duration: Duration::ZERO,
         };
         // The retired duplicate plan entry fails before hooks, permission
         // prompts or dispatch, even if stale settings still enable it.
@@ -468,10 +478,13 @@ impl ToolLoopExecutor {
         }
         use crate::services::tool_hooks::HookEvent;
         let Some(hooks) = self.hooks.clone() else {
-            let step = Box::pin(self.execute_tool_call_inner(name, input, id, provider_id)).await;
+            let mut start = None;
+            let step =
+                Box::pin(self.dispatch_tool_call(name, input, id, provider_id, &mut start)).await;
             return PreparedCall {
                 pre_contexts: None,
                 step,
+                inline_duration: start.map_or(Duration::ZERO, |s| s.elapsed()),
             };
         };
         let session = self.conv_id.clone().unwrap_or_else(|| "unknown".into());
@@ -557,7 +570,10 @@ impl ToolLoopExecutor {
             }
         }
         // Updated arguments pass through the complete normal permission path.
-        let step = Box::pin(self.execute_tool_call_inner(name, &input, id, provider_id)).await;
+        let mut start = None;
+        let step =
+            Box::pin(self.dispatch_tool_call(name, &input, id, provider_id, &mut start)).await;
+        let inline_duration = start.map_or(Duration::ZERO, |s| s.elapsed());
         self.approved_call = None;
         for warning in pre.warnings {
             tracing::warn!("PreToolUse hook: {warning}");
@@ -570,6 +586,7 @@ impl ToolLoopExecutor {
         PreparedCall {
             pre_contexts: Some(pre_contexts),
             step,
+            inline_duration,
         }
     }
 

@@ -420,6 +420,8 @@ struct PreparedCall {
     /// Present when hooks ran, for the PostToolUse step.
     pre_contexts: Option<Vec<String>>,
     step: CallStep,
+    /// Some tools run during dispatch; a rejected call has no body time.
+    inline_duration: Duration,
 }
 
 #[path = "model_tool_output.rs"]

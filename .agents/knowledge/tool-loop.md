@@ -3,7 +3,7 @@ name: tool-loop
 description: 修改双协议的工具调用、并发调度、耗时事件或结果提醒时读。
 paths: crates/core/src/native_engine/tool_loop.rs, crates/core/src/native_engine/tool_loop/**
 symbols: continue_openai, continue_anthropic, tool_batches, execute_tool_batch, dispatch_tool_call, execute_builtin_tool, CardHints::for_result
-verified_at: fbb0109d679c287416f467138640f9bd9016f99a
+verified_at: 095cd2d2ec4d2f39db7bf69a7c20854571760f8a
 ---
 ## 职责
 
@@ -18,7 +18,7 @@ verified_at: fbb0109d679c287416f467138640f9bd9016f99a
 
 ## 不变量与坑
 
-`ToolBodyDuration` 只在并行路径为实际运行的内置本体发出；它不是每次调用必有的事件，也不含等待审批的时间。原始协议调用 ID 与本地事件、落库使用的调用标识用途不同。`coaching.rs` 的 `BashCoachingState::build_turn_reminder` 用来提醒重复或低效的调用，作为独立提醒发送；不要把它和追加在单个结果末尾的知识卡提示混在一起。
+`calls.rs::run_tool_batch` 在每个模型调用的 `ToolUseDone` 前按本地调用标识发出 `ToolBodyDuration`。内置工具在本体运行时计时；在 `dispatch_tool_call` 内完成的工具也要在执行时取耗时，不能到交付结果时再计时。CLI 的 `session.rs` 用同一数值显示工具行、保存耗时；不要用协议提前发出的 `ToolUseStart` 推算排队调用的执行时间。原始协议调用 ID 只用于协议配对。`coaching.rs` 的 `BashCoachingState::build_turn_reminder` 是独立提醒，不与单个结果末尾的知识卡提示混用。
 
 ## 改动时一起改
 
