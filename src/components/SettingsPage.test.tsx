@@ -144,6 +144,47 @@ describe('general preferences', () => {
     expect(history.queryByText(/end-of-output/)).not.toBeInTheDocument();
   });
 
+  it.each(['invalid cron', 'refused type'])('retains the draft and reports %s inside the editor until a successful retry', async failure => {
+    const edit = failure === 'invalid cron';
+    const task = { id: 't', name: 'Morning check', cron_expression: '* * * * *', task_type: 'system', task_config: 'echo check', is_enabled: true };
+    const alert = vi.spyOn(window, 'alert').mockImplementation(() => {});
+    let saves = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+      if (init?.method === 'GET') return Response.json(edit ? [task] : []);
+      if (++saves === 1) return Response.json({ error: failure }, { status: edit ? 400 : 403 });
+      return Response.json(edit ? null : task);
+    });
+    await renderSettings();
+    fireEvent.click(screen.getByRole('button', { name: en.tasks.title }));
+    fireEvent.click(await screen.findByRole('button', { name: edit ? en.sidebar.edit : en.tasks.newTask }));
+    const field = (placeholder: string) => screen.getByPlaceholderText(placeholder);
+    const fill = (el: HTMLElement, value: string) => fireEvent.change(el, { target: { value } });
+    fill(field(en.tasks.namePlaceholder), 'Draft name');
+    fill(field(en.tasks.descriptionPlaceholder), 'Notes');
+    fill(field(en.tasks.cronPlaceholder), edit ? '61 * * * *' : '* * * * *');
+    fill(screen.getByRole('combobox'), 'system');
+    fill(field(en.tasks.configPlaceholder), 'echo draft');
+    fill(field(en.tasks.conversationPlaceholder), 'conversation-1');
+    const submit = screen.getByRole('button', { name: edit ? en.tasks.saveChanges : en.tasks.create });
+    await act(async () => fireEvent.click(submit));
+    expect(field(en.tasks.namePlaceholder)).toHaveValue('Draft name');
+    expect(field(en.tasks.descriptionPlaceholder)).toHaveValue('Notes');
+    expect(field(en.tasks.cronPlaceholder)).toHaveValue(edit ? '61 * * * *' : '* * * * *');
+    expect(screen.getByRole('combobox')).toHaveValue('system');
+    expect(field(en.tasks.configPlaceholder)).toHaveValue('echo draft');
+    expect(field(en.tasks.conversationPlaceholder)).toHaveValue('conversation-1');
+    expect(within(screen.getByRole('dialog')).getByRole('alert')).toHaveTextContent(failure);
+    expect(alert).not.toHaveBeenCalled();
+    if (edit) fill(field(en.tasks.cronPlaceholder), '*/5 * * * *');
+    else fill(screen.getByRole('combobox'), 'prompt');
+    await act(async () => fireEvent.click(submit));
+    expect(saves).toBe(2);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: en.tasks.newTask }));
+    expect(field(en.tasks.namePlaceholder)).toHaveValue('');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
   it('opens services and team from its navigation item', async () => {
     await renderSettings();
     fireEvent.click(screen.getByRole('button', { name: en.services.nav }));

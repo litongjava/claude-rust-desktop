@@ -13,7 +13,7 @@ import CustomizePage from './CustomizePage';
 import TaskList from './TaskList';
 import TaskRunHistory, { type HistoryState } from './TaskRunHistory';
 import NewTaskModal from './NewTaskModal';
-import { taskAPI, TaskInfo } from '../utils/tauriAPI';
+import { taskAPI, type CreateTaskRequest, type TaskInfo } from '../utils/tauriAPI';
 import { useI18n } from '../hooks/useI18n';
 import GeneralPreferences from './GeneralPreferences';
 import { SettingsRow, SettingsSection } from './ui/SettingsSection';
@@ -219,49 +219,12 @@ const SettingsPage = ({ onCreateWithDeepSeek }: { onCreateWithDeepSeek?: () => v
     }
   };
 
-  const handleCreateTask = async (taskData: {
-    name: string;
-    description?: string;
-    cron_expression: string;
-    task_type: string;
-    task_config: string;
-    conversation_id?: string;
-  }) => {
-    try {
-      await taskAPI.createTask(taskData);
-      setShowNewTaskModal(false);
-      await loadTasks();
-    } catch (e) {
-      console.error('Failed to create task:', e);
-      window.alert(t('tasks.createFailed', { error: e instanceof Error ? getErrorMessage(e) : String(e) }));
-    }
-  };
-
-  const handleUpdateTask = async (taskData: {
-    name: string;
-    description?: string;
-    cron_expression: string;
-    task_type: string;
-    task_config: string;
-    conversation_id?: string;
-  }) => {
-    if (!editingTask) return;
-    try {
-      await taskAPI.updateTask({
-        id: editingTask.id,
-        name: taskData.name,
-        description: taskData.description,
-        cron_expression: taskData.cron_expression,
-        task_type: taskData.task_type,
-        task_config: taskData.task_config,
-      });
-      setShowNewTaskModal(false);
-      setEditingTask(undefined);
-      await loadTasks();
-    } catch (e) {
-      console.error('Failed to update task:', e);
-      window.alert(t('tasks.updateFailed', { error: e instanceof Error ? getErrorMessage(e) : String(e) }));
-    }
+  const handleSaveTask = async (taskData: CreateTaskRequest) => {
+    if (editingTask) await taskAPI.updateTask({ id: editingTask.id, ...taskData });
+    else await taskAPI.createTask(taskData);
+    setShowNewTaskModal(false);
+    setEditingTask(undefined);
+    await loadTasks();
   };
 
   const handleDeleteTask = async (id: string) => {
@@ -374,12 +337,11 @@ const SettingsPage = ({ onCreateWithDeepSeek }: { onCreateWithDeepSeek?: () => v
                   />
                 )}
                 {history && <TaskRunHistory history={history} onClose={() => setHistory(null)} />}
-                <NewTaskModal
-                  open={showNewTaskModal}
+                {showNewTaskModal && <NewTaskModal
                   initialTask={editingTask}
                   onClose={() => { setShowNewTaskModal(false); setEditingTask(undefined); }}
-                  onSave={editingTask ? handleUpdateTask : handleCreateTask}
-                />
+                  onSave={handleSaveTask}
+                />}
               </div>
             )}
           </div>}
