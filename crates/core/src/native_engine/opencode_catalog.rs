@@ -14,7 +14,7 @@ static CATALOG: LazyLock<Value> = LazyLock::new(|| {
 });
 
 /// Provider-qualified, path-qualified and batch suffixes are not part of an ID.
-fn normalize(model_id: &str) -> &str {
+pub(super) fn normalize(model_id: &str) -> &str {
     let id = model_id.rsplit("::").next().unwrap_or(model_id);
     let id = id.rsplit('/').next().unwrap_or(id);
     let id = id.strip_suffix(":batch").unwrap_or(id);
@@ -23,7 +23,7 @@ fn normalize(model_id: &str) -> &str {
         .unwrap_or(id)
 }
 
-fn model(model_id: &str) -> Option<&'static Value> {
+pub(super) fn model(model_id: &str) -> Option<&'static Value> {
     let id = normalize(model_id);
     CATALOG["models"]
         .as_array()?

@@ -67,6 +67,68 @@ pub fn catalog_supports_vision(model_id: &str) -> Option<bool> {
 
 pub type ProviderStream = Pin<Box<dyn Stream<Item = Result<String>> + Send>>;
 
+/// Outer `None`: unknown model (the caller may probe). Inner `None`: known
+/// model without a declared effort floor; omit the parameter rather than guess.
+pub(super) fn auxiliary_effort(provider: &ResolvedProvider) -> Option<Option<&'static str>> {
+    let id = super::opencode_catalog::normalize(&provider.model.id);
+    let lookup = |vendor: &str, id: &str| {
+        catalog_entry(vendor)?["models"]
+            .as_array()?
+            .iter()
+            .find(|model| model["id"] == id)
+    };
+    let model = provider
+        .provider
+        .builtin_id
+        .as_deref()
+        .and_then(|vendor| lookup(vendor, id))
+        // Custom proxies need not have a catalog entry of their own.
+        .or_else(|| {
+            [
+                "openai",
+                "anthropic",
+                "google",
+                "deepseek",
+                "opencode",
+                "opencode-go",
+            ]
+            .into_iter()
+            .find_map(|vendor| lookup(vendor, id))
+        })
+        .or_else(|| {
+            // Versioned GPT-6 reasoning models share the base family's floor.
+            if matches!(gpt_version(id), Some((6, _)))
+                && matches!(id.rsplit('-').next(), Some("astra" | "sol" | "luna"))
+            {
+                lookup("openai", "gpt-6-astra")
+            } else {
+                None
+            }
+        })
+        .or_else(|| super::opencode_catalog::model(id))?;
+    if model["reasoning"] != true {
+        return Some(None);
+    }
+    let map = &model["thinkingLevelMap"];
+    // Some providers list only overrides for the upper levels. Those don't
+    // establish a floor: don't turn a cheap summary into a max-effort call.
+    if !map["off"].is_string() && !map["minimal"].is_string() && map.get("low").is_none() {
+        return Some(None);
+    }
+    let floor = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+        .into_iter()
+        .find_map(|key| map[key].as_str())
+        .and_then(|wire| match wire {
+            "none" | "off" => Some("off"),
+            "MINIMAL" => Some("minimal"),
+            "LOW" => Some("low"),
+            "HIGH" => Some("high"),
+            "default" => None,
+            level => Some(level),
+        });
+    Some(floor)
+}
+
 pub(crate) fn compaction_request(
     provider: &ResolvedProvider,
     messages: Vec<OpenAIMessage>,

@@ -152,32 +152,30 @@ async fn deliver_web_page(
         "Web page {} (title: {})\n\n<page>\n{}\n</page>\n\n{}",
         page["url"], page["title"], content, prompt
     );
-    // Deep reasoning would spend the output budget on reasoning tokens, so the
-    // summary asks for none, then for little, and only then falls back to
-    // the session's own effort. A model that refused "off" once is asked
-    // for "low" first from then on, so it is not refused on every page.
+    // Only probe an unknown model. A catalogued model gets one request at its
+    // lowest declared effort (or no parameter when no floor is declared).
     let key = (
         provider.provider.base_url.clone(),
         provider.model.id.clone(),
     );
     let off_refused = || OFF_REFUSED.lock().map_or(false, |set| set.contains(&key));
-    let mut efforts: Vec<Option<String>> = Vec::new();
-    for effort in [
-        (!off_refused()).then(|| Some("off".to_owned())),
-        Some(Some("low".to_owned())),
-        Some(provider.model.effort.clone()),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        if !efforts.contains(&effort) {
-            efforts.push(effort);
+    let mut efforts = Vec::new();
+    if let Some(floor) = crate::native_engine::provider_runtime::auxiliary_effort(provider) {
+        efforts.push(floor);
+    } else {
+        if !off_refused() {
+            efforts.push(Some("off"));
+        }
+        efforts.push(Some("low"));
+        let configured = provider.model.effort.as_deref();
+        if !efforts.contains(&configured) {
+            efforts.push(configured);
         }
     }
     let mut summary = Err(anyhow::anyhow!("No summary attempt was made"));
     for (index, effort) in efforts.iter().enumerate() {
         let mut summary_provider = provider.clone();
-        summary_provider.model.effort = effort.clone();
+        summary_provider.model.effort = effort.map(str::to_owned);
         summary = crate::native_engine::generation::generate_with_budget(
             summary_provider,
             system,
@@ -188,7 +186,7 @@ async fn deliver_web_page(
         .await;
         match &summary {
             Err(error) if index + 1 < efforts.len() && is_effort_rejection(error) => {
-                if effort.as_deref() == Some("off") {
+                if *effort == Some("off") {
                     if let Ok(mut set) = OFF_REFUSED.lock() {
                         set.insert(key.clone());
                     }
@@ -477,6 +475,60 @@ mod web_fetch_with_prompt_tests {
             "{}",
             result["note"]
         );
+    }
+
+    #[tokio::test]
+    async fn first_astra_summary_uses_low_on_responses() {
+        assert_first_summary_effort("gpt-6.2-astra", Some("low")).await;
+    }
+
+    #[tokio::test]
+    async fn first_summary_keeps_none_when_supported() {
+        assert_first_summary_effort("gpt-5.4", Some("none")).await;
+    }
+
+    #[tokio::test]
+    async fn summary_respects_a_higher_floor_or_no_effort_parameter() {
+        assert_first_summary_effort("gpt-5.4-pro", Some("medium")).await;
+        assert_first_summary_effort("gpt-4.1", None).await;
+    }
+
+    async fn assert_first_summary_effort(model: &str, expected: Option<&str>) {
+        let requests = llm_requests();
+        let recorded = requests.clone();
+        let base = serve(Router::new().route(
+            "/responses",
+            post(move |Json(body): Json<Value>| {
+                recorded.lock().unwrap().push(body);
+                async {
+                    ([("content-type", "text/event-stream")], concat!(
+                        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"summary\"}\n\n",
+                        "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r\",\"status\":\"completed\",\"output\":[]}}\n\n"
+                    ))
+                }
+            }),
+        ))
+        .await;
+        let mut provider = provider(&base);
+        provider.provider.id = "java-llm-proxy".into();
+        provider.provider.builtin_id = Some("openai".into());
+        provider.model.id = model.into();
+        provider.model.api = Some("openai-responses".into());
+        provider.model.effort = Some("high".into());
+        let result = deliver_web_page(
+            &json!({"content": "a".repeat(20_001)}),
+            "summarize",
+            &provider,
+            crate::native_engine::request_options::RequestOptions::for_session(None),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result["result"], "summary");
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0]["model"], model);
+        assert_eq!(requests[0]["reasoning"]["effort"].as_str(), expected);
+        assert_eq!(requests[0].get("reasoning").is_some(), expected.is_some());
     }
 
     #[tokio::test]

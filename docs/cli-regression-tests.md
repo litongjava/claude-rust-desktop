@@ -1060,6 +1060,10 @@ stream-json 宿主在一轮进行中发送的普通用户消息不再只等这�
 
 未覆盖：Desktop 运行时、真实外部提供商、Windows/ConPTY，以及启用期间的实时增量（开启时该步骤的文本与思考在步骤完成时才出现）。
 
+## WebFetch 摘要的推理强度
+
+`cargo test --locked -p deepseek-code-core --lib web_fetch`：对本地 Responses 端点核对长页面摘要的首个请求：`gpt-6.2-astra` 使用 `low`，`gpt-5.4` 使用 `none`，`gpt-5.4-pro` 使用 `medium`，`gpt-4.1` 不发送 `reasoning`。已知模型不依赖进程内重试记录；未知模型仍覆盖拒绝 `none` 后降级、下一页不再探测的路径。
+
 ## ApplyPatch 补丁工具
 
 `unread_patch_tells_the_model_to_read_the_file_before_retrying` 检查发给模型的工具说明、未读文件被拒时的路径与 `Read` 提示，以及读过文件后同一补丁能否成功。
