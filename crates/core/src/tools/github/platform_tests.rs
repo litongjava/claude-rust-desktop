@@ -64,6 +64,36 @@ fn the_schema_exposes_exactly_the_supported_operations() {
 }
 
 #[test]
+fn repository_projection_matches_gh_and_rest_metadata() {
+    let url = "https://github.com/octo/demo";
+    let gh = project_repository(&json!({
+        "url":url, "stargazerCount":7, "hasIssuesEnabled":false, "visibility":"PUBLIC"
+    }));
+    let rest = project_repository(&json!({
+        "url":"https://api.github.com/repos/octo/demo", "html_url":url,
+        "stargazers_count":7, "has_issues":false, "visibility":"public"
+    }));
+    assert_eq!(gh, rest);
+    assert_eq!(rest["url"], url);
+    assert_eq!(rest["stars"], 7);
+    assert_eq!(rest["issues_enabled"], false);
+    assert_eq!(rest["visibility"], "PUBLIC");
+}
+
+#[test]
+fn view_and_list_projections_agree_on_comments_and_merged_pr_state() {
+    let gh =
+        json!({"comments":[{"id":"IC_1"}], "state":"MERGED", "mergedAt":"2026-01-01T00:00:00Z"});
+    let rest = json!({"comments":1, "state":"closed", "merged_at":"2026-01-01T00:00:00Z"});
+    for value in [&gh, &rest] {
+        let pr = project_pull_request(value);
+        assert_eq!(pr["state"], "merged");
+        assert_eq!(pr["comments"], 1);
+        assert_eq!(project_issue(value)["comments"], 1);
+    }
+}
+
+#[test]
 fn a_repository_must_be_a_plain_owner_and_name() {
     assert_eq!(
         super::repository(&json!({"repo":"octo/demo"})).unwrap(),

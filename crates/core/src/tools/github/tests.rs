@@ -302,10 +302,22 @@ async fn issue_list_still_encodes_its_label_filter() {
 #[tokio::test]
 async fn issue_create_passes_the_body_literally_on_stdin() {
     let fake = Fake::new();
-    fake.emit("https://github.com/octo/demo/issues/42\n", "", 0);
     // Unicode, blank lines, quotes, a leading dash and a shell metacharacter:
     // all of it must reach gh unchanged.
     let body = "First line — ünïcode ✓\n\n  --not-a-flag\n'; rm -rf /tmp/nope; echo '\nlast line";
+    let url = "https://github.com/octo/demo/issues/42";
+    fake.sequence(&[
+        Step {
+            stdout: url.into(),
+            stderr: String::new(),
+            exit: 0,
+        },
+        Step {
+            stdout: json!({"number":42, "state":"OPEN", "url":url, "body":body}).to_string(),
+            stderr: String::new(),
+            exit: 0,
+        },
+    ]);
     let result = fake
         .run(json!({
             "operation":"issue_create",
@@ -314,8 +326,10 @@ async fn issue_create_passes_the_body_literally_on_stdin() {
             "body":body
         }))
         .await;
-    assert_eq!(result["created"], true, "{result}");
-    assert_eq!(result["number"], 42, "{result}");
+    assert_eq!(
+        result,
+        json!({"outcome":"succeeded", "url":url, "number":42, "state":"open"})
+    );
     assert_eq!(fake.stdin_text(), body, "the body was altered");
     let argv = fake.argv();
     assert!(argv.contains(&"--body-file".to_owned()), "{argv:?}");
@@ -332,6 +346,46 @@ async fn issue_create_passes_the_body_literally_on_stdin() {
     assert_eq!(argv[3], "octo/demo");
     assert_eq!(argv[4], "--title");
     assert_eq!(argv[5], "Title with 'quotes' and spaces");
+}
+
+#[tokio::test]
+async fn pr_create_returns_only_confirmation_fields_from_gh_view() {
+    let fake = Fake::new();
+    let url = "https://github.com/octo/demo/pull/66";
+    let sha = "8bb8129743926c03837ed92b066df26e4b307f8d";
+    let body = "Already submitted.\n".repeat(130);
+    fake.sequence(&[
+        Step {
+            stdout: url.into(),
+            stderr: String::new(),
+            exit: 0,
+        },
+        Step {
+            stdout: json!({
+                "number":66, "url":url, "title":"Feature", "body":body, "state":"OPEN",
+                "isDraft":true, "headRefName":"feature", "baseRefName":"main", "headRefOid":sha
+            })
+            .to_string(),
+            stderr: String::new(),
+            exit: 0,
+        },
+    ]);
+    let result = fake
+        .run(json!({"operation":"pr_create", "title":"Feature", "body":body}))
+        .await;
+    assert_eq!(
+        result,
+        json!({
+            "outcome":"succeeded", "number":66, "url":url, "head":"feature", "base":"main",
+            "head_sha":sha, "draft":true, "state":"open"
+        })
+    );
+    assert_eq!(fake.invocations(), 2);
+    let argv = fake.argv_at(2);
+    assert_eq!(argv[..4], ["pr", "view", "66", "--json"]);
+    for field in ["headRefName", "baseRefName", "headRefOid"] {
+        assert!(argv[4].split(',').any(|arg| arg == field), "{argv:?}");
+    }
 }
 
 #[tokio::test]
@@ -697,18 +751,25 @@ async fn merge_refuses_a_body() {
 }
 
 #[tokio::test]
-async fn unknown_operation_is_refused() {
+async fn missing_and_unknown_operations_list_the_choices_without_running_gh() {
     let fake = Fake::new();
     fake.emit("", "", 0);
-    let error = super::execute_with(
-        Some(&fake.program),
-        json!({"operation":"repo_delete"}),
-        fake.cwd().to_str().unwrap(),
-    )
-    .await
-    .unwrap_err();
-    assert!(format!("{error:#}").contains("Unsupported GitHub operation"));
-    assert!(!fake.path("argv").exists(), "gh must not run");
+    for (input, reason) in [
+        (json!({}), "operation is required"),
+        (
+            json!({"operation":"repo_delete"}),
+            "Unsupported GitHub operation repo_delete",
+        ),
+    ] {
+        let error = super::execute_with(Some(&fake.program), input, fake.cwd().to_str().unwrap())
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("{reason}; one of: {}", OPERATIONS.join(", "))
+        );
+    }
+    assert_eq!(fake.invocations(), 0);
 }
 
 #[tokio::test]

@@ -115,11 +115,11 @@ pub(super) async fn execute(input: Value, cwd: &str) -> Result<Value> {
 pub(super) async fn execute_with(program: Option<&Path>, input: Value, cwd: &str) -> Result<Value> {
     let operation = input["operation"]
         .as_str()
-        .context("operation is required")?
+        .with_context(|| format!("operation is required; one of: {}", OPERATIONS.join(", ")))?
         .to_owned();
     ensure!(
         is_known_operation(&operation),
-        "Unsupported GitHub operation {operation}; supported operations are {}",
+        "Unsupported GitHub operation {operation}; one of: {}",
         OPERATIONS.join(", ")
     );
     let program = match program {
@@ -356,7 +356,7 @@ async fn read(
                 if operation == "issue_view" {
                     "number,title,state,url,body,author,labels,assignees,createdAt,updatedAt,comments"
                 } else {
-                    "number,title,state,url,body,author,labels,isDraft,headRefName,baseRefName,createdAt,updatedAt,mergedAt,comments"
+                    "number,title,state,url,body,author,labels,isDraft,headRefName,baseRefName,headRefOid,createdAt,updatedAt,mergedAt,comments"
                 }
                 .to_owned(),
             );
@@ -663,15 +663,23 @@ fn project_repository(value: &Value) -> Value {
         "name": field_any(value, &["name"]),
         "owner": pointer_any(value, &["/owner/login"]),
         "description": field_any(value, &["description"]),
-        "url": field_any(value, &["url", "html_url"]),
+        "url": field_any(value, &["html_url", "url"]),
         "default_branch": pointer_any(value, &["/defaultBranchRef/name", "/default_branch"]),
         "private": value["isPrivate"] == true || value["private"] == true,
         "fork": value["isFork"] == true || value["fork"] == true,
-        "stars": value["stargazerCount"].as_u64().unwrap_or(0),
-        "visibility": field_any(value, &["visibility"]),
+        "stars": value["stargazerCount"].as_u64().or_else(|| value["stargazers_count"].as_u64()).unwrap_or(0),
+        "visibility": field_any(value, &["visibility"]).to_ascii_uppercase(),
         "pushed_at": field_any(value, &["pushedAt", "pushed_at"]),
-        "issues_enabled": value["hasIssuesEnabled"] != false,
+        "issues_enabled": value["hasIssuesEnabled"].as_bool().or_else(|| value["has_issues"].as_bool()).unwrap_or(true),
     })
+}
+
+/// REST supplies a count; `gh ... view --json comments` supplies the comments themselves.
+fn comment_count(value: &Value) -> u64 {
+    let comments = &value["comments"];
+    comments
+        .as_u64()
+        .unwrap_or_else(|| comments.as_array().map_or(0, Vec::len) as u64)
 }
 
 fn project_issue(value: &Value) -> Value {
@@ -688,29 +696,30 @@ fn project_issue(value: &Value) -> Value {
         "assignees": login_names(value, "assignees"),
         "created_at": field_any(value, &["createdAt", "created_at"]),
         "updated_at": field_any(value, &["updatedAt", "updated_at"]),
-        "comments": value["comments"].as_u64().unwrap_or(0),
+        "comments": comment_count(value),
     })
 }
 
 fn project_pull_request(value: &Value) -> Value {
     let (body, body_truncated) = clip_body(value);
+    let merged_at = field_any(value, &["mergedAt", "merged_at"]);
     json!({
         "number": value["number"].as_u64().unwrap_or(0),
         "title": field_any(value, &["title"]),
-        "state": field_any(value, &["state"]).to_ascii_lowercase(),
+        "state": if merged_at.is_empty() { field_any(value, &["state"]).to_ascii_lowercase() } else { "merged".to_owned() },
         "url": field_any(value, &["html_url", "url"]),
         "body": body,
         "body_truncated": body_truncated,
         "author": pointer_any(value, &["/author/login", "/user/login"]),
         "labels": label_names(value),
         "draft": value["draft"] == true || value["isDraft"] == true,
-        "head": pointer_any(value, &["/head/ref"]),
-        "head_sha": pointer_any(value, &["/head/sha", "/headRefOid"]),
-        "base": pointer_any(value, &["/base/ref"]),
+        "head": pointer_any(value, &["/headRefName", "/head/ref"]),
+        "head_sha": pointer_any(value, &["/headRefOid", "/head/sha"]),
+        "base": pointer_any(value, &["/baseRefName", "/base/ref"]),
         "created_at": field_any(value, &["createdAt", "created_at"]),
         "updated_at": field_any(value, &["updatedAt", "updated_at"]),
-        "merged_at": field_any(value, &["mergedAt", "merged_at"]),
-        "comments": value["comments"].as_u64().unwrap_or(0),
+        "merged_at": merged_at,
+        "comments": comment_count(value),
     })
 }
 
@@ -852,10 +861,7 @@ async fn write(
     match operation {
         "issue_create" | "pr_create" => {
             let mut result = json!({
-                "is_error": false,
-                "operation": operation,
                 "outcome": "succeeded",
-                "created": true,
                 "url": url,
                 "number": created_number,
             });
@@ -868,15 +874,18 @@ async fn write(
                     "pr_view"
                 };
                 match detail_read(program, cwd, view, number, repo, timeout).await {
-                    Ok(detail) => {
-                        if let Some(object) = result.as_object_mut() {
-                            object.insert("detail".into(), detail);
+                    Ok(detail) if view == "pr_view" => {
+                        let pr = &detail["pull_request"];
+                        for key in ["head", "base", "head_sha", "draft", "state"] {
+                            result[key] = pr[key].clone();
                         }
                     }
+                    Ok(detail) => result["state"] = detail["issue"]["state"].clone(),
                     Err(error) => {
-                        if let Some(object) = result.as_object_mut() {
-                            object.insert("detail_error".into(), json!(format!("{error:#}")));
-                        }
+                        result["created"] = json!(true);
+                        result["is_error"] = json!(false);
+                        result["operation"] = json!(operation);
+                        result["detail_error"] = json!(format!("{error:#}"));
                     }
                 }
             }
