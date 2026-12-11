@@ -561,6 +561,14 @@ impl Drop for ResponsesServer {
 }
 impl ResponsesServer {
     async fn start() -> Self {
+        Self::scripted(|step| match step {
+            1 => responses_tool_call("search-1", "ToolLoad", json!({"names":["brief"]})),
+            2 => responses_tool_call("summary-1", "brief", json!({"operation":"code_summary","code":"first\nsecond"})),
+            _ => responses_text(&format!("reply-{step}")),
+        }).await
+    }
+
+    async fn scripted(reply: fn(usize) -> String) -> Self {
         let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
         let seen = requests.clone();
         let app = Router::new().route(
@@ -576,11 +584,7 @@ impl ResponsesServer {
                         seen.push(body);
                         seen.len()
                     };
-                    let stream = match step {
-                        1 => responses_tool_call("search-1", "ToolLoad", json!({"names":["brief"]})),
-                        2 => responses_tool_call("summary-1", "brief", json!({"operation":"code_summary","code":"first\nsecond"})),
-                        _ => responses_text(&format!("reply-{step}")),
-                    };
+                    let stream = reply(step);
                     ([("content-type", "text/event-stream")], stream).into_response()
                 }
             }),
@@ -643,6 +647,10 @@ fn responses_tool_names(body: &Value) -> Vec<String> {
 /// The provider is declared in `config.json` because the `--base-url` override
 /// clears its built-in id, which the Responses transport needs.
 fn write_responses_provider(root: &Path, url: &str) {
+    write_responses_model(root, url, "fixture-model");
+}
+
+fn write_responses_model(root: &Path, url: &str, model: &str) {
     let paths = deepseek_code_core::runtime::RuntimePaths::new(root.join("data")).unwrap();
     std::fs::create_dir_all(&paths.data_dir).unwrap();
     let mut config = deepseek_code_core::config::AppConfig::default();
@@ -651,7 +659,7 @@ fn write_responses_provider(root: &Path, url: &str) {
             "id":"responses-fixture","name":"Responses fixture","provider_type":"openai",
             "api_key":"fixture-only","base_url":url,"enabled":true,"is_default":true,
             "settings":{"builtinId":"openai"},"supports_web_search":false,
-            "models":[{"id":"fixture-model","name":"fixture-model","enabled":true,"api":"openai-responses","supports_vision":false,"supports_tools":true,"supports_text":true,"supports_streaming":true}]
+            "models":[{"id":model,"name":model,"enabled":true,"api":"openai-responses","context_window":128000,"max_tokens":4096,"supports_vision":false,"supports_tools":true,"supports_text":true,"supports_streaming":true}]
         }))
         .unwrap(),
     );
@@ -3037,6 +3045,32 @@ async fn sdk_cli_resumes_a_searched_tool_in_the_responses_protocol() {
     assert!(names.contains(&"brief".to_owned()), "restored: {names:?}");
     drop(requests);
     assert!(client.finish().await.0.success());
+}
+
+#[tokio::test]
+async fn responses_toolscript_can_call_resident_apply_patch_without_loading_it() {
+    let root = tempfile::tempdir().unwrap();
+    let server = ResponsesServer::scripted(|step| match step {
+        1 => responses_tool_call("load", "ToolLoad", json!({"names":["ToolScript"]})),
+        2 => responses_tool_call("script", "ToolScript", json!({
+            "source":"return await tools.call('ApplyPatch', args);",
+            "args":{"patch":"*** Begin Patch\n*** Add File: nested.txt\n+from worker\n*** End Patch"}
+        })),
+        _ => responses_text("done"),
+    }).await;
+    write_responses_model(root.path(), &server.url, "gpt-4.1");
+    let mut client = Client::start_configured(root.path(), &[
+        "--provider", "responses-fixture", "--model", "gpt-4.1", "--permission-mode", "bypass",
+    ]);
+    client.send(user("Apply the patch from a script")).await;
+    let result = client.result().await;
+    assert_eq!(result["is_error"], false, "{result}");
+    assert!(client.finish().await.0.success());
+    let requests = server.requests.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    assert!(responses_tool_names(&requests[0]).iter().any(|n| n == "ApplyPatch"));
+    assert!(responses_tool_names(&requests[1]).iter().any(|n| n == "ToolScript"));
+    assert_eq!(std::fs::read(root.path().join("nested.txt")).unwrap(), b"from worker\n");
 }
 
 /// With both switches off the tool is neither discoverable nor callable.

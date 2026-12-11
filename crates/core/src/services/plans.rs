@@ -333,6 +333,9 @@ pub fn edit_document(
             "Plan patch must contain a single operation targeting the session plan file"
         );
         let target_key = match &parsed.operations[0] {
+            apply_patch::PatchOperation::Add { .. } if previous.is_some() => {
+                anyhow::bail!("Plan file already exists; use Update File")
+            }
             apply_patch::PatchOperation::Add { path, .. }
             | apply_patch::PatchOperation::Update { path, .. } => path.clone(),
             _ => anyhow::bail!("Plan file only supports Add File or Update File patches"),

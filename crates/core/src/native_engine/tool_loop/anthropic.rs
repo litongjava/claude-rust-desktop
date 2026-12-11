@@ -421,8 +421,8 @@ impl ToolLoopExecutor {
                                     let name = block
                                         .and_then(|b| b.get("name"))
                                         .and_then(|n| n.as_str())
-                                        .unwrap_or("")
-                                        .to_string();
+                                        .unwrap_or("");
+                                    let name = unqualified_tool_name(name).to_owned();
                                     let invocation = self.next_invocation_id();
                                     current_tool_use_id = Some(id.clone());
                                     current_tool_name = Some(name.clone());

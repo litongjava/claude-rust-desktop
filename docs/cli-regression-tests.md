@@ -531,6 +531,8 @@ cargo test --locked -p deepseek-code-cli --bin dcl -- monitor_events_are_queued_
 
 ### H. 提示词与工具配置
 
+`namespaced_direct_read_resolves_once_and_unknown_still_fails` 和 `namespaced_nested_read_uses_normal_permissions`：直接调用和脚本内的 `functions.Read` 都按 `Read` 分发，只移除一层前缀；拒绝规则按原工具名生效。
+
 并行工具计时：`cargo test --locked -p deepseek-code-core --lib parallel_tool`。Unix 用例 `parallel_tool_durations_measure_each_body` 对 OpenAI 与 Anthropic 各发一批只读调用：`Bash` 等一秒读取管道，随后列出的 `Read` 立即读取普通文件。核对执行耗时分别大于 900 ms、小于 300 ms，下一次模型请求的结果仍按调用顺序配对。
 
 同一过滤器下的 `serial_tool_durations_exclude_earlier_calls_on_both_protocols` 让两个协议各在一条响应里请求 `Bash`、`Write`、`ToolLoad`。`Write` 不可并发，三个调用依次执行；核对 `Bash` 超过 900 ms、后两项各小于 300 ms，文件内容与回送结果的顺序不变。
@@ -1066,7 +1068,13 @@ stream-json 宿主在一轮进行中发送的普通用户消息不再只等这�
 
 `cargo test --locked -p deepseek-code-core --lib web_fetch`：对本地 Responses 端点核对长页面摘要的首个请求：`gpt-6.2-astra` 使用 `low`，`gpt-5.4` 使用 `none`，`gpt-5.4-pro` 使用 `medium`，`gpt-4.1` 不发送 `reasoning`。已知模型不依赖进程内重试记录；未知模型仍覆盖拒绝 `none` 后降级、下一页不再探测的路径。
 
+`prompt::tests::missing_programs_line_uses_injected_path_and_omits_installed_tools` 用隔离的 PATH 验证环境提示；Linux 的 `tools_cli bash_missing_command_reminder_survives_resume_and_ignores_other_failures` 检查 brush/bash 的真实错误输出，同一会话恢复后不再重复提示，普通非零退出不提示安装。
+
+`prompt::tests::parallel_call_rule_lives_with_shell_batching_outside_static_cache_blocks` 检查独立调用在同一响应并行发出、依赖调用分开发出的规则只出现一次，和 shell 串联指引同处会话尾段，不改变四个静态缓存断点。
+
 ## ApplyPatch 补丁工具
+
+`both_full_replacement_forms_require_a_read_and_apply_as_one_update` 覆盖 Add 覆盖已有文件和相邻 Delete + Add：未读时整补丁拒绝，Read 仍读到原内容，重试只报告一次 update。
 
 `tools_cli apply_patch_tool::` 的非交互用例：先 `Read` 再修改 `.agents/skills/x/SKILL.md`。`--print --yolo` 写入成功且没有 `permission_denials`；`ask` / `accept-edits` 拒绝，指出具体路径与无人审批，文件不变。同一命令用 `ask --allowed-tools Read` 写普通文件时，才提示补丁调用不在本次免审批授权内。`--allowed-tools` 不是工具白名单。
 
@@ -1214,6 +1222,8 @@ cargo test --locked -j 2 -p deepseek-code-cli --test super_agent toolscript_hist
 范围：Linux 的普通前台 CLI 单个用户回合内两次模型工具轮次、OpenAI mock、真实 worker、SQLite 重开。未覆盖 Anthropic/Responses、Windows/macOS、Desktop 运行、真实提供商、Plan reset 后重新关联、后台父进程提前退出、J4 审批、J5 停止、J3b 损坏磁盘处理。旧的基础/桥接章节描述其当阶段的测试边界，当前模型入口的历史验收以本节为准。
 
 ### ToolScript 与 TaskGet 的按需加载回归
+
+- `sdk::responses_toolscript_can_call_resident_apply_patch_without_loading_it`：真实 CLI 与本地 Responses mock，只加载 ToolScript，不加载会话已常驻的 ApplyPatch。检查首请求的工具列表及独立 worker 实际写出的文件。
 
 - 保持 `services::customization::tests::only_core_tools_load_by_default_and_every_tool_stays_discoverable` 和 SDK `sdk_cli_requests_default_core_tools_and_loads_an_on_demand_one` 的默认列表断言；ToolScript 不在 CORE_TOOLS 中，仍可被 ToolLoad 发现。J3a 用例直接验证默认配置的加载与真实执行。
 - ToolScript 后台启动、前台等待超时和工具说明都提示先通过 ToolLoad 加载 TaskGet，再读取输出；TaskStop 仍可直接使用。

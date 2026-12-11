@@ -326,6 +326,7 @@ impl ToolLoopExecutor {
                 .map(|path| path.to_string_lossy().into_owned())
                 .unwrap_or_default(),
             loaded_tools: self.loaded_tools.iter().cloned().collect(),
+            edit_tool_profile: self.edit_tool_profile,
             reasoning: self.reasoning_mode.clone(),
             permission_mode: crate::services::session_permission_mode::name(mode).to_owned(),
             member_launch_rules: self
@@ -826,7 +827,16 @@ impl ToolLoopExecutor {
     ) -> (String, bool) {
         let mut value = match result {
             Ok(value) => value,
-            Err(error) => return (format!("Error: {}", error), true),
+            Err(error) => {
+                let error = error.to_string();
+                let mut output = format!("Error: {error}");
+                if tool_name == "Bash" {
+                    self.bash_coaching.append_missing_command_notice(
+                        &error, self.file_state.session.as_ref(), &mut output,
+                    );
+                }
+                return (output, true);
+            }
         };
         if tool_name == "Browser" {
             if let Value::String(text) = value {
