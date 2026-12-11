@@ -637,7 +637,7 @@ impl PermissionManager {
 
     fn broad_auto_grant(pattern: &str) -> bool {
         let name = pattern.split('(').next().unwrap_or(pattern);
-        matches!(name, "Bash" | "PowerShell" | "SSH" | "Agent" | "Task" | "team")
+        matches!(name, "Bash" | "PowerShell" | "Browser" | "SSH" | "Agent" | "Task" | "team")
             && (!pattern.contains('(') || pattern.contains('*'))
     }
 
@@ -935,9 +935,9 @@ impl PermissionManager {
             && super::web_fetch::requires_local_approval(
                 context.tool_input["url"].as_str().unwrap_or_default(),
             );
-        // Plaintext requests still enforce explicit policy before any network I/O.
-        let http_fetch = Self::http_fetch_url(context).is_some();
-        if mode == PermissionMode::BypassPermissions && full_access && !http_fetch {
+        // Plaintext fetches and browser control still honor explicit policy before network I/O.
+        let enforce_network_rules = Self::http_fetch_url(context).is_some() || context.tool_name == "Browser";
+        if mode == PermissionMode::BypassPermissions && full_access && !enforce_network_rules {
             return decision(PermissionResult::Granted, Mode);
         }
         let auto = mode == PermissionMode::Auto;
@@ -1017,7 +1017,7 @@ impl PermissionManager {
                 ToolSetting,
             );
         }
-        if http_fetch || (launch_restrictions && mode == PermissionMode::BypassPermissions) {
+        if enforce_network_rules || (launch_restrictions && mode == PermissionMode::BypassPermissions) {
             if actions.contains(&PermissionAction::Confirm) {
                 return decision(self.request_confirmation(context), ExplicitRule);
             }
@@ -2207,6 +2207,18 @@ mod policy_tests {
             assert!(!decision.classifier_eligible);
             assert!(matches!(decision.result, PermissionResult::RequiresConfirmation(_)));
         }
+    }
+
+    #[test]
+    fn browser_keeps_network_rules_and_plan_boundary() {
+        let call = context("Browser");
+        let mode = PermissionMode::BypassPermissions;
+        let manager = manager(mode);
+        let plan = manager.static_decision(&call, PermissionMode::PlanMode, false, false, false, false, &|| true);
+        assert!(matches!(plan.result, PermissionResult::Denied(_)));
+        manager.set_session_rules("session", [("Browser".into(), PermissionAction::Deny)].into());
+        let full_access = manager.static_decision(&call, mode, false, false, true, false, &|| true);
+        assert!(matches!(full_access.result, PermissionResult::Denied(_)));
     }
 
     #[test]

@@ -498,6 +498,17 @@ impl Customization {
                         || self.loading("ToolLoad").enabled)))
     }
 
+    /// Runtime default only; never persist health as a user preference.
+    pub(crate) fn with_browser_available(mut self, available: bool) -> Self {
+        if available && !self.is_disabled("Browser") {
+            self.tool_loading.entry("Browser".into()).or_insert(ToolLoading {
+                enabled: true,
+                on_demand: true,
+            });
+        }
+        self
+    }
+
     pub fn custom_tool(&self, name: &str) -> Option<&CustomTool> {
         self.custom_tools.iter().find(|tool| tool.enabled && tool.name == name)
     }

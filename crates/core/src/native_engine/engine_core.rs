@@ -1421,7 +1421,18 @@ impl QueryEngine {
             Some(&workspace),
         );
         let customization = crate::services::customization::load(&plugin_context.paths.data_dir)?
-            .with_mode(&mode)
+            .with_mode(&mode);
+        let browser = if !replay
+            && customization.loading("Browser").on_demand
+            && !customization.tool_loading.contains_key("Browser")
+            && !customization.is_disabled("Browser")
+        {
+            crate::tools::browser::Backend::probe().await
+        } else {
+            None
+        };
+        let customization = customization
+            .with_browser_available(browser.is_some())
             .with_edit_profile(edit_tool_profile);
         let memory = match crate::services::memory_files::config(&plugin_context) {
             Ok(config) => config,
@@ -2226,6 +2237,7 @@ impl QueryEngine {
         .with_read_only_shell(agent.as_ref().is_some_and(|d| d.read_only_shell))
         .with_prompt_profile(prompt_profile)
         .with_edit_tool_profile(edit_tool_profile)
+        .with_browser(browser)
         .with_session_reminders(context_reminders)
         .with_turn_context(turn_context)
         .with_bundled_resources(self.bundled_resources.clone())

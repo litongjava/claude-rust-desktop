@@ -737,7 +737,8 @@ impl ToolLoopExecutor {
             },
             None => Default::default(),
         };
-        Ok(base.with_edit_profile(self.edit_tool_profile))
+        Ok(base.with_browser_available(self.browser.is_some())
+            .with_edit_profile(self.edit_tool_profile))
     }
 
     /// Every built-in tool this environment can offer, before the loading

@@ -461,6 +461,18 @@ impl ToolLoopExecutor {
         cwd: &str,
         approved: bool,
     ) -> Result<Value> {
+        if tool_name == "Browser" {
+            let root = self.search_config_path.as_deref()
+                .and_then(crate::data_layout::data_root_of)
+                .ok_or_else(|| anyhow!("Browser requires a runtime data directory"))?;
+            let session = self.conv_id.as_deref()
+                .ok_or_else(|| anyhow!("Browser requires a session"))?;
+            let backend = match &self.browser {
+                Some(backend) => backend.clone(),
+                None => crate::tools::browser::Backend::discover()?,
+            };
+            return Box::pin(backend.execute(root, session, tool_input)).await.map(Value::String);
+        }
         if tool_name == "DeepSeekCode" {
             if let Some(parent) = self.conv_id.as_deref() {
                 let root = self

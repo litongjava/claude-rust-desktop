@@ -12,6 +12,7 @@ use tokio::sync::RwLock;
 
 pub(crate) mod base64_collapse;
 pub(crate) mod bash_spill;
+pub(crate) mod browser;
 pub(crate) mod brush_mcp;
 pub mod brush_shell;
 pub(crate) mod database;
@@ -395,6 +396,7 @@ pub fn get_tool_definitions() -> Vec<ToolDefinition> {
     ];
 
     defs.extend(cua_repl::definitions());
+    defs.push(browser::definition());
     defs.push(ToolDefinition {
         summary: Some("Legacy global-coordinate mouse/keyboard input and full-screen screenshots (prefer cua_js / ToolLoad computer_use for Accessibility computer use)".into()),
         name: "computer_control".to_string(),
@@ -505,6 +507,7 @@ macro_rules! tool_dispatch {
             "AskUserQuestion" => tool_ask_user_question($input),
             "cua_js" => sync_runtime::run(cua_repl::execute_cua_js($input)),
             "cua_js_reset" => sync_runtime::run(cua_repl::execute_cua_js_reset($input)),
+            "Browser" => Err(anyhow!("Browser requires a session-bound executor")),
             "computer_control" => tool_computer_control($input),
             _ if $name.is_empty() => Ok(serde_json::json!({
                 "error": "Tool call has no name; the model returned an incomplete tool call"
