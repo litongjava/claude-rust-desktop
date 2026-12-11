@@ -11,6 +11,8 @@ use tower::ServiceExt;
 
 #[path = "accounts/knowledge.rs"]
 mod knowledge;
+#[path = "accounts/peripheral.rs"]
+mod peripheral;
 #[path = "accounts/scheduled_tasks.rs"]
 mod scheduled_tasks;
 
