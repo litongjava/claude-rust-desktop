@@ -834,6 +834,7 @@ impl ToolLoopExecutor {
 
                 for idx in &indices {
                     let (raw_id, name, args_str) = &openai_tool_args[idx];
+                    let name = unqualified_tool_name(name);
                     let provider_id = canonical_provider_id(
                         raw_id,
                         &mut response_tool_ids,
@@ -849,7 +850,7 @@ impl ToolLoopExecutor {
                         .event_tx
                         .send(EngineEvent::ToolUseStart {
                             tool_use_id: invocation.clone(),
-                            tool_name: name.clone(),
+                            tool_name: name.to_owned(),
                             tool_input: input.clone(),
                             text_before: full_text.clone(),
                             display_title: self.task_display_title(name, &input).await,
@@ -873,7 +874,7 @@ impl ToolLoopExecutor {
                             id: provider_id.clone(),
                             call_type: "function".to_string(),
                             function: crate::native_engine::openai_client::FunctionCall {
-                                name: name.clone(),
+                                name: name.to_owned(),
                                 arguments: args_str.clone(),
                             },
                         },
@@ -882,7 +883,7 @@ impl ToolLoopExecutor {
                     pending_tool_calls.push(PendingToolCall {
                         provider_id,
                         id: invocation,
-                        name: name.clone(),
+                        name: name.to_owned(),
                         input,
                         concurrent,
                     });

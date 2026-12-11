@@ -531,6 +531,8 @@ cargo test --locked -p deepseek-code-cli --bin dcl -- monitor_events_are_queued_
 
 ### H. 提示词与工具配置
 
+`namespaced_direct_read_resolves_once_and_unknown_still_fails` 和 `namespaced_nested_read_uses_normal_permissions`：直接调用和脚本内的 `functions.Read` 都按 `Read` 分发，只移除一层前缀；拒绝规则按原工具名生效。
+
 并行工具计时：`cargo test --locked -p deepseek-code-core --lib parallel_tool`。Unix 用例 `parallel_tool_durations_measure_each_body` 对 OpenAI 与 Anthropic 各发一批只读调用：`Bash` 等一秒读取管道，随后列出的 `Read` 立即读取普通文件。核对执行耗时分别大于 900 ms、小于 300 ms，下一次模型请求的结果仍按调用顺序配对。
 
 在数据目录写 `customization.json` 后，用 `dcl -p` 验证：

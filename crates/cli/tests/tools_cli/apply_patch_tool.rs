@@ -248,6 +248,18 @@ fn write_mixed_tree(workspace: &Path) {
 }
 
 #[tokio::test]
+async fn namespaced_direct_read_resolves_once_and_unknown_still_fails() {
+    let args = json!({"file_path":"a.txt"});
+    let env = start(vec![("functions.Read", args.clone()), ("functions.functions.Read", args)]).await;
+    std::fs::write(env.workspace.join("a.txt"), "direct sentinel").unwrap();
+    let output = run(&env, "read the file", &["bypass"]).await;
+    assert!(output.status.success());
+    let requests = env.fixture.requests.lock().unwrap();
+    assert!(last_tool_output(&requests[1]).unwrap().contains("direct sentinel"));
+    assert!(last_tool_output(&requests[2]).unwrap().contains("Unknown tool: functions.Read"));
+}
+
+#[tokio::test]
 async fn unread_patch_tells_the_model_to_read_the_file_before_retrying() {
     let patch = json!({"patch": "*** Begin Patch\n*** Update File: edit.txt\n@@\n-old\n+new\n*** End Patch"});
     let env = start(vec![

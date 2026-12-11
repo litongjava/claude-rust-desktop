@@ -189,6 +189,12 @@ struct InFlightWindow {
 }
 
 type MessageAdditions = (Vec<String>, Vec<String>);
+
+/// Strip the wire namespace once, before loading, hooks or permission checks.
+fn unqualified_tool_name(name: &str) -> &str {
+    name.strip_prefix("functions.").unwrap_or(name)
+}
+
 type WireRowEncoder<M> = fn(&ToolLoopExecutor, &[Value], &[MessageAdditions]) -> Result<Vec<M>>;
 
 struct RenderedHistory<M> {
