@@ -250,6 +250,52 @@ async fn sdk_toolscript_approval_allow_and_deny_keep_input_and_history() {
 }
 
 #[tokio::test]
+async fn sdk_resident_browser_reaches_toolscript_worker() {
+    let root = tempfile::tempdir().unwrap();
+    let dsb = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", dsb.local_addr().unwrap());
+    let commands = Arc::new(Mutex::new(Vec::new()));
+    let requests = commands.clone();
+    let app = Router::new()
+        .route("/playwright/health", axum::routing::get(|| async {
+            Json(json!({"ok":true,"data":{"name":"playwright-server"}}))
+        }))
+        .route("/playwright/command", post(move |Json(body): Json<Value>| {
+            requests.lock().unwrap().push(body.clone());
+            async move {
+                let data = if body["method"] == "get_url" {
+                    json!({"url":"about:blank"})
+                } else {
+                    json!({"title":"ready"})
+                };
+                Json(json!({"ok":true,"data":data}))
+            }
+        }));
+    let mock = tokio::spawn(async move { axum::serve(dsb, app).await.unwrap() });
+    let server = ScriptServer::start(root.path(), r#"
+        const page = await tools.call('Browser',{method:'get_url',task_id:73});
+        if (!page.includes('about:blank')) return {ready:false};
+        const title = await tools.call('Browser',{method:'get_title'});
+        return {ready:title.includes('title: ready')};
+    "#, false).await;
+    let mut client = Client::launch_with_browser(root.path(), None,
+        &["--provider", "fixture", "--model", "fixture-model", "--permission-mode", "bypass"],
+        None, false, &endpoint);
+    client.send(user("run the script")).await;
+    assert_eq!(client.result().await["is_error"], false);
+    assert!(client.finish().await.0.success());
+    let result: Value = serde_json::from_slice(&std::fs::read(jobs(root.path())[0].join("result.json")).unwrap()).unwrap();
+    assert_eq!(result["value"], json!({"ready":true}), "{result}");
+    let requests = server.fixture.requests.lock().unwrap();
+    assert!(request_tool_names(&requests[0], false).contains(&"Browser".to_owned()));
+    let commands = commands.lock().unwrap();
+    assert_eq!(commands.len(), 2);
+    assert_eq!((&commands[0]["method"], &commands[1]["method"]), (&json!("get_url"), &json!("get_title")));
+    assert!(commands.iter().all(|c| c["id"] == "73"));
+    mock.abort();
+}
+
+#[tokio::test]
 async fn sdk_toolscript_each_call_requires_its_own_approval() {
     let root = tempfile::tempdir().unwrap();
     let source = r#"const results=[]; for (const file_path of ["one.txt","two.txt"]) { try { await tools.call("Write",{file_path,content:"each"}); results.push("ok"); } catch(e) { results.push(e.code); } } return results;"#;

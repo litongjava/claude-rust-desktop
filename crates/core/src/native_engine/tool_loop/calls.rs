@@ -787,6 +787,11 @@ impl ToolLoopExecutor {
             Ok(value) => value,
             Err(error) => return (format!("Error: {}", error), true),
         };
+        if tool_name == "Browser" {
+            if let Value::String(text) = value {
+                return (text, false);
+            }
+        }
         if matches!(
             tool_name,
             "Read" | "Edit" | "Write" | "MultiEdit" | "NotebookEdit"

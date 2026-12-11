@@ -344,6 +344,30 @@ async fn repeated_calls_and_replayed_events_keep_distinct_rows() {
 }
 
 #[tokio::test]
+async fn browser_branch_and_denied_call_share_normal_dispatch() {
+    crate::config::OrchestrationConfig::init_global().unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let (backend, calls) = crate::tools::browser::tests::mock().await;
+    let mut h = harness(temp.path(), PermissionMode::BypassPermissions);
+    assert!(!h.executor.customization().unwrap().loading("Browser").enabled);
+    h.executor = h.executor.with_browser(Some(backend));
+    assert!(h.executor.customization().unwrap().loading("Browser").enabled);
+    let script = r#"
+        const url = await tools.call('Browser', {method:'get_url', task_id:72});
+        if (!url.includes('about:blank')) return {blank:false};
+        const title = await tools.call('Browser', {method:'get_title'});
+        return {blank:true, fixture:title.includes('title: Fixture')};
+    "#;
+    let result = run(&mut h, script, Value::Null, "branch").await.unwrap();
+    assert_eq!(result.value, json!({"blank":true,"fixture":true}));
+    assert_eq!(result.calls_succeeded, 2);
+    h.manager.set_session_rules("toolscript-fixture", [("Browser".into(), crate::permissions::rules::PermissionAction::Deny)].into());
+    let denied = run(&mut h, "try {await tools.call('Browser',{method:'close'});return 'ran'} catch(e){return e.code}", Value::Null, "denied").await.unwrap();
+    assert_eq!(denied.value, "permission_denied");
+    assert_eq!(calls.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
 async fn plan_mode_denies_edit_without_a_file_effect() {
     crate::config::OrchestrationConfig::init_global().unwrap();
     let temp = tempfile::tempdir().unwrap();
