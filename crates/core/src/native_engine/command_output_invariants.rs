@@ -39,6 +39,96 @@ fn render_capture(
 }
 
 #[test]
+fn bash_build_progress_keeps_three_suites_diagnostics_and_full_spill() {
+    use std::fmt::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let mut log = String::new();
+    for suite in 1..=3 {
+        for i in 0..212 {
+            writeln!(log, "   Compiling thiserror-{i} v1.0.{suite}").unwrap();
+        }
+        writeln!(
+            log,
+            "warning: unused import in suite {suite}\n  --> src/lib.rs:1:5\n   |\n 1 | use helper;"
+        )
+        .unwrap();
+        writeln!(log, "\nrunning {suite}00 tests").unwrap();
+        for i in 0..suite * 100 {
+            writeln!(log, "test integration::case_{i} ... ok").unwrap();
+        }
+        writeln!(
+            log,
+            "test result: ok. {suite}00 passed; 0 failed; 0 ignored"
+        )
+        .unwrap();
+    }
+    log.push_str("final command output\n");
+    let (view, off) = render_capture(dir.path(), [log.as_bytes(), b""], 100_000, 100_000, 0);
+    assert!(off.contains("   Compiling thiserror-0"));
+    assert!(!view.contains("Compiling thiserror"));
+    assert!(view.contains("[... 212 cargo \"Compiling\" lines omitted ...]"));
+    for suite in 1..=3 {
+        assert!(view.contains(&format!("running {suite}00 tests")));
+        assert!(view.contains(&format!(
+            "test result: ok. {suite}00 passed; 0 failed; 0 ignored"
+        )));
+        assert!(view.contains(&format!(
+            "warning: unused import in suite {suite}\n  --> src/lib.rs:1:5\n   |\n 1 | use helper;"
+        )));
+    }
+    assert!(view.contains("final command output") && view.len() <= MODEL_TOOL_OUTPUT_BYTES);
+    let saved = view
+        .lines()
+        .find(|s| s.starts_with("Saved tool result"))
+        .unwrap()
+        .split_once("): ")
+        .unwrap()
+        .1;
+    assert_eq!(std::fs::read_to_string(saved).unwrap(), log);
+}
+
+#[test]
+fn bash_build_progress_capture_gap_keeps_hidden_result_and_real_error_line_numbers() {
+    let dir = tempfile::tempdir().unwrap();
+    let compile: String = (0..500)
+        .map(|i| format!("   Compiling thiserror-{i} v1.0.0\n"))
+        .collect();
+    let log = format!("{compile}test result: ok. 14 passed; 0 failed\nnpm http fetch GET 200 https://registry.npmjs.org/error-stack\rerror: real failure\n{compile}failed tail\n");
+    let (view, _) = render_capture(dir.path(), [log.as_bytes(), b""], 4096, 3000, 1);
+    assert!(view.contains("stdout L501 | \"test result: ok. 14 passed; 0 failed\""));
+    assert!(view.contains("stdout L502 | \"error: real failure\""));
+    assert!(!view.contains("Compiling thiserror") && view.contains("failed tail"));
+}
+
+#[test]
+fn bash_build_progress_npm_fetch_and_terminal_updates_leave_errors_literal() {
+    let dir = tempfile::tempdir().unwrap();
+    let fetch = "npm http fetch GET 200 https://registry.npmjs.org/error-stack 33ms (cache miss)\n";
+    let log = format!("{}\x1b[2K⠋\r⠙\r\n[###---] 3/6\nProgress: resolved 8, reused 1, downloaded 2, added 0\nnpm http fetch GET 404 https://registry.npmjs.org/missing\nnpm ERR! install failed\n", fetch.repeat(200));
+    let (view, _) = render_capture(dir.path(), [b"", log.as_bytes()], 100_000, 100_000, 1);
+    assert!(view.contains("200 npm \"http fetch\" lines omitted"));
+    assert!(view.contains("3 package manager \"progress\" lines omitted"));
+    assert!(!view.contains("error-stack") && !view.contains("Progress: resolved"));
+    assert!(view.contains("npm http fetch GET 404") && view.contains("npm ERR! install failed"));
+}
+
+#[test]
+fn bash_build_progress_leaves_short_and_unrelated_output_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    for log in [
+        "   Checking demo v1.2.3\n".into(),
+        "Checking the error report\nCompiling notes for release\n| ordinary table |\n".repeat(200),
+    ] {
+        let (view, off) = render_capture(dir.path(), [log.as_bytes(), b""], 100_000, 100_000, 0);
+        assert_eq!(
+            view.split_once("\n\nOmitted output:")
+                .map_or(view.as_str(), |v| v.0),
+            off
+        );
+    }
+}
+
+#[test]
 fn reviewer_libtest_examples_keep_authentic_output_and_withhold_competing_totals() {
     let temp = tempfile::tempdir().unwrap();
     let captures: std::collections::BTreeMap<String, String> =

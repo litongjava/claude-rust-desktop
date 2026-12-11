@@ -1,6 +1,8 @@
-//! Bounded, literal source excerpts. No command or reporter grammar.
+//! Bounded, literal source excerpts from the command's pipes.
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
+
+pub(crate) mod build_progress;
 
 pub(crate) const MAX_NOTABLE: usize = 5;
 const QUOTE_BYTES: usize = 112;
@@ -21,6 +23,9 @@ pub(crate) struct Line {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(crate) struct Lines {
     pub notable: Vec<Line>,
+    // A tool-level cut may discard an entire libtest footer before the model cut.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub test_results: Vec<Line>,
 }
 
 fn blank(c: char) -> bool {
@@ -29,6 +34,16 @@ fn blank(c: char) -> bool {
 
 impl Lines {
     pub fn observe(&mut self, number: usize, raw: &str) {
+        let text = raw.trim();
+        if self.test_results.len() < MAX_NOTABLE
+            && text.starts_with("test result: ")
+            && text.len() <= 256
+        {
+            self.test_results.push(Line {
+                number,
+                text: text.to_owned(),
+            });
+        }
         self.observe_if(number, raw, |_| true);
     }
 
@@ -41,8 +56,15 @@ impl Lines {
         {
             return;
         }
-        let text = raw.trim_matches(blank);
-        if let Some(marker) = MARKERS.find(text) {
+        // CR redraws share a source line number. Skip the fetch/spinner, not a
+        // real diagnostic printed over it before the terminating newline.
+        for text in raw.split('\r').map(|part| part.trim_matches(blank)) {
+            let Some(marker) = MARKERS.find(text) else {
+                continue;
+            };
+            if build_progress::kind(text).is_some() {
+                continue;
+            }
             let start = prefix(text);
             let quote = if marker.end() <= start.len() {
                 start
@@ -55,6 +77,7 @@ impl Lines {
                     text: quote.to_owned(),
                 });
             }
+            return;
         }
     }
 }

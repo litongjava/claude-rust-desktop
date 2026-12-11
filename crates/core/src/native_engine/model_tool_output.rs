@@ -380,18 +380,19 @@ fn visit_history_outputs(
 }
 
 pub(super) fn render(name: &str, output: &str, body_budget: Option<usize>) -> String {
-    render_with_spans(name, output, body_budget, &mut [None, None])
+    render_with_spans(name, output, body_budget, false, &mut [None, None])
 }
 
 struct BodySpan {
     start: usize,
-    ranges: PreviewRanges,
+    ranges: command_output_summary::SourceSpans,
 }
 
 fn render_with_spans(
     name: &str,
     output: &str,
     body_budget: Option<usize>,
+    build: bool,
     spans: &mut [Option<BodySpan>; 2],
 ) -> String {
     // ToolLoad's structured result (loaded names, schemas) is kept for the
@@ -665,7 +666,12 @@ fn render_with_spans(
             if let Some(Value::String(text)) = fields.remove(key) {
                 if !text.is_empty() {
                     let budget = body_budget.map_or(text.len(), |budget| budget / streams);
-                    let (text, ranges) = preview_with_ranges(&text, budget);
+                    let (text, ranges) = if build {
+                        command_output_summary::build_body(&text, budget)
+                    } else {
+                        let (view, ranges) = preview_with_ranges(&text, budget);
+                        (view, ranges.parts().into())
+                    };
                     span_parts.push((index, label.len() + 2, ranges));
                     bodies.push(format!("{label}:\n{text}"));
                 }
@@ -1407,39 +1413,45 @@ fn command_preview_with_room(
         _ => None,
     };
     let cleaned = render(name, raw, None);
-    let mut spans = [None, None];
-    let draft = if shell_like && root.is_some() {
-        render_with_spans(name, raw, Some(LONG_COMMAND_OUTPUT_BYTES), &mut spans)
-    } else {
-        if shell_like {
-            render_with_spans(name, raw, None, &mut spans);
-        }
-        cleaned.clone()
-    };
     let saved_note = saved_bash_note(root, metadata);
-    let retain = |limit: usize| match (root, &saved_note) {
-        (_, Some(note)) => {
-            let (text, ranges) = preview_with_ranges(&draft, limit.saturating_sub(note.len()));
-            (format!("{text}{note}"), Some(ranges))
-        }
-        (Some(root), None) => retain_tool_output_with_ranges(root, &cleaned, &draft, limit),
-        (None, None) => (draft.clone(), Some(PreviewRanges::whole(draft.len()))),
+    let retain = |build: bool| {
+        let limit = MODEL_TOOL_OUTPUT_BYTES - reserved;
+        let mut spans = [None, None];
+        let draft = if shell_like {
+            render_with_spans(
+                name,
+                raw,
+                root.map(|_| LONG_COMMAND_OUTPUT_BYTES),
+                build,
+                &mut spans,
+            )
+        } else {
+            cleaned.clone()
+        };
+        let (view, retained) = match (root, &saved_note) {
+            (_, Some(note)) => {
+                let (text, ranges) = preview_with_ranges(&draft, limit.saturating_sub(note.len()));
+                (format!("{text}{note}"), Some(ranges))
+            }
+            (Some(root), None) => retain_tool_output_with_ranges(root, &cleaned, &draft, limit),
+            (None, None) => (draft.clone(), Some(PreviewRanges::whole(draft.len()))),
+        };
+        (view, retained, spans)
     };
-    let (mut base, retained) = retain(MODEL_TOOL_OUTPUT_BYTES - reserved);
     if !enabled {
-        return base;
+        return retain(false).0;
     }
     let task = matches!(name, "TaskGet" | "TaskOutput");
     let json = raw.strip_prefix("Error: ").unwrap_or(raw);
     let mut input = serde_json::Deserializer::from_str(json).into_iter::<Value>();
     let Some(Ok(value @ Value::Object(_))) = input.next() else {
-        return base;
+        return retain(false).0;
     };
     if task && value["metadata"]["interaction"] == "pty" {
-        return base;
+        return retain(false).0;
     }
     if !shell_like && value.get("model_output_summary").is_some() {
-        return base;
+        return retain(false).0;
     }
     let json_end = raw.len() - json.len() + input.byte_offset();
     // TaskGet renders managed-shell result strings as stdout, which can itself
@@ -1583,14 +1595,21 @@ fn command_preview_with_room(
         })
     });
     if !crate::performance::command_output::qualifies(bytes) {
-        return base;
+        return retain(false).0;
     }
 
+    use crate::performance::command_lines::build_progress::{kind, records};
+    let build = name == "Bash"
+        && root.is_some()
+        && streams
+            .iter()
+            .any(|(_, s)| records(s.text).any(|r| kind(r).is_some()));
+    let (mut base, retained, mut spans) = retain(build);
     let json_result = !shell_like && base == raw && base.len() <= MODEL_TOOL_OUTPUT_BYTES;
     let outer = retained.unwrap_or_else(|| {
         if shell_like {
             // Without a spill, the retained result is the full cleaned output.
-            render_with_spans(name, raw, None, &mut spans);
+            render_with_spans(name, raw, None, false, &mut spans);
         }
         PreviewRanges::whole(cleaned.len())
     });
@@ -1673,7 +1692,7 @@ fn command_preview_with_room(
             && !base.contains(&format!(r#""duration_ms":{ms}"#))
             && !base.contains(&format!("duration_ms: {ms}"))
     });
-    let summary = command_output_summary::summarize(&streams, duration_ms, &base);
+    let summary = command_output_summary::summarize(&streams, duration_ms, &base, build);
     if summary.is_empty() {
         return base;
     }
@@ -1823,7 +1842,7 @@ fn visible_ranges(
     outer: &PreviewRanges,
 ) -> Vec<Range<usize>> {
     let mut visible = Vec::new();
-    for (inner, offset) in span.ranges.parts() {
+    for (inner, offset) in &span.ranges {
         let start = span.start + offset;
         for (kept, _) in outer.parts() {
             for source in sources {

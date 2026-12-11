@@ -3,6 +3,109 @@ use crate::performance::command_lines::{Line, Lines, MAX_NOTABLE};
 use crate::performance::command_output::{shown_extent, ByteLines, ReplacementWidths};
 use std::{fmt::Write as _, ops::Range};
 
+use crate::performance::command_lines::build_progress::{kind, plain, records};
+pub(super) type SourceSpans = Vec<(Range<usize>, usize)>;
+
+/// Fold before either byte cut. Only verbatim pieces have source coordinates;
+/// notices must not count as visible bytes or shift the omitted-line index.
+pub(super) fn build_body(text: &str, budget: usize) -> (String, SourceSpans) {
+    let mut folded = String::new();
+    let mut source = SourceSpans::new();
+    let mut important = Vec::new();
+    let mut rows = records(text).map(|row| (row, kind(row))).peekable();
+    let mut diagnostic = false;
+    while let Some((row, progress)) = rows.next() {
+        if let Some((tool, verb)) = progress {
+            let mut count = 1;
+            while rows.next_if(|(_, next)| *next == progress).is_some() {
+                count += 1;
+            }
+            let plural = if count == 1 { "line" } else { "lines" };
+            let _ = writeln!(
+                folded,
+                "[... {count} {tool} \"{verb}\" {plural} omitted ...]"
+            );
+            diagnostic = false;
+            continue;
+        }
+        let offset = row.as_ptr() as usize - text.as_ptr() as usize;
+        let start = folded.len();
+        if let Some((previous, _)) = source.last_mut().filter(|(r, _)| r.end == offset) {
+            previous.end += row.len();
+        } else {
+            source.push((offset..offset + row.len(), start));
+        }
+        folded.push_str(row);
+        let line = plain(row);
+        let line = line.trim();
+        diagnostic = line.starts_with("warning:")
+            || line.starts_with("error:")
+            || line.starts_with("error[")
+            || line.starts_with("warning[")
+            || line.starts_with("npm ERR!")
+            || line.starts_with("npm error")
+            || line == "failures:"
+            || line.contains("panicked at")
+            || line.starts_with("assertion `")
+            || diagnostic
+                && !line.is_empty()
+                && (row.starts_with(char::is_whitespace) || line.contains(" |"));
+        let status = line.starts_with("test result:")
+            || line.starts_with("running ")
+                && (line.ends_with(" tests") || line.ends_with(" test"))
+            || line.contains("FAILED")
+            || line.contains("panicked at")
+            || line == "failures:";
+        if status || diagnostic {
+            important.push((status, start..folded.len()));
+        }
+    }
+    if folded.len() <= budget {
+        return (folded, source);
+    }
+
+    // Reserve at most half for literal results and diagnostics; always keep both edges.
+    const GAP: &str = "\n[...]\n";
+    let mut reserved = 0;
+    let mut kept = Vec::new();
+    for priority in [true, false] {
+        for (_, range) in important.iter().filter(|(status, _)| *status == priority) {
+            let cost = range.len() + GAP.len();
+            if reserved + cost <= budget / 2 {
+                reserved += cost;
+                kept.push(range.clone());
+            }
+        }
+    }
+    let (_, edges) = crate::performance::preview_with_ranges(&folded, budget - reserved);
+    kept.extend([edges.head, edges.tail]);
+    kept.sort_unstable_by_key(|r| r.start);
+    let mut view = String::new();
+    let mut spans = SourceSpans::new();
+    let mut end = 0;
+    for range in kept {
+        let start = range.start.max(end);
+        if start >= range.end {
+            continue;
+        }
+        if start > end {
+            view.push_str(GAP);
+        }
+        let first = source.partition_point(|(r, at)| at + r.len() <= start);
+        for (r, at) in source[first..].iter().take_while(|(_, at)| *at < range.end) {
+            let from = start.max(*at);
+            let to = range.end.min(at + r.len());
+            spans.push((
+                r.start + (from - at)..r.start + (to - at),
+                view.len() + (from - start),
+            ));
+        }
+        view.push_str(&folded[start..range.end]);
+        end = range.end;
+    }
+    (view, spans)
+}
+
 #[derive(Default)]
 pub(super) struct Stream<'a> {
     pub text: &'a str,
@@ -22,6 +125,7 @@ pub(super) fn summarize(
     streams: &[(&str, Stream<'_>); 2],
     duration_ms: Option<u64>,
     preview: &str,
+    build: bool,
 ) -> String {
     let mut summary = String::new();
     let mut notable: Vec<(&str, &str, Line)> = Vec::new();
@@ -77,6 +181,18 @@ pub(super) fn summarize(
                     .any(|(_, s)| s.visible.iter().any(|r| s.text[r.clone()].contains(text)))
         };
         if let Some(saved) = &stream.excerpts {
+            if build {
+                for line in &saved.test_results {
+                    if !visible_text(&line.text)
+                        && !missing.notable.iter().any(|l| l.text == line.text)
+                    {
+                        missing.notable.push(line.clone());
+                        if missing.notable.len() == MAX_NOTABLE {
+                            break;
+                        }
+                    }
+                }
+            }
             for line in &saved.notable {
                 if !visible_text(&line.text) {
                     missing.observe(line.number, &line.text);
