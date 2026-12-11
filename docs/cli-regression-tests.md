@@ -50,6 +50,8 @@ Windows 调试构建需要较大的栈：工具调用会嵌套很深的 future�
 
 ## 已知失败
 
+压缩请求头重建：在可达的 dsb 宿主上运行 core 的 `--test compaction -- compaction_cache_prefix:: compaction_history:: cross_model_native_compaction::`。比较真实发给本地模拟提供商的请求：无快照时摘要也须使用普通轮次的 Browser 工具定义，跨模型重压缩后的 token 数须与后续请求保留的前缀一致。
+
 Windows 上，`tools::linux_env::tests::unpack_copies_hard_links_keeps_symlinks_and_skips_devices` 的 `read_link` 断言失败：根文件系统解包只在 Unix 创建符号链接，该测试却在所有平台检查链接。2026-11-06 合并检查从合并前的 `main` 提取原始模块，单独编译并重跑同一测试，复现相同的文件不存在错误。记录位于相邻开发支持目录的 `merge-desktop-main-20261106/core-baseline-test.log`。
 
 测试进程会继承执行它的宿主会话环境。`DEEPSEEK_CODE_DATA_DIR` 会让独立进程用例写到宿主的数据目录，运行前先清除。

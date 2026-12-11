@@ -1422,8 +1422,9 @@ impl QueryEngine {
         );
         let customization = crate::services::customization::load(&plugin_context.paths.data_dir)?
             .with_mode(&mode);
-        let browser = if !replay
-            && customization.loading("Browser").on_demand
+        // Without a saved request header, summary replay reconstructs the
+        // normal tool catalog. The health probe does not start a browser task.
+        let browser = if customization.loading("Browser").on_demand
             && !customization.tool_loading.contains_key("Browser")
             && !customization.is_disabled("Browser")
         {

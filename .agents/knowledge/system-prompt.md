@@ -3,7 +3,7 @@ name: system-prompt
 description: 修改系统提示词、首条消息的提醒顺序或 Anthropic 缓存边界时读。
 paths: crates/core/src/prompt/**, crates/core/src/native_engine/engine_core.rs, crates/core/src/performance/mod.rs
 symbols: QueryEngine::prepare_turn, compose_customized, static_sections, first_message_reminders, cache_blocks, apply_prompt_cache
-verified_at: 8dd97b1f3800a3adf17d77ba0933bad171001f7f
+verified_at: 39c1c263ff5a371a7e40cd4cb9ee84e17b28a4bc
 ---
 ## 职责
 
@@ -20,6 +20,7 @@ verified_at: 8dd97b1f3800a3adf17d77ba0933bad171001f7f
 
 - `environment_section` 的缺失程序列表按 Bash 工具配置的默认 shell 判断：Brush 内建 `rg`，外部 shell 才需要在 `PATH` 上找到它。单次调用可以覆盖默认 shell，所以 `BashCoachingState::append_missing_command_notice` 以错误结果里的 `shell` 为准。
 - `tool_loop/catalog.rs::request_system_prompt` 在无交互宿主时追加不应提问的提示；首条消息的按需工具清单和逐请求工具定义仍按相同的加载设置处理 `AskUserQuestion`，不因宿主能否应答而改变。
+- `history_replay.rs::prepare_summary_request` 优先使用进行中的请求头或已完成请求的快照。没有请求头时需重建普通请求，`prepare_turn` 对 Browser 的默认加载策略仍检查 dsb 健康状态；只探测，不创建浏览器任务。
 
 `cache_blocks` 按文字和分隔符识别前缀，不是按标题模糊匹配。改变段间空行也可能让提示词落到后备分支。不要把每轮变化的卡片或工具清单重新拼到首条消息里；变化提醒属于当前用户消息，不是新的静态段。
 
