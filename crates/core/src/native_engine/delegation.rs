@@ -1632,21 +1632,24 @@ impl ToolLoopExecutor {
                 prompt,
                 cwd,
             )?;
-            teams::bind_member_session(root, &team.name, &registered.agent_id, &child.id)?;
+            // Registration already published an active member. Protect it
+            // before binding or awaiting preparation of the next child.
+            let guard = MemberGuard {
+                root: root.to_path_buf(),
+                team: team_name.clone(),
+                agent: registered.agent_id,
+                session: child.id.clone(),
+                finished: false,
+            };
+            teams::bind_member_session(root, &team.name, &guard.agent, &child.id)?;
             teams::register_live(&child.id);
-            prepared.push((name.to_owned(), registered.agent_id, child));
+            prepared.push((name.to_owned(), guard, child));
         }
         let results = futures::future::join_all(prepared.into_iter().map(
-            |(name, agent, child)| {
+            |(name, mut guard, child)| {
                 let team_name = team_name.clone();
                 async move {
-                let mut guard = MemberGuard {
-                    root: root.to_path_buf(),
-                    team: team_name.clone(),
-                    agent: agent.clone(),
-                    session: child.id.clone(),
-                    finished: false,
-                };
+                let agent = &guard.agent;
                 let session_id = child.id.clone();
                 let result = self
                     .run_owned_child(
@@ -1697,12 +1700,12 @@ impl ToolLoopExecutor {
                             }
                         }
                         let summary = value["result"].to_string();
-                        let _ = teams::finish_member(root, &team_name, &agent, "idle", Some(&summary));
+                        let _ = teams::finish_member(root, &team_name, agent, "idle", Some(&summary));
                         guard.finished = true;
                         json!({"name":name,"agent_id":agent,"session_id":session_id,"status":"completed","result":value["result"]})
                     }
                     Err(error) => {
-                        let _ = teams::finish_member(root, &team_name, &agent, "failed", Some(&error.to_string()));
+                        let _ = teams::finish_member(root, &team_name, agent, "failed", Some(&error.to_string()));
                         guard.finished = true;
                         json!({"name":name,"agent_id":agent,"session_id":session_id,"status":"failed","error":error.to_string()})
                     }

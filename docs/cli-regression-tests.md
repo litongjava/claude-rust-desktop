@@ -2075,6 +2075,7 @@ cargo test --locked -p deepseek-code-core --lib tools::external_agents
 ```
 
 - slash skill fork 的系统提示词、追加提示词、shell 展开在实际请求中各出现一次，预算一致；子 ID 独立且不带父历史。模型调用 Skill 和 TeamSpawn 在进程内执行，核对子会话与父会话存储、真实请求和工具限制。
+- `cargo test --locked -p deepseek-code-core --lib team_spawn_tests`：分别让第二个队员的准备失败，以及让两个请求均抵达本地提供商后取消 leader。核对已登记队员的持久状态为 `cancelled`、不再被注册为运行中、整个团队可删除。
 - `workflow_agents_use_the_snapshot_only_for_the_selected_model` 与 `workflow_with_a_virtual_context_keeps_only_matching_snapshots` 分别从普通模型和 `[1m]` 启动。实际请求中，默认 agent 继承 211 token；裸名和 `provider::model` 与父选择相同时也继承 211。检查大小写不同的虚拟上下文后缀，切换上下文或模型时使用配置的 4096。
 - `external_dcl_from_a_background_worker_starts_and_resumes_its_own_session` 由真实 background supervisor 启动工具调用，验证嵌套 dcl 的首轮和恢复轮落在同一个新会话。父 Worker 的控制目录、模型快照和私有凭据不能变成外部工具的启动绑定。
 - 持久 Worker 的 `persistent_engine_reuses_mcp_refreshes_settings_and_recovers_after_crash_without_replay` 对首次打开及复用的两轮发送不同的 [1m] 模型快照，确认实际模型、预算以及同一个 engine PID。另核对取消和冷重建不会重放。
