@@ -21,8 +21,19 @@ const DEFAULT_IDLE_TIMEOUT_MS: u64 = 5 * 60 * 1000;
 pub(crate) const MISSING_PLAYWRIGHT_MARKER: &str =
     "Neither playwright-core nor playwright is installed for Node.js";
 
-pub(crate) fn missing_playwright_reminder() -> String {
-    "<system-reminder>\nWebFetch Playwright fallback is enabled, but `playwright-core` is not installed for Node.js. Install it first with `npm i -g playwright-core` via Bash, then retry WebFetch on the blocked URL instead of abandoning the primary source.\n</system-reminder>".to_owned()
+pub(crate) fn missing_playwright_reminder(urls: &[String]) -> String {
+    let mut out = String::from(
+        "<system-reminder>\nWebFetch Playwright fallback is enabled, but `playwright-core` is not installed for Node.js. Install it first with `npm i -g playwright-core` via Bash, then retry WebFetch on the blocked URL instead of abandoning the primary source.",
+    );
+    if !urls.is_empty() {
+        out.push_str("\nurl:");
+        for url in urls {
+            out.push_str("\n- ");
+            out.push_str(url);
+        }
+    }
+    out.push_str("\n</system-reminder>");
+    out
 }
 
 #[derive(Debug, Clone)]
@@ -776,5 +787,19 @@ mod tests {
         assert!(String::from_utf8_lossy(&r2.bytes).contains("Shared visit #2"));
         assert_eq!(hits.load(Ordering::SeqCst), 2);
         server.abort();
+    }
+
+    #[test]
+    fn missing_playwright_reminder_lists_failed_urls() {
+        let reminder = missing_playwright_reminder(&[
+            "https://www.nasdaq.com/articles/a".into(),
+            "https://apnews.com/article/b".into(),
+        ]);
+        assert!(reminder.starts_with("<system-reminder>\n"), "{reminder}");
+        assert!(reminder.ends_with("\n</system-reminder>"), "{reminder}");
+        assert!(
+            reminder.contains("url:\n- https://www.nasdaq.com/articles/a\n- https://apnews.com/article/b"),
+            "{reminder}"
+        );
     }
 }

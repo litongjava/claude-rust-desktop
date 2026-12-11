@@ -711,7 +711,7 @@ impl ToolLoopExecutor {
                 }
 
                 let shell_turn = ShellTurn::of(&pending_tool_calls, || self.read_alternatives());
-                let mut missing_playwright_webfetch = false;
+                let mut missing_playwright_urls: Vec<String> = Vec::new();
                 self.bash_coaching.observe_grep_turn(&pending_tool_calls);
                 if let Ok(mut slot) = self.shell_redundant_cd.lock() {
                     *slot = None;
@@ -795,6 +795,21 @@ impl ToolLoopExecutor {
                                 }
                             }
                         }
+                        if tc.name == "WebFetch"
+                            && is_error
+                            && output_str
+                                .contains(crate::tools::web_playwright::MISSING_PLAYWRIGHT_MARKER)
+                        {
+                            let url = actual_input["url"]
+                                .as_str()
+                                .map(str::trim)
+                                .filter(|u| !u.is_empty())
+                                .unwrap_or_default();
+                            if !url.is_empty() && !missing_playwright_urls.iter().any(|u| u == url)
+                            {
+                                missing_playwright_urls.push(url.to_owned());
+                            }
+                        }
                         let _ = self
                             .event_tx
                             .send(EngineEvent::ToolUseDone {
@@ -805,13 +820,6 @@ impl ToolLoopExecutor {
                                 is_error,
                             })
                             .await;
-                        if tc.name == "WebFetch"
-                            && is_error
-                            && output_str
-                                .contains(crate::tools::web_playwright::MISSING_PLAYWRIGHT_MARKER)
-                        {
-                            missing_playwright_webfetch = true;
-                        }
                         tool_results.push(ContentBlock::ToolResult {
                             tool_use_id: tc.provider_id.clone(),
                             content,
@@ -862,8 +870,10 @@ impl ToolLoopExecutor {
                 {
                     reminders.push(reminder);
                 }
-                if missing_playwright_webfetch {
-                    reminders.push(crate::tools::web_playwright::missing_playwright_reminder());
+                if !missing_playwright_urls.is_empty() {
+                    reminders.push(crate::tools::web_playwright::missing_playwright_reminder(
+                        &missing_playwright_urls,
+                    ));
                 }
                 if let Some(cwd) = switched_cwd.as_deref() {
                     if is_deepseek_v4_1_model(&self.provider.model.id) {
