@@ -3143,5 +3143,23 @@
       "reject": "Tidak dapat menolak permintaan penyandingan {platform}. Periksa permintaan yang tertunda dan coba lagi.",
       "withDetail": "{message} Detail: {detail}"
     }
+  },
+  "legacyAgent": {
+    "title": "Impor file agen CLI lama",
+    "instructions": "Pilih ID khusus baru untuk AgentDefinition lama JSON. Model dan direktori lama disimpan untuk referensi. Agen berjalan dengan model pilihan Anda dan proyek tepercaya. Alat yang tidak dikenal mencegah impor.",
+    "path": "Jalur file agen lama",
+    "pathHint": "Jalur absolut ke file JSON lama",
+    "id": "ID agen yang diimpor",
+    "idHint": "ID Khusus, mis. {example}",
+    "preview": "Pratinjau agen lama",
+    "confirm": "Konfirmasikan impor",
+    "previewStatus": "Pratinjau: {id}",
+    "doneStatus": "Selesai: {id}",
+    "skipped": "Dilewati: definisi yang identik",
+    "tools": "Alat yang diizinkan: {tools}",
+    "none": "Tidak ada",
+    "origin": "Nama warisan: {name} · Tujuan: {purpose}",
+    "runtime": "Model lama: {model} · Direktori lama: {directory}",
+    "backup": "Cadangan: {path}"
   }
 }

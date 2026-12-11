@@ -3143,5 +3143,23 @@
       "reject": "Impossibile rifiutare la richiesta di accoppiamento {platform}. Controlla le richieste in sospeso e riprova.",
       "withDetail": "{message} Dettagli: {detail}"
     }
+  },
+  "legacyAgent": {
+    "title": "Importa un file dell'agente CLI legacy",
+    "instructions": "Scegli un nuovo ID personalizzato per AgentDefinition legacy JSON. Il vecchio modello e la directory vengono mantenuti come riferimento. L'agente viene eseguito con il modello selezionato e il progetto attendibile. Strumenti sconosciuti impediscono l'importazione.",
+    "path": "Percorso del file dell'agente precedente",
+    "pathHint": "Percorso assoluto del file legacy JSON",
+    "id": "ID agente importato",
+    "idHint": "ID personalizzato, ad es. {example}",
+    "preview": "Anteprima dell'agente legacy",
+    "confirm": "Conferma l'importazione",
+    "previewStatus": "Anteprima: {id}",
+    "doneStatus": "Finito: {id}",
+    "skipped": "Saltato: definizione identica",
+    "tools": "Strumenti consentiti: {tools}",
+    "none": "Nessuno",
+    "origin": "Nome precedente: {name} · Scopo: {purpose}",
+    "runtime": "Modello precedente: {model} · Directory precedente: {directory}",
+    "backup": "Riserva: {path}"
   }
 }

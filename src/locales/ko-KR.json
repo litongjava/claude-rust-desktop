@@ -3143,5 +3143,23 @@
       "reject": "{platform} 페어링 요청을 거부할 수 없습니다. 대기 중인 요청을 확인하고 다시 시도하세요.",
       "withDetail": "{message} 세부정보: {detail}"
     }
+  },
+  "legacyAgent": {
+    "title": "레거시 CLI 에이전트 파일 가져오기",
+    "instructions": "기존 AgentDefinition JSON에 대한 새 사용자 정의 ID를 선택합니다. 이전 모델과 디렉토리는 참조용으로 보관됩니다. 에이전트는 선택한 모델과 신뢰할 수 있는 프로젝트로 실행됩니다. 알 수 없는 도구로 인해 가져오기가 차단됩니다.",
+    "path": "기존 에이전트 파일 경로",
+    "pathHint": "레거시 JSON 파일의 절대 경로",
+    "id": "가져온 에이전트 ID",
+    "idHint": "맞춤 ID(예: {example}",
+    "preview": "레거시 에이전트 미리보기",
+    "confirm": "가져오기 확인",
+    "previewStatus": "미리보기: {id}",
+    "doneStatus": "완료: {id}",
+    "skipped": "건너뛰었습니다: 동일한 정의",
+    "tools": "허용된 도구: {tools}",
+    "none": "없음",
+    "origin": "레거시 이름: {name} · 목적: {purpose}",
+    "runtime": "레거시 모델: {model} · 레거시 디렉터리: {directory}",
+    "backup": "백업: {path}"
   }
 }

@@ -3143,5 +3143,23 @@
     },
     "webhookAddress": "Webhook 回呼位址",
     "webhookHint": "將此位址設為即時通訊平台的 Webhook 回呼位址，即可接收訊息。"
+  },
+  "legacyAgent": {
+    "title": "匯入舊版 CLI Agent 檔案",
+    "instructions": "為舊 AgentDefinition JSON 指定新的自訂 ID。舊模型與目錄保留作來源記錄；運行時使用你選擇的模型及已信任項目。未知工具會阻止導入。",
+    "path": "舊 Agent 檔案路徑",
+    "pathHint": "舊 JSON 檔案絕對路徑",
+    "id": "導入 Agent ID",
+    "idHint": "自訂 ID，例如 {example}",
+    "preview": "預覽舊 Agent",
+    "confirm": "確認導入舊 Agent",
+    "previewStatus": "預覽：{id}",
+    "doneStatus": "完成：{id}",
+    "skipped": "相同定義，跳過",
+    "tools": "允許工具：{tools}",
+    "none": "無",
+    "origin": "舊名：{name} · 用途：{purpose}",
+    "runtime": "舊模型：{model} · 舊目錄：{directory}",
+    "backup": "備份：{path}"
   }
 }

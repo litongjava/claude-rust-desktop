@@ -3143,5 +3143,23 @@
       "reject": "无法拒绝{platform}配对请求。请检查待审核请求后重试。",
       "withDetail": "{message} 详情：{detail}"
     }
+  },
+  "legacyAgent": {
+    "title": "导入旧 CLI Agent 文件",
+    "instructions": "为旧 AgentDefinition JSON 指定新的自定义 ID。旧模型与目录保留作来源记录；运行时使用你选择的模型及已信任项目。未知工具会阻止导入。",
+    "path": "旧 Agent 文件路径",
+    "pathHint": "旧 JSON 文件绝对路径",
+    "id": "导入 Agent ID",
+    "idHint": "自定义 ID，例如 {example}",
+    "preview": "预览旧 Agent",
+    "confirm": "确认导入旧 Agent",
+    "previewStatus": "预览：{id}",
+    "doneStatus": "完成：{id}",
+    "skipped": "相同定义，跳过",
+    "tools": "允许工具：{tools}",
+    "none": "无",
+    "origin": "旧名称：{name} · 用途：{purpose}",
+    "runtime": "旧模型：{model} · 旧目录：{directory}",
+    "backup": "备份：{path}"
   }
 }

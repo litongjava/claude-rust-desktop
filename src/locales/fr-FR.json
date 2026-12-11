@@ -3143,5 +3143,23 @@
       "reject": "Impossible de rejeter la demande d'association {platform}. Vérifiez les demandes en attente et réessayez.",
       "withDetail": "{message} Détails : {detail}"
     }
+  },
+  "legacyAgent": {
+    "title": "Importer un ancien fichier d'agent CLI",
+    "instructions": "Choisissez un nouvel ID personnalisé pour l'ancienne AgentDefinition JSON. L'ancien modèle et le répertoire sont conservés pour référence. L'agent s'exécute avec votre modèle sélectionné et votre projet approuvé. Des outils inconnus empêchent l’importation.",
+    "path": "Chemin d'accès au fichier d'agent hérité",
+    "pathHint": "Chemin absolu vers l'ancien fichier JSON",
+    "id": "ID d'agent importé",
+    "idHint": "ID personnalisé, par ex. {example}",
+    "preview": "Aperçu de l'ancien agent",
+    "confirm": "Confirmer l'importation",
+    "previewStatus": "Aperçu : {id}",
+    "doneStatus": "Terminé : {id}",
+    "skipped": "Sauté : définition identique",
+    "tools": "Outils autorisés : {tools}",
+    "none": "Aucun",
+    "origin": "Nom hérité : {name} · Objectif : {purpose}",
+    "runtime": "Modèle hérité : {model} · Répertoire hérité : {directory}",
+    "backup": "Sauvegarde : {path}"
   }
 }

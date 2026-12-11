@@ -3143,5 +3143,23 @@
       "reject": "No se pudo rechazar la solicitud de emparejamiento {platform}. Verifique las solicitudes pendientes y vuelva a intentarlo.",
       "withDetail": "{message} Detalles: {detail}"
     }
+  },
+  "legacyAgent": {
+    "title": "Importar un archivo de agente CLI heredado",
+    "instructions": "Elija una nueva ID personalizada para la AgentDefinition heredada JSON. El modelo y el directorio antiguos se conservan como referencia. El agente se ejecuta con su modelo seleccionado y proyecto confiable. Herramientas desconocidas impiden la importación.",
+    "path": "Ruta del archivo del agente heredado",
+    "pathHint": "Ruta absoluta al archivo heredado JSON",
+    "id": "ID de agente importado",
+    "idHint": "ID personalizado, p. {example}",
+    "preview": "Vista previa del agente heredado",
+    "confirm": "Confirmar importación",
+    "previewStatus": "Vista previa: {id}",
+    "doneStatus": "Terminado: {id}",
+    "skipped": "Omitido: definición idéntica",
+    "tools": "Herramientas permitidas: {tools}",
+    "none": "Ninguno",
+    "origin": "Nombre heredado: {name} · Propósito: {purpose}",
+    "runtime": "Modelo heredado: {model} · Directorio heredado: {directory}",
+    "backup": "Copia de seguridad: {path}"
   }
 }

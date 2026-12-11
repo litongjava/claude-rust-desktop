@@ -3143,5 +3143,23 @@
       "reject": "Nie można odrzucić żądania parowania {platform}. Sprawdź oczekujące żądania i spróbuj ponownie.",
       "withDetail": "{message} Szczegóły: {detail}"
     }
+  },
+  "legacyAgent": {
+    "title": "Zaimportuj starszy plik agenta CLI",
+    "instructions": "Wybierz nowy niestandardowy identyfikator dla starszej definicji agenta JSON. Stary model i katalog są przechowywane w celach informacyjnych. Agent działa z wybranym przez Ciebie modelem i zaufanym projektem. Nieznane narzędzia uniemożliwiają import.",
+    "path": "Ścieżka pliku starszego agenta",
+    "pathHint": "Ścieżka bezwzględna do starszego pliku JSON",
+    "id": "Zaimportowany identyfikator agenta",
+    "idHint": "Niestandardowy identyfikator, np. {example}",
+    "preview": "Podgląd starszego agenta",
+    "confirm": "Potwierdź import",
+    "previewStatus": "Podgląd: {id}",
+    "doneStatus": "Ukończony: {id}",
+    "skipped": "Pominięte: identyczna definicja",
+    "tools": "Dozwolone narzędzia: {tools}",
+    "none": "Nic",
+    "origin": "Starsza nazwa: {name} · Cel: {purpose}",
+    "runtime": "Starszy model: {model} · Starszy katalog: {directory}",
+    "backup": "Kopia zapasowa: {path}"
   }
 }

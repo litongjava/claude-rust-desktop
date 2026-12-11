@@ -3143,5 +3143,23 @@
       "reject": "Không thể từ chối yêu cầu ghép nối {platform}. Kiểm tra các yêu cầu đang chờ xử lý và thử lại.",
       "withDetail": "{message} Chi tiết: {detail}"
     }
+  },
+  "legacyAgent": {
+    "title": "Nhập tệp tác nhân CLI cũ",
+    "instructions": "Chọn ID tùy chỉnh mới cho AgentDefinition cũ JSON. Mô hình và thư mục cũ được giữ lại để tham khảo. Tác nhân chạy với mô hình đã chọn và dự án đáng tin cậy của bạn. Công cụ không xác định ngăn chặn việc nhập.",
+    "path": "Đường dẫn tệp tác nhân kế thừa",
+    "pathHint": "Đường dẫn tuyệt đối tới tệp JSON kế thừa",
+    "id": "ID đại lý đã nhập",
+    "idHint": "ID tùy chỉnh, ví dụ: {example}",
+    "preview": "Xem trước tác nhân kế thừa",
+    "confirm": "Xác nhận nhập",
+    "previewStatus": "Xem trước: {id}",
+    "doneStatus": "Đã hoàn thành: {id}",
+    "skipped": "Đã bỏ qua: định nghĩa giống hệt nhau",
+    "tools": "Công cụ được phép: {tools}",
+    "none": "Không có",
+    "origin": "Tên kế thừa: {name} · Mục đích: {purpose}",
+    "runtime": "Model kế thừa: {model} · Thư mục kế thừa: {directory}",
+    "backup": "Dự phòng: {path}"
   }
 }
