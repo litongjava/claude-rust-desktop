@@ -266,38 +266,46 @@ pub fn grep(input: Value, cwd: &str) -> Result<Value> {
             hits.push((entry.path().to_path_buf(), lines, count));
         }
     }
-    let mut paths: Vec<PathBuf> = hits.iter().map(|(p, _, _)| p.clone()).collect();
+    // Keep the originating path through pagination. Parsing a rendered context
+    // line back into a filename is ambiguous (filenames can contain '-' or ':').
     if options.mode == "files_with_matches" {
-        sort_by_mtime(&mut paths);
+        hits.sort_by_cached_key(|(p, _, _)| (std::cmp::Reverse(modified(p)), p.clone()));
     } else {
-        paths.sort();
+        hits.sort_by(|a, b| a.0.cmp(&b.0));
     }
-    let output: Vec<String> = match options.mode.as_str() {
-        "files_with_matches" => paths
-            .iter()
-            .map(|p| format_search_path(p, cwd, forward_slashes))
-            .collect(),
-        "count" => paths
-            .iter()
-            .map(|p| {
-                let hit = hits.iter().find(|h| &h.0 == p).unwrap();
-                format!("{}:{}", format_search_path(p, cwd, forward_slashes), hit.2)
-            })
-            .collect(),
-        _ => paths
-            .iter()
-            .flat_map(|p| hits.iter().find(|h| &h.0 == p).unwrap().1.clone())
-            .collect(),
-    };
     let skip = number(&input, "offset").unwrap_or(0);
     let head = number(&input, "head_limit").unwrap_or(DEFAULT_HEAD_LIMIT);
-    let total = output.len();
-    let page: Vec<String> = output
-        .into_iter()
-        .skip(skip)
-        .take(if head == 0 { usize::MAX } else { head })
-        .collect();
-    let truncated = skip + page.len() < total;
+    let end = if head == 0 {
+        usize::MAX
+    } else {
+        skip.saturating_add(head)
+    };
+    let num_files = hits.len();
+    let mut total = 0usize;
+    let mut page = Vec::new();
+    let mut files = Vec::new();
+    for (path, mut lines, count) in hits {
+        let file = format_search_path(&path, cwd, forward_slashes);
+        match options.mode.as_str() {
+            "files_with_matches" => lines.push(file.clone()),
+            "count" => lines.push(format!("{file}:{count}")),
+            _ => {}
+        }
+        let start = total;
+        total += lines.len();
+        if start < end && total > skip && !lines.is_empty() {
+            if options.mode != "count" {
+                files.push(file);
+            }
+            page.extend(
+                lines
+                    .into_iter()
+                    .take(end - start)
+                    .skip(skip.saturating_sub(start)),
+            );
+        }
+    }
+    let truncated = skip.saturating_add(page.len()) < total;
     let mut content = if page.is_empty() {
         "No matches found".to_owned()
     } else {
@@ -311,7 +319,7 @@ pub fn grep(input: Value, cwd: &str) -> Result<Value> {
         ));
     }
     Ok(
-        json!({"mode": options.mode, "content": content, "numFiles": hits.len(), "count": total, "truncated": truncated}),
+        json!({"mode": options.mode, "content": content, "files": files, "numFiles": num_files, "count": total, "truncated": truncated}),
     )
 }
 
@@ -402,6 +410,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn grep_reports_only_files_in_the_visible_context_page() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["a.rs", "pre-1-name.rs"] {
+            std::fs::write(dir.path().join(name), "before\nmatch\n").unwrap();
+        }
+        let page = grep(
+            json!({"pattern":"match", "output_mode":"content", "-n":false, "-B":1, "offset":2, "head_limit":1}),
+            dir.path().to_str().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(page["content"], "pre-1-name.rs-before\n(Showing 1 of 4 entries from offset 2; pass offset=3 to continue.)");
+        assert_eq!(page["files"], json!(["pre-1-name.rs"]));
+    }
+
+    #[test]
     fn grep_modes_filters_context_and_paging() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -450,6 +473,14 @@ mod tests {
             json!({"pattern":"fn \\w+","output_mode":"content","-o":true,"path":"src","-n":false}),
         );
         assert_eq!(only["content"], format!("{a}:fn alpha\n{a}:fn beta"));
+        assert_eq!(only["files"], json!([a]));
+        let page =
+            run(json!({"pattern":"alpha", "output_mode":"content", "offset":1, "head_limit":1}));
+        assert_eq!(page["files"], json!(["b.py"]));
+        assert_eq!(
+            run(json!({"pattern":"alpha", "output_mode":"count"}))["files"],
+            json!([])
+        );
         assert_eq!(
             run(json!({"pattern":"fn","output_mode":"count","path":"src"}))["content"],
             format!("{a}:2")

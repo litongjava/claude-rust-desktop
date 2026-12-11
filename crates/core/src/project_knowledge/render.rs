@@ -27,6 +27,15 @@ fn annotated(line: &str, stale: &[Stale]) -> String {
     }
 }
 
+impl Card {
+    pub(crate) fn index_line(&self) -> String {
+        annotated(
+            &format!("- {} | {}", self.relative_path, self.description),
+            &self.stale,
+        )
+    }
+}
+
 pub fn render(overview: Option<&Overview>, cards: &[Card]) -> String {
     render_report(overview, cards).text
 }
@@ -80,13 +89,7 @@ pub fn render_report(overview: Option<&Overview>, cards: &[Card]) -> Rendered {
         lines.push(("No overview exists yet.".into(), None));
         let header = lines.len();
         for c in cards {
-            lines.push((
-                annotated(
-                    &format!("- {} | {}", c.relative_path, c.description),
-                    &c.stale,
-                ),
-                Some(c),
-            ));
+            lines.push((c.index_line(), Some(c)));
         }
         if bytes(&lines) > MAX_INDEX_BYTES || cards.len() > super::MAX_ENTRIES {
             lines.truncate(header);

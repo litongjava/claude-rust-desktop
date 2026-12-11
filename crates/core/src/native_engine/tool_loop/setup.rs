@@ -89,6 +89,7 @@ impl ToolLoopExecutor {
             context_reminders: Vec::new(),
             session_system_rules: String::new(),
             session_reminders: Default::default(),
+            knowledge_hints: None,
             replay_project_index: None,
             in_flight_window: None,
             protected_input,

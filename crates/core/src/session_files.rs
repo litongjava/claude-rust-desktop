@@ -16,12 +16,17 @@ pub(crate) const SET_CHANGE_SKILL_REVISIONS: &str = "skill-revisions";
 pub(crate) const SET_CHANGE_MCP_REVISIONS: &str = "mcp-revisions";
 pub(crate) const SET_CHANGE_LOADABLE_TOOLS: &str = "loadable-tools";
 pub(crate) const SET_CHANGE_EXPERIENCE: &str = "experience";
+pub(crate) const SET_CHANGE_KNOWLEDGE: &str = "knowledge";
+pub(crate) const KNOWLEDGE_BLOCK: &str = ".knowledge.json";
+pub(crate) const KNOWLEDGE_OVERVIEW: &str = ".knowledge-overview.json";
+pub(crate) const KNOWLEDGE_HINTS: &str = ".knowledge-hints.json";
 const SET_CHANGE_KINDS: &[&str] = &[
     SET_CHANGE_SKILLS,
     SET_CHANGE_SKILL_REVISIONS,
     SET_CHANGE_MCP_REVISIONS,
     SET_CHANGE_LOADABLE_TOOLS,
     SET_CHANGE_EXPERIENCE,
+    SET_CHANGE_KNOWLEDGE,
 ];
 
 /// Suffixes written directly under `cache/environment/`.
@@ -33,6 +38,9 @@ const ENVIRONMENT_SUFFIXES: &[&str] = &[
     ".skills.json",
     ".inline-skills.json",
     ".experience.json",
+    KNOWLEDGE_BLOCK,
+    KNOWLEDGE_OVERVIEW,
+    KNOWLEDGE_HINTS,
     SUGGESTION_SUFFIX,
 ];
 

@@ -118,6 +118,30 @@ impl ToolLoopExecutor {
         &mut self,
         calls: &[PendingToolCall],
     ) -> Vec<(Value, String, bool)> {
+        let mut results = self.run_tool_batch(calls).await;
+        if let Some(hints) = &mut self.knowledge_hints {
+            for (call, (input, output, failed)) in calls.iter().zip(&mut results) {
+                if *failed {
+                    continue;
+                }
+                for line in hints.for_result(
+                    std::path::Path::new(&self.workspace_cwd),
+                    &call.name,
+                    input,
+                    output,
+                ) {
+                    output.push('\n');
+                    output.push_str(&line);
+                    if let Some(content) = self.mcp_outputs.get_mut(&call.id) {
+                        content.append_context(&line);
+                    }
+                }
+            }
+        }
+        results
+    }
+
+    async fn run_tool_batch(&mut self, calls: &[PendingToolCall]) -> Vec<(Value, String, bool)> {
         let turn_cwd_guard = self.begin_turn_shell_cwd_batch(calls);
         if calls.len() < 2 || calls.iter().any(|call| call.name == "CrpRunTest") {
             let mut results = Vec::new();

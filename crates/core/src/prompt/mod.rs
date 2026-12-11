@@ -7,6 +7,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
+pub(crate) mod knowledge;
+
 const SELF_HOSTED_IDENTITY_BLOCK: &str = r#"<identity>
 You are an AI assistant running in the deepseek-code desktop app, powered by a native Rust tool engine and the user's selected model provider. You help with everyday questions, research, writing, files, and software projects. Only use capabilities present in the tools supplied with the current request.
 
@@ -516,6 +518,7 @@ pub fn changes_reminder(
     updated_skills: Vec<String>,
     new_experience: Vec<String>,
     removed_experience: Vec<String>,
+    knowledge: Vec<String>,
 ) -> Option<String> {
     let mut lines = Vec::new();
     if !now_loadable.is_empty() {
@@ -546,6 +549,11 @@ pub fn changes_reminder(
             removed_experience.join(", ")
         ));
     }
+    lines.extend(knowledge);
+    change_lines_reminder(lines)
+}
+
+pub(crate) fn change_lines_reminder(lines: Vec<String>) -> Option<String> {
     (!lines.is_empty()).then(|| format!("<system-reminder>\n{}\n</system-reminder>", lines.join("\n")))
 }
 
@@ -676,6 +684,7 @@ pub struct SessionReminders {
     pub resident_indexes: Vec<String>,
     /// The project experience index, frozen on the first request.
     pub experience: Option<String>,
+    pub knowledge: Option<String>,
     /// The tools ToolLoad can load, frozen on the first request.
     pub loadable_tools: Option<String>,
     /// The model-invocable skills, frozen on the first request.
@@ -777,6 +786,7 @@ fn merge_memory_reminders(
 pub fn first_message_reminders(parts: SessionReminders) -> Vec<String> {
     let mut blocks = Vec::new();
     blocks.extend(parts.experience);
+    blocks.extend(parts.knowledge);
     blocks.extend(parts.loadable_tools);
     blocks.extend(parts.available_skills);
     blocks.extend(parts.inline_skills);
@@ -1852,6 +1862,7 @@ mod tests {
             project_instructions: Some("<system-reminder>\nproject rules\n</system-reminder>".into()),
             resident_indexes: vec!["<system-reminder>\nMEMORY.md index marker\n</system-reminder>".into()],
             experience: Some("<system-reminder>\n# Experience\nexperience marker\n</system-reminder>".into()),
+            knowledge: None,
             loadable_tools: Some(
                 "<system-reminder>\nTools you can load with ToolLoad (pass exact names in the names array):\n- ListDir: List a directory\n</system-reminder>".into(),
             ),
@@ -2329,11 +2340,13 @@ mod tests {
                 Vec::new(),
                 vec!["- .agents/experience/a.md | alpha: symptom".to_owned()],
                 vec!["old-entry".to_owned()],
+                Vec::new(),
             )
                 .unwrap(),
             "<system-reminder>\nNow loadable: Glob\nNo longer available: WebSearch\nNew skills: new-skill\nRemoved skills: old-skill\nNew experience:\n- .agents/experience/a.md | alpha: symptom\nRemoved experience: old-entry\n</system-reminder>"
         );
         assert!(changes_reminder(
+            Vec::new(),
             Vec::new(),
             Vec::new(),
             Vec::new(),
@@ -2460,6 +2473,7 @@ mod tests {
             Vec::new(),
             vec!["- .agents/experience/beta.md | beta: symptom".to_owned()],
             Vec::new(),
+            Vec::new(),
         )
         .unwrap();
         assert_eq!(
@@ -2502,6 +2516,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             removed,
+            Vec::new(),
         )
         .unwrap();
         assert_eq!(reminder, "<system-reminder>\nRemoved experience: beta\n</system-reminder>");
@@ -2590,6 +2605,16 @@ mod tests {
             &[("codegraph".to_owned(), "codegraph explore".to_owned())],
         );
         experience_for_session(root, session, Some(root), true, &[]);
+        knowledge::prepare(root, session, Some(root), true, true);
+        std::fs::write(
+            crate::session_files::environment_file(
+                root,
+                session,
+                crate::session_files::KNOWLEDGE_HINTS,
+            ),
+            b"{}",
+        )
+        .unwrap();
         set_changes(root, session, "loadable-tools", &["ListDir".to_owned()]);
         set_changes(root, session, "skills", &["deploy".to_owned()]);
         set_changes(

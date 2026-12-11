@@ -289,6 +289,7 @@ pub struct ToolLoopExecutor {
     context_reminders: Vec<String>,
     session_system_rules: String,
     session_reminders: crate::prompt::SessionReminders,
+    pub(super) knowledge_hints: Option<crate::project_knowledge::CardHints>,
     // None until the first binding is observed; Some(None) while suspended.
     replay_project_index: Option<Option<std::path::PathBuf>>,
     in_flight_window: Option<InFlightWindow>,

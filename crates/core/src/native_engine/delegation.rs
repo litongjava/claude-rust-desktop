@@ -1052,6 +1052,30 @@ impl ToolLoopExecutor {
             .as_deref()
             .map(crate::experience::scan)
             .unwrap_or_default();
+        let knowledge_enabled = crate::project_knowledge::enabled(context);
+        let knowledge = tokio::task::spawn_blocking({
+            let (root, id, workspace) = (root.clone(), id.to_owned(), experience_workspace.clone());
+            move || {
+                crate::prompt::knowledge::prepare(
+                    &root,
+                    &id,
+                    workspace.as_deref(),
+                    knowledge_enabled,
+                    true,
+                )
+            }
+        })
+        .await?;
+        if let Some(change) = crate::prompt::change_lines_reminder(knowledge.changes) {
+            self.turn_context
+                .extend(crate::services::turn_context::attach_to_last(
+                    root,
+                    id,
+                    &self.messages,
+                    vec![change],
+                )?);
+        }
+        self.knowledge_hints = knowledge.hints;
         self.set_session_reminders(crate::prompt::SessionReminders {
             user_instructions,
             project_instructions,
@@ -1067,6 +1091,7 @@ impl ToolLoopExecutor {
                 experience_enabled,
                 &scanned.entries,
             ),
+            knowledge: knowledge.block,
             environment: Some(environment),
             date: Some(date),
             git: if self.applied_compaction {

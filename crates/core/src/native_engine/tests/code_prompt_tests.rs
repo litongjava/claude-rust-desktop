@@ -561,6 +561,7 @@ async fn host_rules_are_system_only_and_tagged_user_text_stays_user() {
         user_instructions,
         project_instructions,
         experience: Some(user_fields[0].into()),
+        knowledge: None,
         loadable_tools: Some(user_fields[1].into()),
         available_skills: Some(user_fields[2].into()),
         inline_skills: Some(user_fields[3].into()),
@@ -940,7 +941,17 @@ fn a_skill_enabled_mid_session_produces_one_change_reminder_on_the_latest_messag
     );
     assert_eq!(new, vec!["lint".to_owned()]);
     assert!(removed.is_empty());
-    let change = changes_reminder(Vec::new(), Vec::new(), new, removed, Vec::new(), Vec::new(), Vec::new()).unwrap();
+    let change = changes_reminder(
+        Vec::new(),
+        Vec::new(),
+        new,
+        removed,
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    )
+    .unwrap();
     assert_eq!(
         change,
         "<system-reminder>\nNew skills: lint\n</system-reminder>"
@@ -952,7 +963,17 @@ fn a_skill_enabled_mid_session_produces_one_change_reminder_on_the_latest_messag
         "skills",
         &["deploy".to_owned(), "lint".to_owned()],
     );
-    assert!(changes_reminder(Vec::new(), Vec::new(), new, removed, Vec::new(), Vec::new(), Vec::new()).is_none());
+    assert!(changes_reminder(
+        Vec::new(),
+        Vec::new(),
+        new,
+        removed,
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new()
+    )
+    .is_none());
     // The first message still carries only the frozen listing.
     assert_eq!(
         skills_for_session(

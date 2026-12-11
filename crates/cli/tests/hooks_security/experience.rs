@@ -12,8 +12,11 @@ use std::{
     time::Duration,
 };
 
+mod knowledge;
+
 struct Mock {
     protocol: &'static str,
+    knowledge_reads: bool,
     requests: Mutex<Vec<Value>>,
 }
 struct Server(tokio::task::JoinHandle<()>);
@@ -27,8 +30,14 @@ async fn respond(
     State(mock): State<Arc<Mock>>,
     Json(body): Json<Value>,
 ) -> impl axum::response::IntoResponse {
-    mock.requests.lock().unwrap().push(body);
-    let events = if mock.protocol == "openai" {
+    let step = {
+        let mut requests = mock.requests.lock().unwrap();
+        requests.push(body);
+        requests.len()
+    };
+    let events = if mock.knowledge_reads && matches!(step, 1 | 3) {
+        knowledge::read_events(mock.protocol, step)
+    } else if mock.protocol == "openai" {
         vec![
             json!({"choices":[{"index":0,"delta":{"content":"recorded"},"finish_reason":null}]}),
             json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}),
@@ -200,19 +209,7 @@ async fn scenario(protocol: &'static str) {
     )
     .unwrap();
 
-    let mock = Arc::new(Mock {
-        protocol,
-        requests: Mutex::new(vec![]),
-    });
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    let app = Router::new()
-        .route("/v1/chat/completions", post(respond))
-        .route("/v1/messages", post(respond))
-        .with_state(mock.clone());
-    let _server = Server(tokio::spawn(async move {
-        axum::serve(listener, app).await.unwrap();
-    }));
+    let (mock, base, _server) = server(protocol, false).await;
 
     run(&data, &workspace, &base, protocol, None, "first turn").await;
     let first = {
@@ -335,4 +332,22 @@ async fn experience_cli_openai_freezes_index_and_reports_changes() {
 #[tokio::test]
 async fn experience_cli_anthropic_freezes_index_and_reports_changes() {
     scenario("anthropic").await;
+}
+
+async fn server(protocol: &'static str, knowledge_reads: bool) -> (Arc<Mock>, String, Server) {
+    let mock = Arc::new(Mock {
+        protocol,
+        knowledge_reads,
+        requests: Mutex::new(vec![]),
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = Router::new()
+        .route("/v1/chat/completions", post(respond))
+        .route("/v1/messages", post(respond))
+        .with_state(mock.clone());
+    let server = Server(tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap()
+    }));
+    (mock, base, server)
 }

@@ -2,6 +2,7 @@ use super::*;
 use std::fs;
 use tempfile::tempdir;
 mod history;
+mod session;
 
 fn write(ws: &Path, rel: &str, bytes: impl AsRef<[u8]>) {
     let file = ws.join(rel);

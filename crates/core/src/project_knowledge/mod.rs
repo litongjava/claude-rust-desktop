@@ -1,5 +1,6 @@
 //! Read-only project maps. Nothing here installs a prompt or changes a project file.
 mod git;
+mod hints;
 mod parse;
 mod render;
 mod stale;
@@ -8,6 +9,7 @@ mod tests;
 
 use crate::{db::session_store::GlobalSetting, project_records::visit, services::ServiceContext};
 pub use git::busy_areas;
+pub(crate) use hints::CardHints;
 pub use render::{render, render_report, Rendered, PROJECT_KNOWLEDGE_LEAD_IN};
 pub use stale::{card_staleness, Stale};
 use std::path::{Path, PathBuf};

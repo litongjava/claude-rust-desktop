@@ -1687,6 +1687,7 @@ impl QueryEngine {
         let first_message_root = plugin_context.paths.data_dir.clone();
         let first_message_session = conv_id.clone();
         let experience_enabled = crate::experience::enabled(&plugin_context);
+        let knowledge_enabled = crate::project_knowledge::enabled(&plugin_context);
         let experience_workspace =
             (!crate::experience::is_internal_workspace(&workspace, &self.workspaces_dir))
                 .then(|| workspace.clone());
@@ -1699,6 +1700,7 @@ impl QueryEngine {
             available_skills_listing,
             inline_skills,
             experience,
+            (knowledge, knowledge_hints),
             set_changes,
             mcp_changes,
         ) = tokio::task::spawn_blocking(move || {
@@ -1736,7 +1738,15 @@ impl QueryEngine {
                 .iter()
                 .map(|entry| entry.name.clone())
                 .collect::<Vec<_>>();
-            let changes = (has_user_message && !replay)
+            let observe_changes = has_user_message && !replay;
+            let knowledge = crate::prompt::knowledge::prepare(
+                &first_message_root,
+                &first_message_session,
+                experience_workspace.as_deref(),
+                knowledge_enabled,
+                observe_changes,
+            );
+            let changes = observe_changes
                 .then(|| {
                     let (now, gone) = if tool_load_available {
                         crate::prompt::set_changes(
@@ -1797,10 +1807,11 @@ impl QueryEngine {
                         updated,
                         new_experience,
                         removed_experience,
+                        knowledge.changes,
                     )
                 })
                 .flatten();
-            let mcp_changes = (has_user_message && !replay)
+            let mcp_changes = observe_changes
                 .then(|| {
                     crate::prompt::mcp_changes_reminder(
                         &first_message_root,
@@ -1814,6 +1825,7 @@ impl QueryEngine {
                 available_skills,
                 inline_skills,
                 experience,
+                (knowledge.block, knowledge.hints),
                 changes,
                 mcp_changes,
             )
@@ -1985,6 +1997,7 @@ impl QueryEngine {
                 memory.profile_enabled,
             )?,
             experience,
+            knowledge,
             standalone_frontend,
             loadable_tools,
             available_skills: available_skills_listing,
@@ -2281,6 +2294,7 @@ impl QueryEngine {
             self.resource_monitor.clone()
         });
         executor.compaction_gate = compaction_gate;
+        executor.knowledge_hints = knowledge_hints;
 
         if let Some(memory) = file_memory {
             executor = executor.with_file_memory(memory);
