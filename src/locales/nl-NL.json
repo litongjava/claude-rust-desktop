@@ -970,7 +970,8 @@
     "terminal": "Opgeslagen shell voor handmatige terminals",
     "environment": "omgevingsvariabele",
     "settings": "configuratie",
-    "saved": "Opgeslagen. Nieuwe opdrachten en terminals gebruiken deze instellingen."
+    "saved": "Opgeslagen. Nieuwe opdrachten en terminals gebruiken deze instellingen.",
+    "builtin": "Ingebouwd"
   },
   "ocr": {
     "running": "Lokale OCR",
@@ -3143,5 +3144,23 @@
       "reject": "Kan het koppelingsverzoek {platform} niet weigeren. Controleer openstaande verzoeken en probeer het opnieuw.",
       "withDetail": "{message} Details: {detail}"
     }
+  },
+  "legacyAgent": {
+    "title": "Importeer een verouderd CLI-agentbestand",
+    "instructions": "Kies een nieuwe aangepaste ID voor de oude AgentDefinition JSON. Het oude model en de directory worden ter referentie bewaard. De agent werkt met uw geselecteerde model en vertrouwde project. Onbekende tools verhinderen import.",
+    "path": "Verouderd agentbestandspad",
+    "pathHint": "Absoluut pad naar het oude JSON-bestand",
+    "id": "Geïmporteerde agent-ID",
+    "idHint": "Aangepaste ID, b.v. {example}",
+    "preview": "Bekijk een voorbeeld van de verouderde agent",
+    "confirm": "Bevestig het importeren",
+    "previewStatus": "Voorbeeld: {id}",
+    "doneStatus": "Klaar: {id}",
+    "skipped": "Overgeslagen: identieke definitie",
+    "tools": "Toegestane tools: {tools}",
+    "none": "Geen",
+    "origin": "Oude naam: {name} · Doel: {purpose}",
+    "runtime": "Verouderd model: {model} · Verouderde directory: {directory}",
+    "backup": "Back-up: {path}"
   }
 }

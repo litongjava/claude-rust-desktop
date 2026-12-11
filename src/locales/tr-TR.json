@@ -970,7 +970,8 @@
     "terminal": "Kaydedilen manuel terminal kabuğu",
     "environment": "ortam değişkeni",
     "settings": "yapılandırma",
-    "saved": "Kaydedildi. Yeni komutlar ve terminaller bu ayarları kullanır."
+    "saved": "Kaydedildi. Yeni komutlar ve terminaller bu ayarları kullanır.",
+    "builtin": "Yerleşik"
   },
   "ocr": {
     "running": "Yerel OCR",
@@ -3143,5 +3144,23 @@
       "reject": "{platform} eşleştirme isteği reddedilemedi. Bekleyen istekleri kontrol edin ve tekrar deneyin.",
       "withDetail": "{message} Ayrıntılar: {detail}"
     }
+  },
+  "legacyAgent": {
+    "title": "Eski bir CLI aracı dosyasını içe aktarın",
+    "instructions": "Eski Aracı Tanımı JSON için yeni bir özel kimlik seçin. Eski model ve dizin referans amaçlı tutulmaktadır. Aracı, seçtiğiniz model ve güvenilir projeyle çalışır. Bilinmeyen araçlar içe aktarmayı engelliyor.",
+    "path": "Eski aracı dosya yolu",
+    "pathHint": "Eski JSON dosyasının mutlak yolu",
+    "id": "İçe aktarılan temsilci kimliği",
+    "idHint": "Özel kimlik, ör. {example}",
+    "preview": "Eski aracıyı önizleyin",
+    "confirm": "İçe aktarmayı onayla",
+    "previewStatus": "Önizleme: {id}",
+    "doneStatus": "Bitmiş: {id}",
+    "skipped": "Atlandı: aynı tanım",
+    "tools": "İzin verilen araçlar: {tools}",
+    "none": "Hiçbiri",
+    "origin": "Eski ad: {name} · Amaç: {purpose}",
+    "runtime": "Eski model: {model} · Eski dizin: {directory}",
+    "backup": "Yedekleme: {path}"
   }
 }

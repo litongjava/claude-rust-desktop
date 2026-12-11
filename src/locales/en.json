@@ -970,7 +970,8 @@
     "terminal": "Saved manual terminal shell",
     "environment": "environment variable",
     "settings": "configuration",
-    "saved": "Saved. New commands and terminals use these settings."
+    "saved": "Saved. New commands and terminals use these settings.",
+    "builtin": "Built-in"
   },
   "ocr": {
     "running": "Local OCR",
@@ -3143,5 +3144,23 @@
       "reject": "Could not reject the {platform} pairing request. Check pending requests and try again.",
       "withDetail": "{message} Details: {detail}"
     }
+  },
+  "legacyAgent": {
+    "title": "Import a legacy CLI agent file",
+    "instructions": "Choose a new custom ID for the legacy AgentDefinition JSON. The old model and directory are kept for reference. The agent runs with your selected model and trusted project. Unknown tools prevent import.",
+    "path": "Legacy agent file path",
+    "pathHint": "Absolute path to the legacy JSON file",
+    "id": "Imported agent ID",
+    "idHint": "Custom ID, e.g. {example}",
+    "preview": "Preview legacy agent",
+    "confirm": "Confirm import",
+    "previewStatus": "Preview: {id}",
+    "doneStatus": "Finished: {id}",
+    "skipped": "Skipped: identical definition",
+    "tools": "Allowed tools: {tools}",
+    "none": "None",
+    "origin": "Legacy name: {name} · Purpose: {purpose}",
+    "runtime": "Legacy model: {model} · Legacy directory: {directory}",
+    "backup": "Backup: {path}"
   }
 }

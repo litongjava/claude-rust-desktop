@@ -970,7 +970,8 @@
     "terminal": "Shell salvo para o terminal manual",
     "environment": "variável de ambiente",
     "settings": "configuração",
-    "saved": "Salvo. Novos comandos e terminais usarão estas configurações."
+    "saved": "Salvo. Novos comandos e terminais usarão estas configurações.",
+    "builtin": "Integrado"
   },
   "ocr": {
     "running": "OCR local",
@@ -3143,5 +3144,23 @@
       "reject": "Não foi possível rejeitar a solicitação de emparelhamento {platform}. Verifique as solicitações pendentes e tente novamente.",
       "withDetail": "{message} Detalhes: {detail}"
     }
+  },
+  "legacyAgent": {
+    "title": "Importe um arquivo de agente CLI legado",
+    "instructions": "Escolha um novo ID personalizado para o AgentDefinition legado JSON. O modelo antigo e o diretório são mantidos para referência. O agente é executado com o modelo selecionado e o projeto confiável. Ferramentas desconhecidas impedem a importação.",
+    "path": "Caminho do arquivo do agente legado",
+    "pathHint": "Caminho absoluto para o arquivo legado JSON",
+    "id": "ID do agente importado",
+    "idHint": "ID personalizado, por ex. {example}",
+    "preview": "Visualizar agente legado",
+    "confirm": "Confirmar importação",
+    "previewStatus": "Visualização: {id}",
+    "doneStatus": "Concluído: {id}",
+    "skipped": "Ignorado: definição idêntica",
+    "tools": "Ferramentas permitidas: {tools}",
+    "none": "Nenhum",
+    "origin": "Nome legado: {name} · Objetivo: {purpose}",
+    "runtime": "Modelo legado: {model} · Diretório legado: {directory}",
+    "backup": "Backup: {path}"
   }
 }

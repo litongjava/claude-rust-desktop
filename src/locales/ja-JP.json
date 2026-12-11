@@ -970,7 +970,8 @@
     "terminal": "保存済みの手動ターミナルシェル",
     "environment": "環境変数",
     "settings": "設定",
-    "saved": "保存しました。新しいコマンドとターミナルに適用されます。"
+    "saved": "保存しました。新しいコマンドとターミナルに適用されます。",
+    "builtin": "内蔵"
   },
   "ocr": {
     "running": "ローカル OCR",
@@ -3143,5 +3144,23 @@
       "reject": "{platform} ペアリング要求を拒否できませんでした。保留中のリクエストを確認して、再試行してください。",
       "withDetail": "{message} 詳細: {detail}"
     }
+  },
+  "legacyAgent": {
+    "title": "レガシー CLI エージェント ファイルをインポートする",
+    "instructions": "従来の AgentDefinition JSON の新しいカスタム ID を選択します。古いモデルとディレクトリは参照用に保存されます。エージェントは、選択したモデルと信頼できるプロジェクトで実行されます。不明なツールによりインポートが妨げられています。",
+    "path": "レガシーエージェントファイルパス",
+    "pathHint": "従来の JSON ファイルへの絶対パス",
+    "id": "インポートされたエージェント ID",
+    "idHint": "カスタムID、例: {example}",
+    "preview": "従来のエージェントのプレビュー",
+    "confirm": "インポートの確認",
+    "previewStatus": "プレビュー: {id}",
+    "doneStatus": "完了: {id}",
+    "skipped": "省略: 同一の定義",
+    "tools": "許可されているツール: {tools}",
+    "none": "なし",
+    "origin": "従来の名前: {name} · 目的: {purpose}",
+    "runtime": "レガシー モデル: {model} · レガシー ディレクトリ: {directory}",
+    "backup": "バックアップ: {path}"
   }
 }

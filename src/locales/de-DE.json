@@ -970,7 +970,8 @@
     "terminal": "Gespeicherte Shell für manuelle Terminals",
     "environment": "Umgebungsvariable",
     "settings": "Konfiguration",
-    "saved": "Gespeichert. Neue Befehle und Terminals verwenden diese Einstellungen."
+    "saved": "Gespeichert. Neue Befehle und Terminals verwenden diese Einstellungen.",
+    "builtin": "Eingebaut"
   },
   "ocr": {
     "running": "Lokale OCR",
@@ -3143,5 +3144,23 @@
       "reject": "Die Kopplungsanfrage {platform} konnte nicht abgelehnt werden. Überprüfen Sie die ausstehenden Anfragen und versuchen Sie es erneut.",
       "withDetail": "{message} Details: {detail}"
     }
+  },
+  "legacyAgent": {
+    "title": "Importieren Sie eine ältere CLI-Agentendatei",
+    "instructions": "Wählen Sie eine neue benutzerdefinierte ID für die alte AgentDefinition JSON. Das alte Modell und Verzeichnis werden als Referenz aufbewahrt. Der Agent wird mit Ihrem ausgewählten Modell und vertrauenswürdigen Projekt ausgeführt. Unbekannte Tools verhindern den Import.",
+    "path": "Dateipfad des alten Agenten",
+    "pathHint": "Absoluter Pfad zur alten JSON-Datei",
+    "id": "Importierte Agenten-ID",
+    "idHint": "Benutzerdefinierte ID, z. B. {example}",
+    "preview": "Vorschau des Legacy-Agenten",
+    "confirm": "Bestätigen Sie den Import",
+    "previewStatus": "Vorschau: {id}",
+    "doneStatus": "Fertiggestellt: {id}",
+    "skipped": "Übersprungen: identische Definition",
+    "tools": "Erlaubte Werkzeuge: {tools}",
+    "none": "Keiner",
+    "origin": "Legacy-Name: {name} · Zweck: {purpose}",
+    "runtime": "Legacy-Modell: {model} · Legacy-Verzeichnis: {directory}",
+    "backup": "Sicherung: {path}"
   }
 }
