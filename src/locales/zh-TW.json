@@ -1856,7 +1856,8 @@
     "graphView": "圖譜檢視",
     "listView": "清單檢視",
     "refresh": "重新整理",
-    "close": "關閉"
+    "close": "關閉",
+    "titleRequired": "請輸入筆記標題後再儲存。"
   },
   "livePreview": {
     "typePrototype": "互動原型",

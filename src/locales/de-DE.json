@@ -1856,7 +1856,8 @@
     "graphView": "Graph view",
     "listView": "List view",
     "refresh": "Refresh",
-    "close": "Close"
+    "close": "Close",
+    "titleRequired": "Enter einen Titel, bevor Sie die Notiz speichern."
   },
   "livePreview": {
     "typePrototype": "Interactive prototype",

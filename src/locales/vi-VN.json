@@ -1856,7 +1856,8 @@
     "graphView": "Graph view",
     "listView": "List view",
     "refresh": "Refresh",
-    "close": "Close"
+    "close": "Close",
+    "titleRequired": "Enter tiêu đề trước khi lưu ghi chú."
   },
   "livePreview": {
     "typePrototype": "Interactive prototype",

@@ -1856,7 +1856,8 @@
     "graphView": "Graph view",
     "listView": "List view",
     "refresh": "Refresh",
-    "close": "Close"
+    "close": "Close",
+    "titleRequired": "Enter judul sebelum menyimpan catatan."
   },
   "livePreview": {
     "typePrototype": "Interactive prototype",

@@ -1856,7 +1856,8 @@
     "graphView": "图谱视图",
     "listView": "列表视图",
     "refresh": "刷新",
-    "close": "关闭"
+    "close": "关闭",
+    "titleRequired": "请输入笔记标题后再保存。"
   },
   "livePreview": {
     "typePrototype": "交互原型",

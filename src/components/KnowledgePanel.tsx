@@ -75,6 +75,7 @@ const KnowledgePanel: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
   const [editTitle, setEditTitle] = useState('');
   const [editContent, setEditContent] = useState('');
   const [editTags, setEditTags] = useState('');
+  const [titleMissing, setTitleMissing] = useState(false);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [importText, setImportText] = useState<string | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -146,26 +147,24 @@ const KnowledgePanel: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
 
   const selectedNode = nodes.find(n => n.id === selectedId) || null;
 
-  const handleCreate = async () => {
-    const id = crypto.randomUUID();
-    const now = new Date().toISOString();
-    const node: KnowledgeNode = {
-      id, title: 'New Note', content: '', tags: editTags.split(',').map(t => t.trim()).filter(Boolean),
-      links: [], backlinks: [], created_at: now, updated_at: now, source: 'manual', file_path: null,
-    };
-    await kb.add(node);
-    setSelectedId(id);
-    setEditTitle('New Note');
+  const handleCreate = () => {
+    setSelectedId(null);
+    setEditTitle('');
     setEditContent('');
+    setTitleMissing(false);
     setEditorOpen(true);
-    await loadData();
   };
 
   const handleSave = async () => {
-    if (!selectedNode) return;
+    const title = editTitle.trim();
+    if (!title) { setTitleMissing(true); return; }
     const now = new Date().toISOString();
-    const updated = { ...selectedNode, title: editTitle || selectedNode.title, content: editContent, tags: editTags.split(',').map(t => t.trim()).filter(Boolean), updated_at: now };
+    const updated: KnowledgeNode = {
+      ...(selectedNode ?? { id: crypto.randomUUID(), links: [], backlinks: [], created_at: now, source: 'manual', file_path: null }),
+      title, content: editContent, tags: editTags.split(',').map(t => t.trim()).filter(Boolean), updated_at: now,
+    };
     await kb.add(updated);
+    setSelectedId(updated.id);
     setEditorOpen(false);
     await loadData();
   };
@@ -220,7 +219,7 @@ const KnowledgePanel: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
       {/* Content */}
       <div className="flex-1 flex overflow-hidden">
         {/* Left: Graph or List */}
-        <div className={`${selectedNode ? 'w-1/2' : 'flex-1'} border-r border-deepseek-border flex flex-col`}>
+        <div className={`${selectedNode || editorOpen ? 'w-1/2' : 'flex-1'} border-r border-deepseek-border flex flex-col`}>
           {loading ? (
             <div className="flex-1 flex items-center justify-center"><Loader2 size={20} className="animate-spin text-accent" /></div>
           ) : viewMode === 'graph' && graph.length > 0 ? (
@@ -279,27 +278,28 @@ const KnowledgePanel: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
         </div>
 
         {/* Right: Detail */}
-        {selectedNode && (
+        {(selectedNode || editorOpen) && (
           <div className="flex-1 flex flex-col overflow-hidden">
             {editorOpen ? (
               <div className="flex-1 flex flex-col p-3 gap-2 overflow-y-auto">
-                <input value={editTitle} onChange={e => setEditTitle(e.target.value)}
+                <input value={editTitle} aria-invalid={titleMissing} onChange={e => { setEditTitle(e.target.value); setTitleMissing(false); }}
                   className="w-full bg-deepseek-hover text-[14px] font-semibold text-deepseek-text px-2.5 py-1.5 rounded-lg outline-none" placeholder={t('knowledge.titleField')} />
                 <textarea value={editContent} onChange={e => setEditContent(e.target.value)}
                   className="flex-1 bg-deepseek-hover text-[12px] text-deepseek-text p-2.5 rounded-lg outline-none resize-none font-mono leading-relaxed" placeholder={t('knowledge.content')} />
                 <input value={editTags} onChange={e => setEditTags(e.target.value)}
                   className="w-full bg-deepseek-hover text-[11px] text-deepseek-text px-2.5 py-1.5 rounded-lg outline-none" placeholder={t('knowledge.tags')} />
+                {titleMissing && <p role="alert" className="text-[12px] text-danger">{t('knowledge.titleRequired')}</p>}
                 <div className="flex gap-2">
                   <button onClick={handleSave} className="px-3 py-1.5 bg-accent-subtle text-accent text-[11px] rounded-lg hover:bg-accent-subtle">{t('knowledge.save')}</button>
                   <button onClick={() => setEditorOpen(false)} className="px-3 py-1.5 bg-deepseek-hover text-deepseek-textSecondary text-[11px] rounded-lg">{t('knowledge.cancel')}</button>
                 </div>
               </div>
-            ) : (
+            ) : selectedNode && (
               <div className="flex-1 overflow-y-auto p-4">
                 <div className="flex items-center justify-between mb-3">
                   <h3 className="text-[14px] font-semibold text-deepseek-text">{selectedNode.title}</h3>
                   <div className="flex gap-1">
-                    <button onClick={() => setEditorOpen(true)} className="p-1.5 rounded hover:bg-deepseek-hover text-deepseek-textSecondary"><Edit3 size={13} /></button>
+                    <button onClick={() => { setTitleMissing(false); setEditorOpen(true); }} className="p-1.5 rounded hover:bg-deepseek-hover text-deepseek-textSecondary"><Edit3 size={13} /></button>
                     <button onClick={() => handleDelete(selectedNode.id)} className="p-1.5 rounded hover:bg-red-500/10 text-red-400"><Trash2 size={13} /></button>
                   </div>
                 </div>

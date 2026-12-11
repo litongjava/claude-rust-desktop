@@ -102,6 +102,10 @@ async fn rejects_bad_input_and_missing_nodes() {
         let error = request(&app, method, suffix, body, StatusCode::BAD_REQUEST).await;
         assert!(error["error"].as_str().is_some_and(|s| !s.is_empty()));
     }
+    assert_eq!(
+        request(&app, "GET", "", None, StatusCode::OK).await,
+        json!([])
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -1856,7 +1856,8 @@
     "graphView": "Graph view",
     "listView": "List view",
     "refresh": "Refresh",
-    "close": "Close"
+    "close": "Close",
+    "titleRequired": "Notu kaydetmeden önce Enter bir başlık girin."
   },
   "livePreview": {
     "typePrototype": "Interactive prototype",

@@ -1856,7 +1856,8 @@
     "graphView": "Graph view",
     "listView": "List view",
     "refresh": "Refresh",
-    "close": "Close"
+    "close": "Close",
+    "titleRequired": "Enter 메모를 저장하기 전에 제목을 입력하세요."
   },
   "livePreview": {
     "typePrototype": "Interactive prototype",

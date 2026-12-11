@@ -1856,7 +1856,8 @@
     "graphView": "Graph view",
     "listView": "List view",
     "refresh": "Refresh",
-    "close": "Close"
+    "close": "Close",
+    "titleRequired": "メモを保存する前に、Enter タイトルを付けてください。"
   },
   "livePreview": {
     "typePrototype": "Interactive prototype",
