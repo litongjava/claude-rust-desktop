@@ -103,6 +103,7 @@ impl Fixture {
             "prompt": prompt,
         });
         let provider = self.provider(window, max_tokens);
+        let settings = crate::config::WebFetchSettings::default();
         approved_auto_call(
             "WebFetch",
             &input,
@@ -111,6 +112,9 @@ impl Fixture {
             web_fetch_with_prompt(
                 input.clone(),
                 &provider,
+                None,
+                &settings,
+                None,
                 None,
                 Some((input["url"].as_str().unwrap(), true)),
                 crate::native_engine::request_options::RequestOptions::for_session(None),
