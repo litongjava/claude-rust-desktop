@@ -970,7 +970,8 @@
     "terminal": "Zapisana powłoka terminala ręcznego",
     "environment": "zmienna środowiskowa",
     "settings": "konfiguracja",
-    "saved": "Zapisano. Nowe polecenia i terminale użyją tych ustawień."
+    "saved": "Zapisano. Nowe polecenia i terminale użyją tych ustawień.",
+    "builtin": "Wbudowany"
   },
   "ocr": {
     "running": "Lokalny OCR",

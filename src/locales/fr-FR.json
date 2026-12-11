@@ -970,7 +970,8 @@
     "terminal": "Shell enregistré pour le terminal manuel",
     "environment": "variable d’environnement",
     "settings": "configuration",
-    "saved": "Enregistré. Ces paramètres s’appliquent aux nouvelles commandes et aux nouveaux terminaux."
+    "saved": "Enregistré. Ces paramètres s’appliquent aux nouvelles commandes et aux nouveaux terminaux.",
+    "builtin": "Intégré"
   },
   "ocr": {
     "running": "OCR local",

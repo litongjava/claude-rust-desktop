@@ -970,7 +970,8 @@
     "terminal": "Saved manual terminal shell",
     "environment": "environment variable",
     "settings": "configuration",
-    "saved": "Saved. New commands and terminals use these settings."
+    "saved": "Saved. New commands and terminals use these settings.",
+    "builtin": "Built-in"
   },
   "ocr": {
     "running": "Local OCR",

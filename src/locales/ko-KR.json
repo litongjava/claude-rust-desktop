@@ -970,7 +970,8 @@
     "terminal": "저장된 수동 터미널 셸",
     "environment": "환경 변수",
     "settings": "설정",
-    "saved": "저장되었습니다. 새 명령과 터미널에 적용됩니다."
+    "saved": "저장되었습니다. 새 명령과 터미널에 적용됩니다.",
+    "builtin": "내장"
   },
   "ocr": {
     "running": "로컬 OCR",

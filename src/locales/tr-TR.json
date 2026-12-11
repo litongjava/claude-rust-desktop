@@ -970,7 +970,8 @@
     "terminal": "Kaydedilen manuel terminal kabuğu",
     "environment": "ortam değişkeni",
     "settings": "yapılandırma",
-    "saved": "Kaydedildi. Yeni komutlar ve terminaller bu ayarları kullanır."
+    "saved": "Kaydedildi. Yeni komutlar ve terminaller bu ayarları kullanır.",
+    "builtin": "Yerleşik"
   },
   "ocr": {
     "running": "Yerel OCR",

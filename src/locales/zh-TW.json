@@ -970,7 +970,8 @@
     "terminal": "已儲存的手動終端 Shell",
     "environment": "環境變數",
     "settings": "設定",
-    "saved": "已儲存。新命令和終端將使用這些設定。"
+    "saved": "已儲存。新命令和終端將使用這些設定。",
+    "builtin": "內建"
   },
   "ocr": {
     "running": "本機 OCR",

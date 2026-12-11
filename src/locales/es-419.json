@@ -970,7 +970,8 @@
     "terminal": "Shell guardado para la terminal manual",
     "environment": "variable de entorno",
     "settings": "configuración",
-    "saved": "Guardado. Los nuevos comandos y terminales usarán esta configuración."
+    "saved": "Guardado. Los nuevos comandos y terminales usarán esta configuración.",
+    "builtin": "Incorporado"
   },
   "ocr": {
     "running": "OCR local",

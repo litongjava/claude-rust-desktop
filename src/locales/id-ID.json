@@ -970,7 +970,8 @@
     "terminal": "Shell terminal manual tersimpan",
     "environment": "variabel lingkungan",
     "settings": "konfigurasi",
-    "saved": "Tersimpan. Perintah dan terminal baru menggunakan pengaturan ini."
+    "saved": "Tersimpan. Perintah dan terminal baru menggunakan pengaturan ini.",
+    "builtin": "Bawaan"
   },
   "ocr": {
     "running": "OCR lokal",

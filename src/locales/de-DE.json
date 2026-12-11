@@ -970,7 +970,8 @@
     "terminal": "Gespeicherte Shell für manuelle Terminals",
     "environment": "Umgebungsvariable",
     "settings": "Konfiguration",
-    "saved": "Gespeichert. Neue Befehle und Terminals verwenden diese Einstellungen."
+    "saved": "Gespeichert. Neue Befehle und Terminals verwenden diese Einstellungen.",
+    "builtin": "Eingebaut"
   },
   "ocr": {
     "running": "Lokale OCR",

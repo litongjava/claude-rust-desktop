@@ -970,7 +970,8 @@
     "terminal": "Shell salvo para o terminal manual",
     "environment": "variável de ambiente",
     "settings": "configuração",
-    "saved": "Salvo. Novos comandos e terminais usarão estas configurações."
+    "saved": "Salvo. Novos comandos e terminais usarão estas configurações.",
+    "builtin": "Integrado"
   },
   "ocr": {
     "running": "OCR local",

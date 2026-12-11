@@ -970,7 +970,8 @@
     "terminal": "已保存的手动终端 Shell",
     "environment": "环境变量",
     "settings": "配置文件",
-    "saved": "已保存，后续命令和新建终端使用此配置。"
+    "saved": "已保存，后续命令和新建终端使用此配置。",
+    "builtin": "内置"
   },
   "ocr": {
     "running": "本地 OCR",

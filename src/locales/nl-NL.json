@@ -970,7 +970,8 @@
     "terminal": "Opgeslagen shell voor handmatige terminals",
     "environment": "omgevingsvariabele",
     "settings": "configuratie",
-    "saved": "Opgeslagen. Nieuwe opdrachten en terminals gebruiken deze instellingen."
+    "saved": "Opgeslagen. Nieuwe opdrachten en terminals gebruiken deze instellingen.",
+    "builtin": "Ingebouwd"
   },
   "ocr": {
     "running": "Lokale OCR",
