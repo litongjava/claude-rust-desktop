@@ -251,6 +251,27 @@ async fn bash_missing_command_reminder_survives_resume_and_ignores_other_failure
     assert!(!outputs[2].contains("is not installed"), "{}", outputs[2]);
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn bash_rg_missing_command_reminder_uses_the_shell_that_ran() {
+    // Identical diagnostics can come from a script even when the caller has rg.
+    // Do not depend on whether the test host installed an external executable.
+    let diagnostic = "printf 'bash: line 1: rg: command not found\\n' >&2; exit 127";
+    let env = start(vec![
+        ("Bash", json!({"shell":"brush", "command":diagnostic})),
+        ("Bash", json!({"shell":"bash", "command":diagnostic})),
+    ])
+    .await;
+    let output = run(&env, "Check the rg diagnostics", &["bypass"]).await;
+    assert!(output.status.success());
+    let requests = env.fixture.requests.lock().unwrap();
+    let brush = last_tool_output(&requests[1]).unwrap();
+    let bash = last_tool_output(&requests[2]).unwrap();
+    assert!(brush.contains("rg: command not found"), "{brush}");
+    assert!(!brush.contains("rg is not installed"), "{brush}");
+    assert!(bash.contains("<system-reminder>rg is not installed."), "{bash}");
+}
+
 const MIXED_PATCH: &str = "\
 *** Begin Patch
 *** Add File: sub/added.txt

@@ -531,6 +531,8 @@ cargo test --locked -p deepseek-code-cli --bin dcl -- monitor_events_are_queued_
 
 ### H. 提示词与工具配置
 
+缺失命令提醒：`cargo test --locked -p deepseek-code-core --lib missing_programs_line` 用空 PATH 检查 Brush 不缺 `rg`、外部 shell 缺 `rg`；`cargo test --locked -p deepseek-code-cli --test tools_cli missing_command_reminder` 用实际 Bash 工具核对逐次 shell 覆盖和提醒去重。
+
 回合中删除工作区：`cargo test --locked -p deepseek-code-cli --test tools_cli -- removed_workspace`。Unix 上用实际 `dcl` 和本地 mock：OpenAI 的 Bash 切到另一个目录再删除工作区，Anthropic 的 Bash 删除当前目录及其父目录。检查相对路径 Read 和 Bash pwd 使用保存的 cwd 或最近仍存在的祖先，每个后续请求只有一条工作区提醒，最终文本正常返回、退出 0。另查 resume 不能把临时 cwd 当成项目，新启动缺失的 `-C` 仍在请求 provider 前报错。
 
 `namespaced_direct_read_resolves_once_and_unknown_still_fails` 和 `namespaced_nested_read_uses_normal_permissions`：直接调用和脚本内的 `functions.Read` 都按 `Read` 分发，只移除一层前缀；拒绝规则按原工具名生效。

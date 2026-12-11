@@ -190,6 +190,11 @@ impl BashCoachingState {
         let Ok(value) = serde_json::from_str::<Value>(error) else { return };
         let Some(stderr) = value["stderr"].as_str() else { return };
         for name in stderr.lines().filter_map(missing_command_name) {
+            // Use the shell that actually ran this call, not the session default:
+            // an explicit external shell has no access to Brush's built-in rg.
+            if name == "rg" && value["shell"] == "brush" {
+                continue;
+            }
             if !self.missing_commands.insert(name.to_owned()) {
                 continue;
             }
