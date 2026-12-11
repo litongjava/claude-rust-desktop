@@ -1068,6 +1068,8 @@ stream-json 宿主在一轮进行中发送的普通用户消息不再只等这�
 
 `prompt::tests::missing_programs_line_uses_injected_path_and_omits_installed_tools` 用隔离的 PATH 验证环境提示；Linux 的 `tools_cli bash_missing_command_reminder_survives_resume_and_ignores_other_failures` 检查 brush/bash 的真实错误输出，同一会话恢复后不再重复提示，普通非零退出不提示安装。
 
+`prompt::tests::parallel_call_rule_lives_with_shell_batching_outside_static_cache_blocks` 检查独立调用在同一响应并行发出、依赖调用分开发出的规则只出现一次，和 shell 串联指引同处会话尾段，不改变四个静态缓存断点。
+
 ## ApplyPatch 补丁工具
 
 `both_full_replacement_forms_require_a_read_and_apply_as_one_update` 覆盖 Add 覆盖已有文件和相邻 Delete + Add：未读时整补丁拒绝，Read 仍读到原内容，重试只报告一次 update。

@@ -108,6 +108,7 @@ pub fn default_system_prompt(_profile: PromptProfile, name: &str) -> String {
 pub const STANDALONE_FRONTEND: &str = "# Runtime\nLaunched using the dcl command and running directly in a terminal. No Desktop window or Bridge server.";
 
 const SESSION_TIPS_TEMPLATE: &str = r#"# Shell and tool batching
+- When several tool calls do not depend on each other's results (reads, searches, status checks, independent tests), send them together as parallel tool calls in one response; make separate requests only when a call needs an earlier result.
 - Combine sequential shell steps into ONE `Bash` call using `&&` (dependent steps), `;` with `echo '---'` (independent checks), `for` loops, or a self-contained multi-line script (~5–15 lines) when a workflow has variables, predictable fallbacks (missing dir, locked target), and final verification—instead of serial single-command turns. For repetitive short checks or CLI/UI verifications (e.g. `adb`/`dsb`/`curl`/inspect runs), batch multiple assertions or state queries into one script or single JSON-returning evaluation rather than dozens of 1-command turns. Use `set -euo pipefail` in Bash (or check `$LASTEXITCODE` and `try/catch` in PowerShell), and keep unrelated or high-risk irreversible actions separate.
   {example}
 - Keep `Read`/`Grep`/`Glob` for reading and searching source files; read multiple related files in one `Read` call with `files` (e.g. `Read({"files":[{"file_path":"src/a.ts"},{"file_path":"src/b.ts","offset":1,"limit":120}]})`) or batch calls in parallel in one turn. When chaining file search/read directly with shell commands or pipes, use `dc-glob`, `dc-grep`, and `dc-read`—the shell CLI equivalents of the built-in `Glob`, `Grep`, and `Read` tools (same `.gitignore`, mtime sort, and line numbers; e.g. `dc-grep "HeaderBar" src --glob "*.vue" | head -20 && dc-read src/App.vue --offset 1 --limit 60`; use native `Read` for images)—instead of raw `cat`/`sed`/`head`/`tail`/`grep`/`find`.
@@ -1975,6 +1976,18 @@ mod tests {
         }
         let end: String = system.chars().skip(system.chars().count().saturating_sub(160)).collect();
         println!("system prompt end:\n{end}");
+    }
+
+    #[test]
+    fn parallel_call_rule_lives_with_shell_batching_outside_static_cache_blocks() {
+        let rules = SessionReminders::default().system_rules();
+        let system = compose_system_prompt_in(Some(&rules), PromptProfile::Code);
+        let blocks = cache_blocks(&system).unwrap();
+        assert_eq!(blocks.iter().filter(|(_, cached)| *cached).count(), 4);
+        let rule = "send them together as parallel tool calls in one response";
+        assert_eq!(system.matches(rule).count(), 1);
+        let (text, cached) = blocks.iter().find(|(text, _)| text.contains(rule)).unwrap();
+        assert!(!cached && text.contains("Combine sequential shell steps into ONE `Bash` call"));
     }
 
     #[test]
