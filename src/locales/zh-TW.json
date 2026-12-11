@@ -338,7 +338,8 @@
     "deleteFailed": "刪除任務失敗：{error}",
     "executeFailed": "執行任務失敗：{error}",
     "toggleFailed": "切換任務狀態失敗：{error}",
-    "desktopOnly": "排程任務由 DeepSeek Code 桌面版執行。請在桌面版中開啟此頁面來建立和管理。"
+    "desktopOnly": "排程任務由 DeepSeek Code 桌面版執行。請在桌面版中開啟此頁面來建立和管理。",
+    "nextRun": "下次運行：{time}"
   },
   "settings": {
     "title": "設定",
