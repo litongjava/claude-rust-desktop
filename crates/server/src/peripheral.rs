@@ -10,6 +10,8 @@ use std::{
 };
 use tokio::sync::watch;
 
+mod workspace;
+
 #[derive(Default)]
 pub struct PeripheralHost {
     task: Mutex<Option<tokio::task::JoinHandle<Result<()>>>>,
@@ -195,6 +197,7 @@ pub async fn run(context: ServiceContext, host: &PeripheralHost, request: Reques
                 use deepseek_code_core::services::project_templates as projects;
                 let template=if let Some(file)=template_file { projects::load_template(&file)? } else { projects::builtin_templates().into_iter().find(|t|t.name==template).context("Unknown project template")? };
                 let plan=projects::preview(&parent,&name,&template,&variables,git,vscode)?;
+                ensure!(plan.commands.is_empty() || deepseek_code_core::runtime::confined_workspace().is_none(), "Project template commands are unavailable for workspace-confined accounts");
                 if preview {Ok(json!(plan))} else {Ok(json!({"created":projects::create(plan,allow_commands).await?}))}
             }
             Request::NetworkCancel { id } => { if let Some(sender)=host.voice_jobs.lock().unwrap().remove(&id) { let _=sender.send(true); } Ok(json!({"cancelled":id})) },

@@ -36,6 +36,13 @@ describe('shared service controls', () => {
     expect(args.name).toMatch(/^STAGED_/);expect(args.name).not.toBe('TEAM_SYNC_TOKEN');
     expect(invoke).toHaveBeenCalledWith('peripheral_credential_delete', {name:args.name});
   });
+  it.each([true, false])('describes only the available voice credential control (desktop: %s)', async desktop => {
+    vi.stubGlobal('__TAURI_INTERNALS__', desktop ? {} : undefined);
+    render(<ServicesSettings />);await screen.findByText('Save memory');
+    expect(!!screen.queryByText(/Leave the credential empty to keep the saved one/)).toBe(desktop);
+    expect(!!screen.queryByLabelText('Voice credential')).toBe(desktop);
+    expect(!!screen.queryByText(/server reads this credential from its VOICE_API_KEY/)).toBe(!desktop);
+  });
   it('on the web, names the server environment variable instead of storing a credential', async () => {
     vi.stubGlobal('__TAURI_INTERNALS__', undefined);
     render(<ServicesSettings />);await screen.findByText('Save memory');
