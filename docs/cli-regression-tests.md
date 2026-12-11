@@ -34,6 +34,8 @@ Windows 调试构建需要较大的栈：工具调用会嵌套很深的 future�
 
 内置工具执行路径改动后，运行 `env -u RUST_MIN_STACK -u DEEPSEEK_CODE_SANDBOX_MODE cargo test --locked -p deepseek-code-core --lib -- coaching`。确认 `bash_coaching_is_a_separate_reminder_on_both_protocols` 在仓库默认的 16 MiB 栈上跑完两个协议，不能通过增大测试栈避开溢出。
 
+同一改动还要运行 `env -u DEEPSEEK_CODE_SANDBOX_MODE cargo test --locked -p deepseek-code-cli --test sessions_misc sdk::`。确认子代理完成回调继承、请求字段传递和工具限制检查，ToolScript 的独立进程实际执行常驻 ApplyPatch 和获准的 Write。若子代理用例报 `CLI ended before a result`，先看 `dcl-worker` 的 stderr；若 ToolScript 已发出第一次审批却等不到后续帧，私有进程的 stderr 默认去了空设备。可仅在测试环境用 `DEEPSEEK_CODE_TOOLSCRIPT_WORKER_EXE` 指向转存 stderr 后 `exec` 同一待测 CLI 的脚本，以区别栈溢出与审批协议错误，不要放宽等待期限。
+
 同一宿主环境还会带出 `DEEPSEEK_CODE_WORKER_MODEL`、`DEEPSEEK_CODE_WORKER_AUTO_ROUTE` 和 `DEEPSEEK_CODE_CHILD_API_KEY`。`batch` 用例启动的 Worker 会继承这些变量，宿主的模型快照与用例自己指定的 `--model` 不一致，Worker 直接报 `Worker model snapshot does not match the selected model` 退出，表现为 `status: "failed"` 而不是 `cancelled`/`completed`。跑测试时连同这三个变量一起清除：`env -u DEEPSEEK_CODE_WORKER_MODEL -u DEEPSEEK_CODE_WORKER_AUTO_ROUTE -u DEEPSEEK_CODE_CHILD_API_KEY ...`。
 
 ## 知识库 Markdown 引用（desktop feature）

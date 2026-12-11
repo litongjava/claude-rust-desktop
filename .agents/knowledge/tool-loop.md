@@ -3,7 +3,7 @@ name: tool-loop
 description: 修改双协议的工具调用、并发调度、耗时事件或结果提醒时读。
 paths: crates/core/src/native_engine/tool_loop.rs, crates/core/src/native_engine/tool_loop/**
 symbols: continue_openai, continue_anthropic, tool_batches, execute_tool_batch, dispatch_tool_call, execute_builtin_tool, CardHints::for_result
-verified_at: 8dd97b1f3800a3adf17d77ba0933bad171001f7f
+verified_at: a1526ef6156ed5ce281cdeba8c53afc064a96676
 ---
 ## 职责
 
@@ -31,3 +31,5 @@ verified_at: 8dd97b1f3800a3adf17d77ba0933bad171001f7f
 ## 测试
 
 core 库过滤器 `parallel_tool_tests` 检查批次调度，`bash_coaching_is_a_separate_reminder_on_both_protocols` 检查独立提醒。`project_knowledge::tests::session` 检查提示上限和去重；CLI 的 `--test hooks_security experience::knowledge::` 检查双协议的工具结果和恢复。
+
+修改内置工具的任务局部作用域时，CLI 的 `--test sessions_misc sdk::` 会在两种实际栈上执行工具：子代理使用 CLI 的 `dcl-worker` 线程；ToolScript 的独立进程从 `main` 进入 `toolscript_job::run_worker_from_env`。core 库测试不能替代这两条路径。
