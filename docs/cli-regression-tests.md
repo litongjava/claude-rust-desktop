@@ -34,6 +34,10 @@ Windows 调试构建需要较大的栈：工具调用会嵌套很深的 future�
 
 同一宿主环境还会带出 `DEEPSEEK_CODE_WORKER_MODEL`、`DEEPSEEK_CODE_WORKER_AUTO_ROUTE` 和 `DEEPSEEK_CODE_CHILD_API_KEY`。`batch` 用例启动的 Worker 会继承这些变量，宿主的模型快照与用例自己指定的 `--model` 不一致，Worker 直接报 `Worker model snapshot does not match the selected model` 退出，表现为 `status: "failed"` 而不是 `cancelled`/`completed`。跑测试时连同这三个变量一起清除：`env -u DEEPSEEK_CODE_WORKER_MODEL -u DEEPSEEK_CODE_WORKER_AUTO_ROUTE -u DEEPSEEK_CODE_CHILD_API_KEY ...`。
 
+## 知识库 Markdown 引用（desktop feature）
+
+`cargo test --locked -p deepseek-code-core --lib imported_title_link_connects_only_existing_notes`：导入同时包含已有标题和缺失标题的笔记，重新加载后图谱只有指向已有笔记 ID 的边，目标笔记的反向链接指回导入笔记。另按上方命令检查 CLI 不启用 desktop feature 时仍能编译。
+
 ## 飞书 / Lark 登录和长连接收发
 
 - `cargo test --locked -p deepseek-code-cli --test tools_cli im_login::`：用隔离数据目录启动 `dcl`。登录成功时按配置语言提示一次 `dcl im run`；失败时保留非零退出码和具体原因，并说明该命令可监听已配置的账号。仅查看状态时没有启动提示。

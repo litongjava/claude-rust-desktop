@@ -4,7 +4,7 @@ pub mod github_hub;
 pub use flow::*;
 
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use tokio::sync::RwLock;
 
@@ -14,11 +14,11 @@ pub struct KnowledgeNode {
     pub title: String,
     pub content: String,
     pub tags: Vec<String>,
-    pub links: Vec<String>,        // IDs of linked nodes ([[wiki-links]])
-    pub backlinks: Vec<String>,    // IDs of nodes linking to this
+    pub links: Vec<String>,     // Raw [[wiki-links]]: note titles or IDs
+    pub backlinks: Vec<String>, // IDs of nodes linking to this
     pub created_at: String,
     pub updated_at: String,
-    pub source: String,            // 'manual' | 'import' | 'chat_auto'
+    pub source: String, // 'manual' | 'import' | 'chat_auto'
     pub file_path: Option<String>,
 }
 
@@ -66,19 +66,43 @@ impl KnowledgeBase {
         self.rebuild_backlinks().await;
     }
 
-    async fn rebuild_backlinks(&self) {
-        let nodes = self.nodes.read().await;
-        let mut backlink_map: HashMap<String, Vec<String>> = HashMap::new();
+    fn resolved_edges(nodes: &HashMap<String, KnowledgeNode>) -> Vec<GraphEdge> {
+        let mut titles = HashMap::<&str, &str>::new();
+        for node in nodes.values() {
+            // Resolve duplicate titles consistently across reloads.
+            titles
+                .entry(&node.title)
+                .and_modify(|id| *id = (*id).min(&node.id))
+                .or_insert(&node.id);
+        }
+        let mut edges = Vec::new();
         for node in nodes.values() {
             for link in &node.links {
-                backlink_map.entry(link.clone()).or_default().push(node.id.clone());
+                let target = nodes
+                    .get(link)
+                    .map(|n| n.id.as_str())
+                    .or_else(|| titles.get(link.as_str()).copied());
+                if let Some(id) = target {
+                    edges.push(GraphEdge {
+                        source: node.id.clone(),
+                        target: id.to_owned(),
+                        weight: 1.0,
+                    });
+                }
             }
         }
-        drop(nodes);
+        edges
+    }
+
+    async fn rebuild_backlinks(&self) {
         let mut nodes = self.nodes.write().await;
-        for (target_id, sources) in backlink_map {
-            if let Some(node) = nodes.get_mut(&target_id) {
-                node.backlinks = sources;
+        let edges = Self::resolved_edges(&nodes);
+        for node in nodes.values_mut() {
+            node.backlinks.clear();
+        }
+        for edge in edges {
+            if let Some(node) = nodes.get_mut(&edge.target) {
+                node.backlinks.push(edge.source);
             }
         }
     }
@@ -121,20 +145,11 @@ impl KnowledgeBase {
     pub async fn get_graph(&self) -> KnowledgeGraph {
         let nodes = self.nodes.read().await;
         let node_list: Vec<KnowledgeNode> = nodes.values().cloned().collect();
-        let mut edges = Vec::new();
-        let id_set: HashSet<&str> = nodes.keys().map(|s| s.as_str()).collect();
-        for node in nodes.values() {
-            for link in &node.links {
-                if id_set.contains(link.as_str()) {
-                    edges.push(GraphEdge {
-                        source: node.id.clone(),
-                        target: link.clone(),
-                        weight: 1.0,
-                    });
-                }
-            }
+        let edges = Self::resolved_edges(&nodes);
+        KnowledgeGraph {
+            nodes: node_list,
+            edges,
         }
-        KnowledgeGraph { nodes: node_list, edges }
     }
 
     pub async fn import_markdown(&self, file_path: &str, content: &str) -> Result<String, String> {
@@ -187,3 +202,27 @@ pub struct IntelEngine {
     pub intel: ProjectIntel,
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn imported_title_link_connects_only_existing_notes() {
+        let dir = tempfile::tempdir().unwrap();
+        let kb = KnowledgeBase::new(dir.path().to_owned());
+        let target = kb
+            .import_markdown("部署清单.md", "Checklist")
+            .await
+            .unwrap();
+        let source = kb
+            .import_markdown("handover.md", "See [[部署清单]] and [[missing]].")
+            .await
+            .unwrap();
+        kb.load().await;
+        let graph = kb.get_graph().await;
+        assert_eq!(graph.edges.len(), 1);
+        assert_eq!(graph.edges[0].source, source);
+        assert_eq!(graph.edges[0].target, target);
+        assert_eq!(kb.get_node(&target).await.unwrap().backlinks, [source]);
+    }
+}
