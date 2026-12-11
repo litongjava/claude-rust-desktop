@@ -299,7 +299,8 @@
     "deleteFailed": "Kan taak niet verwijderen: {error}",
     "executeFailed": "Kan taak niet uitvoeren: {error}",
     "toggleFailed": "Kan taak niet wisselen: {error}",
-    "desktopOnly": "Scheduled tasks run inside the DeepSeek Code Desktop app. Open this page in Desktop to create or manage them."
+    "desktopOnly": "Scheduled tasks run inside the DeepSeek Code Desktop app. Open this page in Desktop to create or manage them.",
+    "nextRun": "Volgende run: {time}"
   },
   "settings": {
     "title": "Instellingen",

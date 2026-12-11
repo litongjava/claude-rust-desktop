@@ -299,7 +299,8 @@
     "deleteFailed": "작업 삭제 실패: {error}",
     "executeFailed": "작업 실행 실패: {error}",
     "toggleFailed": "작업 전환 실패: {error}",
-    "desktopOnly": "Scheduled tasks run inside the DeepSeek Code Desktop app. Open this page in Desktop to create or manage them."
+    "desktopOnly": "Scheduled tasks run inside the DeepSeek Code Desktop app. Open this page in Desktop to create or manage them.",
+    "nextRun": "다음 실행: {time}"
   },
   "settings": {
     "title": "설정",

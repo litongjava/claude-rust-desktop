@@ -19,19 +19,33 @@ function formatLastRun(lastRunAt: string, lastRunStatus: string | null, language
   return `${status} ${mon} ${time}`;
 }
 
+function configPreview(task: TaskInfo): string {
+  const key = task.task_type === 'webhook' ? 'url' : task.task_type === 'system' ? 'command' : 'prompt';
+  try {
+    const value = JSON.parse(task.task_config)?.[key];
+    if (typeof value === 'string') return value;
+  } catch { /* Commands and prompts can also be plain text. */ }
+  return task.task_config;
+}
+
 export default function TaskRow({ task, onToggle, onEdit, onDelete, onExecute }: TaskRowProps) {
   const { t, locale } = useI18n();
+  const preview = configPreview(task);
+  const nextRun = task.is_enabled && task.next_run_at
+    ? new Date(task.next_run_at).toLocaleString(locale, { dateStyle: 'short', timeStyle: 'short' }) : '—';
   const statusColor = task.is_enabled
     ? 'text-green-600 dark:text-green-400'
     : 'text-deepseek-textSecondary';
 
   return (
-    <div className="flex items-center gap-3 px-4 py-3 border-b border-deepseek-border hover:bg-deepseek-hover/50 transition-colors group">
-      <div className="flex items-center gap-2 flex-1 min-w-0">
+    <div className="flex flex-wrap items-center gap-3 px-4 py-3 border-b border-deepseek-border hover:bg-deepseek-hover/50 transition-colors group">
+      <div className="flex items-center gap-2 grow basis-48 min-w-0">
         <div className={`w-2 h-2 rounded-full shrink-0 ${task.is_enabled ? 'bg-green-500' : 'bg-gray-400'}`} />
         <div className="flex flex-col min-w-0">
           <span className="text-[13px] font-medium text-deepseek-text truncate">{task.name}</span>
           <span className="text-[11px] text-deepseek-textSecondary truncate font-mono">{task.cron_expression}</span>
+          <span className="text-[12px] text-deepseek-text truncate" title={preview}>{preview}</span>
+          <span className="text-[11px] text-deepseek-textSecondary">{t('tasks.nextRun', { time: nextRun })}</span>
         </div>
       </div>
 
