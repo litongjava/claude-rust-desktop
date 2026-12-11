@@ -28,6 +28,7 @@ DeepSeek Code 让模型在用户选定的工作区里读写代码、调用工具
 - Provider 面板: crates/cli/src/provider_panel.rs → (no card)
 - ToolScript: crates/toolscript, crates/core/src/native_engine/toolscript_job.rs → (no card)
 - 会话存储: crates/core/src/runtime.rs, crates/core/src/db/session_store, crates/core/src/db/message_repo.rs → (no card)
+- 定时任务: src/components/SettingsPage.tsx, crates/core/src/scheduler → scheduled-tasks.md
 - 工具循环: crates/core/src/native_engine/tool_loop.rs, crates/core/src/native_engine/tool_loop → tool-loop.md
 - 权限判定: crates/core/src/permissions, crates/core/src/native_engine/tool_loop/permission_check.rs → permission-decision.md
 - 桌面操控: crates/computer-use, crates/computer-control → (no card)
