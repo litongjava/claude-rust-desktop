@@ -484,11 +484,14 @@ fn base64_model_boundary_consumers_use_model_rows() {
             }
             let text = std::fs::read_to_string(file).unwrap();
             let production = test_modules.replace_all(&text, "");
-            // Protocol envelopes contain a gateway output array.
+            // These accesses read gateway output arrays or the output of a Responses
+            // function_call_output item in the request body, not a display row.
             let production = if file.ends_with("compaction/native.rs") {
                 production.replace(r#"result["output"]"#, "gateway_items")
             } else if file.ends_with("provider_runtime/events.rs") {
                 production.replace(r#"response["output"]"#, "gateway_items")
+            } else if file.ends_with("provider_runtime/loaded_tools.rs") {
+                production.replace(r#"item["output"]"#, "gateway_items")
             } else {
                 production.into_owned()
             };
