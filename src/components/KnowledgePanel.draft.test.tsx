@@ -47,3 +47,16 @@ it('keeps a new note local until a valid save', async () => {
   expect(await screen.findByRole('heading', { name: 'Release' })).toBeVisible();
   await waitFor(() => expect(add).toHaveBeenCalledTimes(1));
 });
+
+it('starts with empty fields after selecting a tagged note', async () => {
+  const add = await openList([sample]);
+  fireEvent.click(screen.getByText(sample.title));
+  click('new');
+  for (const key of ['titleField', 'content', 'tags']) {
+    expect(screen.getByPlaceholderText(`knowledge.${key}`)).toHaveValue('');
+  }
+  fireEvent.change(screen.getByPlaceholderText('knowledge.titleField'), { target: { value: 'Independent' } });
+  click('save');
+  expect(await screen.findByRole('heading', { name: 'Independent' })).toBeVisible();
+  expect(add).toHaveBeenCalledWith(expect.objectContaining({ title: 'Independent', tags: [] }));
+});

@@ -174,6 +174,7 @@ const KnowledgePanel: React.FC<{ onClose?: () => void }> = ({ onClose }) => {
     setSelectedId(null);
     setEditTitle('');
     setEditContent('');
+    setEditTags('');
     setTitleMissing(false);
     setEditorOpen(true);
   };
