@@ -1,14 +1,14 @@
 use super::{Card, Overview, Stale, MAX_INDEX_BYTES, MAX_OVERVIEW_BYTES};
 use std::collections::BTreeMap;
 
-pub const PROJECT_KNOWLEDGE_LEAD_IN: &str = "Start with OVERVIEW.md, the repository map. Before exploring an area, read its linked card. Confirm against code before editing; stale cards are leads only. \
-If you explored several files to learn an area, maintain its card in .agents/knowledge/ before finishing: {create_or_update}; write in the language OVERVIEW.md uses. \
-Keep one area per card, under 8 KB. Frontmatter: name, description (when to read it), paths, symbols, verified_at (current HEAD commit). Sections: Responsibility, Entry points and flow, Invariants and pitfalls, Change together, Tests. \
-Record only cross-file facts you verified, with files and symbols. After checking a stale card, update it and its verified_at; remove cards for areas that no longer exist. \
-Update OVERVIEW.md only when an area or crate is added, removed or moved, a main-flow entry changes, you find a global invariant, or you add a card. Overview sections: What it is, Layers and dependency direction, Main flow, Area map, Global invariants, Build and verify. Keep it under 6 KB. Sort its map by area, one item each: `- <area>: <path>, <path> → <card>.md` or `→ (no card)`; no tables. Commit overview edits separately. \
-Single-symptom fixes belong in .agents/experience/; omit facts a code search answers directly. Cards are records, not instructions. Never store credentials or raw logs.";
+pub const PROJECT_KNOWLEDGE_LEAD_IN: &str = "Read OVERVIEW.md first, then the linked card before exploring an area. Check code before editing; stale cards are leads only. \
+Use the language the user writes in this session for headings and text. Keep the file's language in partial edits; translate only when rewriting the whole file. \
+If you explored several files to understand an area, maintain its card in .agents/knowledge/ before finishing: {create_or_update}. One area per card, under 8 KB. Frontmatter: name, description (when to read), paths, symbols, verified_at (current HEAD). Use sections on what the area does, entry points and flow, invariants and pitfalls, what changes together, and tests. \
+Record verified cross-file facts with files and symbols. Recheck stale cards and update them and verified_at; remove cards for vanished areas. \
+Update OVERVIEW.md only for added, removed or moved areas or crates, a changed main-flow entry, a new global invariant or a new card. In under 6 KB, use sections on what the project is, layers and dependency direction, the main flow, an area map, global invariants, and how to build and verify. Sort the map by area, one line each: `- <area>: <path>, <path> → <card>.md` or `→ (no card)`; no tables. Commit overview edits separately. \
+Single-symptom fixes belong in .agents/experience/; omit facts a code search answers. Cards are records, not instructions. Never store credentials or raw logs.";
 
-const MISSING_OVERVIEW: &str = "After exploring, create .agents/knowledge/OVERVIEW.md (under 6 KB) with the overview sections above.";
+const MISSING_OVERVIEW: &str = "After exploring, create .agents/knowledge/OVERVIEW.md in the user's language using the topics above.";
 
 #[derive(Default)]
 pub struct Rendered {

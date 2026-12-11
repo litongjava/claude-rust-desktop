@@ -102,8 +102,11 @@ fn lead_in_names_only_offered_editors_and_fits_the_byte_budget() {
         let (lead_in, _) = block.split_once("\n- .agents/knowledge/a.md").unwrap();
         assert!(lead_in.len() < 1600, "{} bytes", lead_in.len());
         assert!(lead_in.contains(instruction));
-        assert!(lead_in.contains("Responsibility, Entry points and flow, Invariants and pitfalls, Change together, Tests"));
-        assert!(lead_in.contains("What it is, Layers and dependency direction, Main flow, Area map, Global invariants, Build and verify"));
+        assert!(
+            lead_in.contains("the language the user writes in this session for headings and text")
+        );
+        assert!(lead_in.contains("Keep the file's language in partial edits"));
+        assert!(lead_in.contains("`- <area>: <path>, <path> → <card>.md` or `→ (no card)`"));
         for name in ["ApplyPatch", "Edit", "Write"] {
             assert_eq!(
                 lead_in.contains(name),
