@@ -1213,6 +1213,8 @@ cargo test --locked -j 2 -p deepseek-code-cli --test super_agent toolscript_hist
 
 ### ToolScript 与 TaskGet 的按需加载回归
 
+- `sdk::responses_toolscript_can_call_resident_apply_patch_without_loading_it`：真实 CLI 与本地 Responses mock，只加载 ToolScript，不加载会话已常驻的 ApplyPatch。检查首请求的工具列表及独立 worker 实际写出的文件。
+
 - 保持 `services::customization::tests::only_core_tools_load_by_default_and_every_tool_stays_discoverable` 和 SDK `sdk_cli_requests_default_core_tools_and_loads_an_on_demand_one` 的默认列表断言；ToolScript 不在 CORE_TOOLS 中，仍可被 ToolLoad 发现。J3a 用例直接验证默认配置的加载与真实执行。
 - ToolScript 后台启动、前台等待超时和工具说明都提示先通过 ToolLoad 加载 TaskGet，再读取输出；TaskStop 仍可直接使用。
 - `task_input` 的普通、逐次记录和 PreToolUse 拒绝三个 fixture 先调用 `ToolLoad({"names":["TaskInput","TaskGet"]})`，然后保留真实 stdin/EOF、Hook、拒绝无写入和历史断言。

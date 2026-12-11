@@ -317,6 +317,7 @@ impl ToolLoopExecutor {
                 .map(|path| path.to_string_lossy().into_owned())
                 .unwrap_or_default(),
             loaded_tools: self.loaded_tools.iter().cloned().collect(),
+            edit_tool_profile: self.edit_tool_profile,
             reasoning: self.reasoning_mode.clone(),
             permission_mode: crate::services::session_permission_mode::name(mode).to_owned(),
             member_launch_rules: self
