@@ -2998,7 +2998,7 @@
       "placeholder": "Describe the task you want the agents to work on",
       "analyzingComplexity": "Analyzing task complexity…",
       "complexityScore": "Complexity: {score}/{max}",
-      "enterTask": "Enter a task to analyze",
+      "enterTask": "Describe a task, then choose “{action}”.",
       "analyzing": "Analyzing…",
       "analyze": "Analyze and plan",
       "resume": "Resume swarm",
