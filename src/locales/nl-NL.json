@@ -2153,7 +2153,7 @@
       "memoryTitle": "Geheugentitel",
       "memoryContent": "Geheugeninhoud",
       "memoryTags": "Tags (door komma's gescheiden)",
-      "saveMemory": "Bespaar geheugen",
+      "saveMemory": "Dit item opslaan",
       "memorySaved": "Lokaal opgeslagen. Wachten op de volgende synchronisatie.",
       "cancelEdit": "Bewerken annuleren",
       "revision": "Revisie {revision}",

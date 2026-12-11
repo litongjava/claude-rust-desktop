@@ -2153,7 +2153,7 @@
       "memoryTitle": "思い出のタイトル",
       "memoryContent": "記憶内容",
       "memoryTags": "タグ (カンマ区切り)",
-      "saveMemory": "メモリを節約する",
+      "saveMemory": "この記憶を保存",
       "memorySaved": "ローカルに保存されました。次の同期を待っています。",
       "cancelEdit": "編集をキャンセルする",
       "revision": "リビジョン {revision}",

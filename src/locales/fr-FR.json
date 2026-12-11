@@ -2153,7 +2153,7 @@
       "memoryTitle": "Titre du souvenir",
       "memoryContent": "Contenu de la mémoire",
       "memoryTags": "Balises (séparées par des virgules)",
-      "saveMemory": "Économiser de la mémoire",
+      "saveMemory": "Enregistrer cette entrée",
       "memorySaved": "Enregistré localement. En attente de la prochaine synchronisation.",
       "cancelEdit": "Annuler la modification",
       "revision": "Révision {revision}",

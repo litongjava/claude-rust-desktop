@@ -2153,7 +2153,7 @@
       "memoryTitle": "Titolo della memoria",
       "memoryContent": "Contenuto della memoria",
       "memoryTags": "Tag (separati da virgole)",
-      "saveMemory": "Risparmia memoria",
+      "saveMemory": "Salva questa voce",
       "memorySaved": "Salvato localmente. In attesa della prossima sincronizzazione.",
       "cancelEdit": "Annulla la modifica",
       "revision": "Revisione {revision}",

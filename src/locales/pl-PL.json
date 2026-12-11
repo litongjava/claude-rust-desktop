@@ -2153,7 +2153,7 @@
       "memoryTitle": "Tytuł wspomnienia",
       "memoryContent": "Zawartość pamięci",
       "memoryTags": "Tagi (oddzielone przecinkami)",
-      "saveMemory": "Oszczędzaj pamięć",
+      "saveMemory": "Zapisz wpis",
       "memorySaved": "Zapisano lokalnie. Czekam na następną synchronizację.",
       "cancelEdit": "Anuluj edycję",
       "revision": "Wersja {revision}",

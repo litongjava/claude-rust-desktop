@@ -2153,7 +2153,7 @@
       "memoryTitle": "추억의 제목",
       "memoryContent": "메모리 내용",
       "memoryTags": "태그(쉼표로 구분)",
-      "saveMemory": "메모리 절약",
+      "saveMemory": "이 항목 저장",
       "memorySaved": "로컬에 저장되었습니다. 다음 동기화를 기다리고 있습니다.",
       "cancelEdit": "편집 취소",
       "revision": "개정 {revision}",

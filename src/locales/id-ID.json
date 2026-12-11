@@ -2153,7 +2153,7 @@
       "memoryTitle": "Judul memori",
       "memoryContent": "Konten memori",
       "memoryTags": "Tag (dipisahkan koma)",
-      "saveMemory": "Hemat memori",
+      "saveMemory": "Simpan catatan ini",
       "memorySaved": "Disimpan secara lokal. Menunggu sinkronisasi berikutnya.",
       "cancelEdit": "Batalkan pengeditan",
       "revision": "Revisi {revision}",

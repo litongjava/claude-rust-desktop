@@ -2,10 +2,22 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { invoke } from '@tauri-apps/api/core';
 import ServicesSettings from './ServicesSettings';
+import { useUIStore } from '../stores/useUIStore';
 const snapshot = {voice:null,team:{endpoint:'http://127.0.0.1:5000',team:'alpha',credential:'TEAM_SYNC_TOKEN'},services:[],memories:[],conflicts:[]};
 const action = (args: unknown) => (args as {request?: {action: string}})?.request?.action;
 beforeEach(() => {vi.unstubAllGlobals();vi.stubGlobal('__TAURI_INTERNALS__', {});vi.resetAllMocks();vi.mocked(invoke).mockImplementation(async (cmd,args) => cmd === 'peripheral_command' && action(args) === 'status' ? snapshot : {});});
 describe('shared service controls', () => {
+  it('labels team memory storage as saving an entry in Japanese', async () => {
+    const { language } = useUIStore.getState();
+    useUIStore.setState({language:'ja-JP'});
+    const view = render(<ServicesSettings />);
+    try {
+      expect(await screen.findByRole('button', {name:'この記憶を保存'})).toBeInTheDocument();
+    } finally {
+      view.unmount();
+      useUIStore.setState({language});
+    }
+  });
   it('creates an explicit team memory and starts the real host command', async () => {
     render(<ServicesSettings />);await screen.findByText('Save memory');
     fireEvent.change(screen.getByLabelText('Memory title'), {target:{value:'Decision'}});

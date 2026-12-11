@@ -2153,7 +2153,7 @@
       "memoryTitle": "Bellek başlığı",
       "memoryContent": "Bellek içeriği",
       "memoryTags": "Etiketler (virgülle ayrılmış)",
-      "saveMemory": "Bellekten tasarruf edin",
+      "saveMemory": "Bu kaydı kaydet",
       "memorySaved": "Yerel olarak kaydedildi. Bir sonraki senkronizasyon bekleniyor.",
       "cancelEdit": "Düzenlemeyi iptal et",
       "revision": "Düzeltme {revision}",

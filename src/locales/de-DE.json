@@ -2153,7 +2153,7 @@
       "memoryTitle": "Erinnerungstitel",
       "memoryContent": "Speicherinhalte",
       "memoryTags": "Tags (durch Kommas getrennt)",
-      "saveMemory": "Speicher sparen",
+      "saveMemory": "Eintrag speichern",
       "memorySaved": "Lokal gespeichert. Warten auf die nächste Synchronisierung.",
       "cancelEdit": "Bearbeitung abbrechen",
       "revision": "Version {revision}",
