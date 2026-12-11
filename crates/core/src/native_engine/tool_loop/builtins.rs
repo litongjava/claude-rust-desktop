@@ -558,8 +558,25 @@ impl ToolLoopExecutor {
             None
         };
         let brush_mcp_handle = brush_mcp_ctx.clone();
+        // `dc-todo-read`/`dc-todo-write` follow the TodoWrite tool policy, so a
+        // session without TodoWrite cannot reach the list through the shell.
+        let brush_todo_ctx = if matches!(tool_name, "Bash" | "Monitor")
+            && self.todo_write_available_or_loadable()
+        {
+            self.search_config_path
+                .as_deref()
+                .and_then(crate::data_layout::data_root_of)
+                .zip(self.conv_id.as_deref())
+                .map(|(root, session)| crate::tools::brush_todo::BrushTodoContext {
+                    root: root.to_path_buf(),
+                    session: session.to_owned(),
+                })
+        } else {
+            None
+        };
         let mut run = Box::pin(crate::tools::brush_mcp::scope(
             brush_mcp_ctx,
+            crate::tools::brush_todo::scope(brush_todo_ctx,
             crate::tools::path_scope::with_edit_session(
                 edit_session,
                 crate::tools::path_scope::with_permissions(
@@ -582,6 +599,7 @@ impl ToolLoopExecutor {
                         ),
                     ),
                 ),
+            ),
             ),
         ));
         let mut result = if let Some((_guard, mut questions)) = asker {

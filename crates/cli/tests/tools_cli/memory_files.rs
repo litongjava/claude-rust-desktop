@@ -357,7 +357,7 @@ async fn scenario(protocol: &'static str, plan: bool) {
             assert!(!first.contains("project-layout-marker"));
             let global = first.find("<global_memory>").unwrap();
             let index = first.find("<project_memory>").unwrap();
-            let date = first.find("Today's date is").unwrap();
+            let date = first.find("The current date and time is").unwrap();
             assert!(global < index && index < date);
             assert!(first[global..index].contains("global-index-row"));
             assert!(first[index..date].contains(PROJECT_ROW));

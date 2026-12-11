@@ -26,7 +26,7 @@ pub(super) fn is_read_only_bash_call(name: &str, input: &Value) -> bool {
 pub(super) struct ReadAlternatives {
     /// The `Read`, `Grep` and `Glob` tools are enabled or loadable.
     pub(super) tools: bool,
-    /// `dc-read`, `dc-grep` and `dc-glob` are available inside the shell.
+    /// `dc-read`, `rg` and `dc-glob` are available inside the shell.
     pub(super) shell: bool,
 }
 
@@ -34,10 +34,10 @@ impl ReadAlternatives {
     fn phrase(self) -> Option<&'static str> {
         match (self.tools, self.shell) {
             (true, true) => Some(
-                "use parallel `Read`/`Grep`/`Glob` calls, or chain `dc-read`/`dc-grep`/`dc-glob` in one Bash call",
+                "use parallel `Read`/`Grep`/`Glob` calls, or chain `dc-read`/`rg`/`dc-glob` in one Bash call",
             ),
             (true, false) => Some("use parallel `Read`/`Grep`/`Glob` calls"),
-            (false, true) => Some("chain `dc-read`/`dc-grep`/`dc-glob` in one Bash call"),
+            (false, true) => Some("chain `dc-read`/`rg`/`dc-glob` in one Bash call"),
             (false, false) => None,
         }
     }
@@ -618,7 +618,7 @@ mod bash_coaching_tests {
         let serial = shell_turn(&mut state, &read, BOTH).unwrap();
         assert_eq!(
             serial,
-            "<system-reminder>\nSeveral read-only shell commands ran one per turn. When the next reads are already known, issue them together: use parallel `Read`/`Grep`/`Glob` calls, or chain `dc-read`/`dc-grep`/`dc-glob` in one Bash call. A command that needs the previous output can stay a separate call.\n</system-reminder>"
+            "<system-reminder>\nSeveral read-only shell commands ran one per turn. When the next reads are already known, issue them together: use parallel `Read`/`Grep`/`Glob` calls, or chain `dc-read`/`rg`/`dc-glob` in one Bash call. A command that needs the previous output can stay a separate call.\n</system-reminder>"
         );
         // The serial streak restarts after the notice and cools down.
         for _ in 0..2 {
@@ -650,7 +650,7 @@ mod bash_coaching_tests {
         })
         .unwrap();
         assert!(
-            shell_only.contains("chain `dc-read`/`dc-grep`/`dc-glob` in one Bash call."),
+            shell_only.contains("chain `dc-read`/`rg`/`dc-glob` in one Bash call."),
             "{shell_only}"
         );
         assert!(!shell_only.contains("`Read`"), "{shell_only}");

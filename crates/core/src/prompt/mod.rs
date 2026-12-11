@@ -111,7 +111,7 @@ const SESSION_TIPS_TEMPLATE: &str = r#"# Shell and tool batching
 - When several tool calls do not depend on each other's results (reads, searches, status checks, independent tests), send them together as parallel tool calls in one response; make separate requests only when a call needs an earlier result.
 - Combine sequential shell steps into ONE `Bash` call using `&&` (dependent steps), `;` with `echo '---'` (independent checks), `for` loops, or a self-contained multi-line script (~5–15 lines) when a workflow has variables, predictable fallbacks (missing dir, locked target), and final verification—instead of serial single-command turns. For repetitive short checks or CLI/UI verifications (e.g. `adb`/`dsb`/`curl`/inspect runs), batch multiple assertions or state queries into one script or single JSON-returning evaluation rather than dozens of 1-command turns. Use `set -euo pipefail` in Bash (or check `$LASTEXITCODE` and `try/catch` in PowerShell), and keep unrelated or high-risk irreversible actions separate.
   {example}
-- Keep `Read`/`Grep`/`Glob` for reading and searching source files; read multiple related files in one `Read` call with `files` (e.g. `Read({"files":[{"file_path":"src/a.ts"},{"file_path":"src/b.ts","offset":1,"limit":120}]})`) or batch calls in parallel in one turn. When chaining file search/read directly with shell commands or pipes, use `dc-glob`, `dc-grep`, and `dc-read`—the shell CLI equivalents of the built-in `Glob`, `Grep`, and `Read` tools (same `.gitignore`, mtime sort, and line numbers; e.g. `dc-grep "HeaderBar" src --glob "*.vue" | head -20 && dc-read src/App.vue --offset 1 --limit 60`; use native `Read` for images)—instead of raw `cat`/`sed`/`head`/`tail`/`grep`/`find`.
+- Keep `Read`/`Grep`/`Glob` for reading and searching source files; read multiple related files in one `Read` call with `files` (e.g. `Read({"files":[{"file_path":"src/a.ts"},{"file_path":"src/b.ts","offset":1,"limit":120}]})`) or batch calls in parallel in one turn. When chaining file search/read directly with shell commands or pipes, use `rg` (built-in ripgrep), `dc-glob`, and `dc-read` (honoring `.gitignore` with line numbers; e.g. `rg "HeaderBar" src -g "*.vue" | head -20 && dc-read src/App.vue --offset 1 --limit 60`; use native `Read` for images)—instead of raw `cat`/`sed`/`head`/`tail`/`grep`/`find`.
 - Foreground `Bash` persists `cwd` across calls: once you `cd` into a directory, do not repeat `cd <dir> &&` on every command; use `(cd <dir> && ...)` or `git -C <dir>` for one-off directory switches. Explicit background tasks (`run_in_background: true`) still start in the workspace root.
 - Foreground `Bash` kills its entire process tree (including auto-spawned helper daemons) when the call ends. Start any long-running service that must survive across calls (e.g. a frontend dev server like `vite`/`pnpm dev`, a backend server, or a local daemon) with `detach: true`.
 - File placement: for project-related files, do NOT write them to the OS temp directory (`/tmp`, `$TEMP`, `AppData\Local\Temp`); write project-related temporary/scratch files under `./temp/`, project-related non-temporary files under `./permanent/`, and documentation under `./docs/` in the current workspace."#;
@@ -558,9 +558,28 @@ pub(crate) fn change_lines_reminder(lines: Vec<String>) -> Option<String> {
     (!lines.is_empty()).then(|| format!("<system-reminder>\n{}\n</system-reminder>", lines.join("\n")))
 }
 
-/// The session's date as its own reminder.
-pub fn date_reminder(date: &str) -> String {
-    format!("<system-reminder>\nToday's date is {date}.\n</system-reminder>")
+/// The session's date and time as its own reminder. `stamp` is normally
+/// [`date_time_stamp`], e.g. `Fri 2026-12-11 14:30:00 (UTC+8)`.
+pub fn date_reminder(stamp: &str) -> String {
+    format!("<system-reminder>\nThe current date and time is {stamp}.\n</system-reminder>")
+}
+
+/// Formats a local time as `Fri 2026-12-11 14:30:00 (UTC+8)`; minutes appear
+/// in the offset only when non-zero (`UTC+5:30`, `UTC-3`).
+pub fn date_time_stamp<Tz: chrono::TimeZone>(now: &chrono::DateTime<Tz>) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
+    use chrono::Offset as _;
+    let seconds = now.offset().fix().local_minus_utc();
+    let sign = if seconds < 0 { '-' } else { '+' };
+    let (hours, minutes) = (seconds.abs() / 3600, seconds.abs() % 3600 / 60);
+    let offset = if minutes == 0 {
+        format!("UTC{sign}{hours}")
+    } else {
+        format!("UTC{sign}{hours}:{minutes:02}")
+    };
+    format!("{} ({offset})", now.format("%a %Y-%m-%d %H:%M:%S"))
 }
 
 /// Structured provenance describing where a session was initiated and by whom.
@@ -918,7 +937,7 @@ pub fn date_for_session(root: &Path, session: &str) -> String {
             return saved;
         }
     }
-    let reminder = date_reminder(&chrono::Local::now().format("%Y-%m-%d").to_string());
+    let reminder = date_reminder(&date_time_stamp(&chrono::Local::now()));
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -926,9 +945,12 @@ pub fn date_for_session(root: &Path, session: &str) -> String {
     reminder
 }
 
-/// The date recorded in a date reminder, `YYYY-MM-DD`.
+/// The date recorded in a date reminder, `YYYY-MM-DD`. Reminders frozen by
+/// older versions (`Today's date is ...`) are still read.
 pub fn reminder_date(reminder: &str) -> Option<String> {
-    static DATE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"Today's date is (\d{4}-\d{2}-\d{2})\.").unwrap());
+    static DATE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?:Today's date is|The current date and time is(?: [A-Za-z]{3})?) (\d{4}-\d{2}-\d{2})\b").unwrap()
+    });
     DATE.captures(reminder).map(|captures| captures[1].to_owned())
 }
 
@@ -1788,8 +1810,31 @@ mod tests {
             );
         }
         assert!(!system.contains("Today's date"), "the date is its own reminder");
+        assert!(!system.contains("The current date and time"), "the date is its own reminder");
         assert_eq!(reminder_date(&date_reminder("2026-11-19")).as_deref(), Some("2026-11-19"));
         println!("environment section:\n{system}");
+    }
+
+    #[test]
+    fn date_reminder_carries_weekday_time_and_utc_offset() {
+        use chrono::TimeZone as _;
+        let east = chrono::FixedOffset::east_opt(8 * 3600).unwrap();
+        let now = east.with_ymd_and_hms(2026, 12, 11, 14, 30, 0).unwrap();
+        let reminder = date_reminder(&date_time_stamp(&now));
+        assert_eq!(
+            reminder,
+            "<system-reminder>\nThe current date and time is Fri 2026-12-11 14:30:00 (UTC+8).\n</system-reminder>"
+        );
+        assert_eq!(reminder_date(&reminder).as_deref(), Some("2026-12-11"));
+        let india = chrono::FixedOffset::east_opt(5 * 3600 + 1800).unwrap();
+        assert!(date_time_stamp(&india.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap()).ends_with("(UTC+5:30)"));
+        let west = chrono::FixedOffset::west_opt(3 * 3600).unwrap();
+        assert!(date_time_stamp(&west.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap()).ends_with("(UTC-3)"));
+        assert_eq!(
+            reminder_date("<system-reminder>\nToday's date is 2026-11-19.\n</system-reminder>").as_deref(),
+            Some("2026-11-19"),
+            "reminders frozen by older versions still parse"
+        );
     }
 
     #[test]

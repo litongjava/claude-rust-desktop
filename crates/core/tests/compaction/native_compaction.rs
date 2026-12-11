@@ -939,7 +939,7 @@ async fn native_window_survives_reload_fork_and_actual_next_request_without_rewr
         "Available skills:",
         "# Skill: codegraph",
         "# Working environment",
-        "Today's date is ",
+        "The current date and time is ",
     ];
     assert_eq!(frozen.len(), headings.len());
     for (part, heading) in frozen.iter().zip(headings) {
@@ -1295,7 +1295,7 @@ async fn context_search_hint_requires_persisted_compaction_without_host_provenan
     assert!(!fresh.contains(hint), "{fresh}");
     assert!(
         fresh.find("Tools you can load with ToolLoad").unwrap()
-            < fresh.find("Today's date is").unwrap(),
+            < fresh.find("The current date and time is").unwrap(),
         "the loadable tools reminder opens before the date: {fresh}"
     );
     let compacted_system = seen[1]["instructions"].as_str().unwrap();

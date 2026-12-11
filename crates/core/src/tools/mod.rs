@@ -14,7 +14,9 @@ pub(crate) mod base64_collapse;
 pub(crate) mod bash_spill;
 pub(crate) mod browser;
 pub(crate) mod brush_mcp;
+pub(crate) mod brush_rg;
 pub mod brush_shell;
+pub(crate) mod brush_todo;
 pub(crate) mod database;
 mod lsp;
 pub mod managed_work;
@@ -2304,7 +2306,7 @@ pub(crate) async fn tool_bash_async(
     // not reach it, nor the nested CLI or test runner it may start.
     crate::services::background_sessions::strip_internal_env(&mut cmd);
 
-    // Expose `dc-glob`, `dc-grep`, and `dc-read` to non-`brush` host shells via
+    // Expose `dc-glob`, `dc-read`, and `rg` to non-`brush` host shells via
     // lightweight PATH shims forwarding to `dcl tool <name>`.
     let _brush_mcp_bridge = if brush_needs_subprocess && !detach {
         match brush_mcp::current() {
@@ -2324,6 +2326,14 @@ pub(crate) async fn tool_bash_async(
     } else {
         None
     };
+    // A `dcl brush` child cannot see this task's session, so it is passed on
+    // for `dc-todo-read`/`dc-todo-write`.
+    if brush_needs_subprocess && !detach {
+        if let Some(todo) = brush_todo::task_context() {
+            cmd.env(brush_todo::ROOT_ENV, &todo.root);
+            cmd.env(brush_todo::SESSION_ENV, &todo.session);
+        }
+    }
     if resolved.wsl.is_none() {
         if let Some(shim_dir) = crate::runtime::resolve_default_data_dir()
             .ok()

@@ -955,7 +955,7 @@ impl ToolLoopExecutor {
                                 self.completed_model_text(tc, &actual_input, &output_str, is_error)?
                             }
                         };
-                        if !is_error && tc.name == "TodoWrite" {
+                        if !is_error && is_todo_write_call(&tc.name, &actual_input) {
                             called_todo_write = true;
                         }
                         if is_single_file_read_call(&tc.name, &actual_input) {
