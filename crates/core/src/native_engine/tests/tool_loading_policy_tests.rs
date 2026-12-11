@@ -562,6 +562,45 @@ fn mark_request(executor: &mut ToolLoopExecutor) {
 }
 
 #[test]
+fn github_write_permissions_follow_live_session_tool_switches() {
+    let (root, mut executor) = setup();
+    executor
+        .permission_manager
+        .as_ref()
+        .unwrap()
+        .set_mode(crate::permissions::PermissionMode::PlanMode);
+    let input = json!({"command": "gh issue create -t fixture"});
+    let assert_routing = |executor: &ToolLoopExecutor, guarded: bool| {
+        let reason = executor.permission_hard_denial("Bash", &input);
+        let decision =
+            futures::executor::block_on(executor.check_permission("Bash", &input, "call"));
+        if guarded {
+            let reason = reason.expect("must redirect the shell before prompting");
+            assert!(reason.contains("operation \"issue_create\""), "{reason}");
+            assert_eq!(decision, PermissionResult::Denied(reason));
+        } else {
+            assert_eq!(reason, None);
+            assert_eq!(decision, PermissionResult::Granted);
+        }
+    };
+    assert_routing(&executor, true); // GitHub is on demand and not yet loaded.
+    write_switches(root.path(), &[("GitHub", false, false)]);
+    assert_routing(&executor, false);
+    write_switches(
+        root.path(),
+        &[("GitHub", false, true), ("ToolLoad", false, false)],
+    );
+    assert_routing(&executor, false);
+    executor.loaded_tools.insert("GitHub".into());
+    assert_routing(&executor, true);
+    write_switches(root.path(), &[("GitHub", false, false)]);
+    assert_routing(&executor, false);
+    write_switches(root.path(), &[("GitHub", false, true)]);
+    executor.allowed_tools = Some(vec!["Bash".into()]);
+    assert_routing(&executor, false);
+}
+
+#[test]
 fn defaults_carry_exactly_the_core_tools() {
     let (_root, executor) = setup();
     let names = request_names(&executor);

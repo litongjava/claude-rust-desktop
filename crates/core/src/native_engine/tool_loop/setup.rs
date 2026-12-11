@@ -83,6 +83,7 @@ impl ToolLoopExecutor {
             provider_manager: None,
             permission_manager: None,
             file_memory: None,
+            browser: None,
             edit_tool_profile: crate::services::customization::EditToolProfile::Legacy,
             prompt_profile: PromptProfile::Desktop,
             context_reminders: Vec::new(),
@@ -425,6 +426,11 @@ impl ToolLoopExecutor {
         profile: crate::services::customization::EditToolProfile,
     ) -> Self {
         self.edit_tool_profile = profile;
+        self
+    }
+
+    pub(crate) fn with_browser(mut self, browser: Option<crate::tools::browser::Backend>) -> Self {
+        self.browser = browser;
         self
     }
 

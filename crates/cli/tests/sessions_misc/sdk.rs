@@ -750,6 +750,17 @@ impl Client {
         directory: Option<&Path>,
         capture_stderr: bool,
     ) -> Self {
+        // Default catalog tests must not discover a developer's running browser.
+        Self::launch_with_browser(root, provider, extra, directory, capture_stderr, "http://127.0.0.1:0")
+    }
+    fn launch_with_browser(
+        root: &Path,
+        provider: Option<(&str, &str)>,
+        extra: &[&str],
+        directory: Option<&Path>,
+        capture_stderr: bool,
+        browser: &str,
+    ) -> Self {
         std::fs::write(root.join("fixture.txt"), "SDK_READ_SENTINEL").unwrap();
         let mut command = Command::new(std::env::var_os("CLAUDE_SDK_TEST_EXE").unwrap_or_else(|| env!("CARGO_BIN_EXE_dcl").into()));
         if let Some(directory) = directory {
@@ -783,6 +794,8 @@ impl Client {
         command.args(extra);
         command
             .env("CLAUDE_SDK_FIXTURE_KEY", "fixture-only")
+            .env("DSB_BASE_URL", browser)
+            .env_remove("DSB_TASK_ID")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(if capture_stderr {

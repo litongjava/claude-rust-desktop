@@ -90,6 +90,7 @@ impl MemberPolicy {
         context: &PermissionContext,
         plan: bool,
         memory: bool,
+        github_available: &dyn Fn() -> bool,
     ) -> PermissionDecision {
         let router = self
             .manager
@@ -100,6 +101,7 @@ impl MemberPolicy {
                 memory,
                 self.policy.full_access,
                 false,
+                github_available,
             )
             .in_mode(self.policy.mode);
         fn rank(decision: &PermissionDecision) -> (u8, bool, bool) {

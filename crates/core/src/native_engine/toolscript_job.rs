@@ -997,6 +997,11 @@ async fn run_script(directory: &Path, spec: &JobSpec, state: &mut JobState) -> R
         spec.reasoning.clone(),
     )
     .with_conv_id(spec.session.clone())
+    .with_browser(if spec.exposed_tools.as_ref().is_some_and(|tools| tools.iter().any(|t| t == "Browser")) {
+        crate::tools::browser::Backend::probe().await
+    } else {
+        None
+    })
     .with_executor_history(history.clone())?
     .with_parent_message_id_option(spec.assistant_id.clone())
     .with_durable_super_agent(crate::super_agent::crp::ToolRuntime {

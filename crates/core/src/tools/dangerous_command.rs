@@ -1,7 +1,7 @@
 //! Syntactic danger rules, not a shell sandbox or proof that a command is safe.
 #[derive(Debug)]
-enum Token {
-    Word(String),
+pub(super) enum Token {
+    Word(String, bool), // true when the name (before any '=') was unquoted
     Separator(char),
     Redirect,
 }
@@ -14,14 +14,14 @@ fn check(command: &str, depth: usize) -> bool {
     if depth > 8 {
         return true;
     }
-    let (tokens, nested) = tokenize(command);
+    let (tokens, nested) = tokenize(command, None);
     if nested.iter().any(|part| check(part, depth + 1)) {
         return true;
     }
-    if matches!(tokens.first(), Some(Token::Word(word)) if word == ":")
+    if matches!(tokens.first(), Some(Token::Word(word, _)) if word == ":")
         && tokens
             .iter()
-            .filter(|t| matches!(t, Token::Word(w) if w == ":"))
+            .filter(|t| matches!(t, Token::Word(w, _) if w == ":"))
             .count()
             >= 4
         && tokens.iter().any(|t| matches!(t, Token::Separator('|')))
@@ -33,7 +33,7 @@ fn check(command: &str, depth: usize) -> bool {
     let mut redirect = false;
     for token in tokens.into_iter().chain([Token::Separator(';')]) {
         match token {
-            Token::Word(word) if redirect => {
+            Token::Word(word, _) if redirect => {
                 let path = word.to_ascii_lowercase();
                 if ["/dev/sda", "/dev/hda", "/dev/nvme", "/dev/tcp/"]
                     .iter()
@@ -43,7 +43,7 @@ fn check(command: &str, depth: usize) -> bool {
                 }
                 redirect = false;
             }
-            Token::Word(word) => words.push(word),
+            Token::Word(word, _) => words.push(word),
             Token::Redirect => {
                 redirect = true;
             }
@@ -160,48 +160,199 @@ fn wrapped(words: &[String], depth: usize) -> bool {
     start.is_some_and(|start| depth < 8 && dangerous_segment(&words[start..], depth + 1))
 }
 
-/// Quoted data stays in one word. Only unquoted operators split commands;
-/// substitutions are inspected separately, including inside double quotes.
-fn tokenize(input: &str) -> (Vec<Token>, Vec<String>) {
-    let chars: Vec<char> = input.chars().collect();
-    let (mut tokens, mut nested, mut word) = (Vec::new(), Vec::new(), String::new());
-    let mut quote = None;
+// A here-document delimiter undergoes quote removal, not command expansion.
+fn heredoc_header(chars: &[char], mut i: usize) -> Option<(usize, Vec<char>, bool, bool)> {
+    let tabs = chars.get(i) == Some(&'-');
+    i += usize::from(tabs);
+    while matches!(chars.get(i), Some(' ' | '\t')) {
+        i += 1;
+    }
+    let start = i;
+    let (mut name, mut quote, mut expand) = (Vec::new(), None, true);
+    while let Some(&c) = chars.get(i) {
+        if quote == Some(c) {
+            quote = None;
+        } else if quote.is_none() && matches!(c, '\'' | '"') {
+            quote = Some(c);
+            expand = false;
+        } else if quote.is_none() && (c.is_whitespace() || ";|&<>()".contains(c)) {
+            break;
+        } else if c == '\\' && quote.is_none() {
+            expand = false;
+            i += 1;
+            name.push(*chars.get(i)?);
+        } else {
+            name.push(c);
+        }
+        i += 1;
+    }
+    (start != i && quote.is_none()).then_some((i, name, expand, tabs))
+}
+
+fn heredoc_end(
+    chars: &[char],
+    start: usize,
+    delimiter: &[char],
+    expand: bool,
+    tabs: bool,
+    nested: &mut Vec<String>,
+) -> usize {
+    let mut i = start.min(chars.len());
+    let body = i;
+    while i < chars.len() {
+        let line = i;
+        while chars.get(i).is_some_and(|&c| c != '\n') {
+            i += 1;
+        }
+        let mut text = &chars[line..i];
+        if tabs {
+            while let Some(rest) = text.strip_prefix(&['\t']) {
+                text = rest;
+            }
+        }
+        if text.strip_suffix(&['\r']).unwrap_or(text) == delimiter {
+            if expand {
+                document_substitutions(&chars[body..line], false, nested);
+            }
+            return i;
+        }
+        if i < chars.len() {
+            i += 1;
+        }
+    }
+    if expand {
+        document_substitutions(&chars[body..], false, nested);
+    }
+    i
+}
+
+fn document_substitutions(chars: &[char], powershell: bool, nested: &mut Vec<String>) {
+    let escape = if powershell { '`' } else { '\\' };
     let mut i = 0;
     while i < chars.len() {
-        let ch = chars[i];
-        if quote != Some('\'') && ch == '$' && chars.get(i + 1) == Some(&'(') {
+        if chars[i] == escape {
+            i += 2;
+            continue;
+        }
+        if chars[i..].starts_with(&['$', '(']) {
             let start = i + 2;
-            let mut level = 1;
+            i = substitution_end(chars, start, escape, false);
+            nested.push(chars[start..i].iter().collect());
+        } else if !powershell && chars[i] == '`' {
+            let start = i + 1;
             i = start;
-            let mut inner_quote = None;
-            while i < chars.len() {
-                let c = chars[i];
-                if c == '\\' {
-                    i += 2;
-                    continue;
+            while i < chars.len() && chars[i] != '`' {
+                if chars[i] == '\\' && i + 1 < chars.len() {
+                    i += 1;
                 }
-                if let Some(q) = inner_quote {
-                    if c == q {
-                        inner_quote = None;
-                    }
-                } else if matches!(c, '\'' | '"') {
-                    inner_quote = Some(c);
-                } else if c == '(' {
-                    level += 1;
-                } else if c == ')' {
+                i += 1;
+            }
+            nested.push(chars[start..i].iter().collect());
+        }
+        i += 1;
+    }
+}
+
+fn substitution_end(chars: &[char], mut i: usize, escape: char, legacy: bool) -> usize {
+    let (mut level, mut quote) = (1, None);
+    while let Some(&c) = chars.get(i) {
+        if c == escape && (legacy || quote != Some('\'')) {
+            i += 2;
+            continue;
+        }
+        if quote == Some(c) {
+            quote = None;
+        } else if quote.is_none() {
+            match c {
+                '\'' | '"' => quote = Some(c),
+                '(' => level += 1,
+                ')' => {
                     level -= 1;
                     if level == 0 {
                         break;
                     }
                 }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    i.min(chars.len())
+}
+
+/// Quoted data stays in one word. Only unquoted operators split commands;
+/// substitutions are inspected separately, including inside double quotes.
+pub(super) fn tokenize(input: &str, gh_powershell: Option<bool>) -> (Vec<Token>, Vec<String>) {
+    let powershell = gh_powershell == Some(true);
+    let chars: Vec<char> = input.chars().collect();
+    let (mut tokens, mut nested, mut word) = (Vec::new(), Vec::new(), String::new());
+    let mut quote = None;
+    let mut quoted_word = false;
+    let mut plain_name = true;
+    let mut documents = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let ch = chars[i];
+        if gh_powershell == Some(false)
+            && quote.is_none()
+            && chars[i..].starts_with(&['<', '<'])
+            && chars.get(i + 2) != Some(&'<')
+            && i.checked_sub(1).and_then(|p| chars.get(p)) != Some(&'<')
+        {
+            if let Some((end, delimiter, expand, tabs)) = heredoc_header(&chars, i + 2) {
+                if !word.is_empty() || quoted_word {
+                    tokens.push(Token::Word(std::mem::take(&mut word), plain_name));
+                }
+                plain_name = true;
+                quoted_word = false;
+                documents.push((delimiter, expand, tabs));
+                i = end;
+                continue;
+            }
+        }
+        if powershell
+            && quote.is_none()
+            && ch == '@'
+            && matches!(chars.get(i + 1), Some('\'' | '"'))
+            && matches!(chars.get(i + 2), Some('\r' | '\n'))
+        {
+            let q = chars[i + 1];
+            let start = i + 2;
+            i = start;
+            while i < chars.len() && !(chars[i - 1] == '\n' && chars[i..].starts_with(&[q, '@'])) {
                 i += 1;
             }
+            if q == '"' {
+                document_substitutions(&chars[start..i], true, &mut nested);
+            }
+            word.push_str("@here-string");
+            i += 2;
+            continue;
+        }
+        if powershell && ch == '`' && quote != Some('\'') && i + 1 < chars.len() {
+            i += 1;
+            if chars[i] == '\r' && chars.get(i + 1) == Some(&'\n') {
+                i += 1;
+            } else if chars[i] != '\n' {
+                word.push(chars[i]);
+            }
+        } else if quote != Some('\'') && ch == '$' && chars.get(i + 1) == Some(&'(') {
+            let start = i + 2;
+            i = substitution_end(
+                &chars,
+                start,
+                if powershell { '`' } else { '\\' },
+                gh_powershell.is_none(),
+            );
             nested.push(chars[start..i.min(chars.len())].iter().collect());
             word.push_str("$()");
-        } else if quote != Some('\'') && ch == '`' {
+        } else if !powershell && quote != Some('\'') && ch == '`' {
             let start = i + 1;
             if let Some(end) = chars[start..].iter().position(|c| *c == '`') {
                 nested.push(chars[start..start + end].iter().collect());
+                if gh_powershell.is_some() {
+                    word.push_str("``");
+                }
                 i = start + end;
             } else {
                 word.push(ch);
@@ -209,7 +360,8 @@ fn tokenize(input: &str) -> (Vec<Token>, Vec<String>) {
         } else if let Some(q) = quote {
             if ch == q {
                 quote = None;
-            } else if ch == '\\'
+            } else if !powershell
+                && ch == '\\'
                 && q == '"'
                 && chars
                     .get(i + 1)
@@ -222,7 +374,10 @@ fn tokenize(input: &str) -> (Vec<Token>, Vec<String>) {
             }
         } else if matches!(ch, '\'' | '"') {
             quote = Some(ch);
-        } else if ch == '\\'
+            quoted_word = gh_powershell.is_some();
+            plain_name &= word.contains('=');
+        } else if !powershell
+            && ch == '\\'
             && chars.get(i + 1).is_some_and(|c| {
                 c.is_whitespace() || matches!(c, '\'' | '"' | ';' | '|' | '&' | '$' | '`')
             })
@@ -231,30 +386,47 @@ fn tokenize(input: &str) -> (Vec<Token>, Vec<String>) {
             if chars[i] != '\n' {
                 word.push(chars[i]);
             }
-        } else if ch == '#' && word.is_empty() {
+        } else if powershell && ch == '<' && chars.get(i + 1) == Some(&'#') {
+            i += 2;
+            while i < chars.len() && !(chars[i] == '#' && chars.get(i + 1) == Some(&'>')) {
+                i += 1;
+            }
+            i += 1;
+        } else if ch == '#' && word.is_empty() && !quoted_word {
             while i < chars.len() && chars[i] != '\n' {
                 i += 1;
             }
             tokens.push(Token::Separator(';'));
-        } else if ch.is_whitespace()
-            || matches!(ch, ';' | '|' | '&' | '(' | ')' | '{' | '}' | '>' | '<')
-        {
-            if !word.is_empty() {
-                tokens.push(Token::Word(std::mem::take(&mut word)));
+            if !documents.is_empty() {
+                continue;
             }
+        } else if ch.is_whitespace()
+            || matches!(ch, ';' | '|' | '&' | '(' | ')' | '>' | '<')
+            || matches!(ch, '{' | '}') && gh_powershell != Some(false)
+        {
+            if !word.is_empty() || quoted_word {
+                tokens.push(Token::Word(std::mem::take(&mut word), plain_name));
+                quoted_word = false;
+            }
+            plain_name = true;
             match ch {
                 '>' | '<' => tokens.push(Token::Redirect),
                 '\n' | ';' | '&' | '(' | ')' | '{' | '}' => tokens.push(Token::Separator(';')),
                 '|' => tokens.push(Token::Separator('|')),
                 _ => {}
             }
+            if ch == '\n' {
+                for (delimiter, expand, tabs) in documents.drain(..) {
+                    i = heredoc_end(&chars, i + 1, &delimiter, expand, tabs, &mut nested);
+                }
+            }
         } else {
             word.push(ch);
         }
         i += 1;
     }
-    if !word.is_empty() {
-        tokens.push(Token::Word(word));
+    if !word.is_empty() || quoted_word {
+        tokens.push(Token::Word(word, plain_name));
     }
     (tokens, nested)
 }
@@ -321,6 +493,8 @@ mod tests {
             "sc delete X",
             "eval 'echo x'",
             "shutdown",
+            "shut`true`down",
+            "'' shutdown",
             "restart -f",
             "docker rm -f x",
             "docker system prune",

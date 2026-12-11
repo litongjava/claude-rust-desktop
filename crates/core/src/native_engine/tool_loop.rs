@@ -281,6 +281,7 @@ pub struct ToolLoopExecutor {
     provider_manager: Option<Arc<tokio::sync::Mutex<super::provider_manager::ProviderManager>>>,
     permission_manager: Option<Arc<PermissionManager>>,
     file_memory: Option<crate::services::memory_files::FileMemory>,
+    browser: Option<crate::tools::browser::Backend>,
     edit_tool_profile: crate::services::customization::EditToolProfile,
     prompt_profile: PromptProfile,
     /// `<system-reminder>` blocks placed before the first user message's text

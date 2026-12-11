@@ -200,7 +200,7 @@ impl ToolLoopExecutor {
         } else if self.is_plan_document_tool(tool, input) {
             manager.check_plan_document_permission(&context)
         } else {
-            let decision = manager.evaluate_permission(&context);
+            let decision = self.evaluate_tool_permission(manager, &context);
             if matches!(decision.result, PermissionResult::Denied(_))
                 && matches!(decision.origin, crate::permissions::DecisionOrigin::DefaultPrompt | crate::permissions::DecisionOrigin::NetworkBoundary)
                 && crate::permissions::PermissionManager::http_fetch_url(&context)
