@@ -10,9 +10,8 @@
 //! 2. Resolve every source and destination against the workspace plus the
 //!    session's additional trusted roots, read the current bytes and compute
 //!    the complete plan. A denied or unresolvable path changes nothing.
-//! 3. Sensitive paths (`.git`, shell profiles, MCP/IDE settings, ...) require
-//!    explicit user confirmation via `PathAuthorization::ConfirmationRequired`;
-//!    unapproved calls refuse them instead of silently editing them.
+//! 3. Outside bypass mode, sensitive paths (`.git`, shell profiles, MCP/IDE
+//!    settings, ...) require explicit confirmation via `PathAuthorization`.
 //! 4. Apply with staging, verification and rollback, and report the structured
 //!    outcome.
 //!
@@ -79,7 +78,7 @@ The patch is line-oriented and must start with `*** Begin Patch` and end with `*
 - `*** Update File: path` followed by hunks: context lines start with a space, removals with `-`, insertions with `+`. A hunk may start with `@@` or `@@ <context>`; `*** End of File` anchors it to the end. Context and removal lines must match the current file exactly and uniquely.\n\
 - `*** Delete File: path`.\n\
 - `*** Move to: path` immediately after an Update header to rename the file (optionally with hunks).\n\n\
-Every path is validated before anything changes; traversal, symbolic-link targets, and files outside the workspace/additional directories are refused, and sensitive configuration paths require explicit user confirmation. The whole patch is applied or refused, and the result lists applied, unchanged, rolled-back and unrestored paths. This is not crash-atomic across files.".into(),
+Every path is validated before anything changes; traversal, symbolic-link targets, and files outside the workspace/additional directories are refused. Outside bypass mode, sensitive configuration paths require explicit user confirmation. The whole patch is applied or refused, and the result lists applied, unchanged, rolled-back and unrestored paths. This is not crash-atomic across files.".into(),
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -254,7 +253,12 @@ fn authorize_plan(plan: &DiskPlan, cwd: &str, session: Option<&str>) -> PathAuth
                     confirmation.push(path.into_owned());
                 }
                 None => {
-                    if crate::permissions::file_requires_explicit_approval(&path, Path::new(cwd)) {
+                    if !path_scope::bypass_permissions()
+                        && crate::permissions::file_requires_explicit_approval(
+                            &path,
+                            Path::new(cwd),
+                        )
+                    {
                         confirmation.push(path.into_owned());
                     }
                 }

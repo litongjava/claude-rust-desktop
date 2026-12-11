@@ -1288,6 +1288,22 @@ impl PermissionManager {
             // The Router supplies the default decision. Only an actual
             // member restriction can make that decision stricter.
             decision(PermissionResult::Granted, Mode)
+        } else if self
+            .launch_rules
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&context.conversation_id)
+            .is_some_and(|rules| rules.values().any(|a| *a == PermissionAction::Allow))
+        {
+            // A matching launch grant would already have allowed this call.
+            // This explains a default prompt; it is not an extra deny rule.
+            decision(
+                PermissionResult::RequiresConfirmation(format!(
+                    "{} is outside this run's allowed tools",
+                    context.tool_name
+                )),
+                DefaultPrompt,
+            )
         } else {
             decision(self.request_confirmation(context), DefaultPrompt)
         }

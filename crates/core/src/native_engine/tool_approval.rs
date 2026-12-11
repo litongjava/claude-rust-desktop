@@ -523,7 +523,7 @@ impl ToolLoopExecutor {
                             let message = if local_fetch {
                                 "Local WebFetch was not granted: no approval host is available in this session.".into()
                             } else { format!(
-                                "Permission to use {tool} was not granted: no approval host is available in this session. Grant it with --allowed-tools or a permission mode."
+                                "Permission to use {tool} was not granted: this non-interactive run has no approval host."
                             ) };
                             let _ = crate::native_engine::permission_response::respond(
                                 &self.permission_mailbox,
@@ -769,14 +769,14 @@ impl ToolLoopExecutor {
         input: &Value,
         id: &str,
         provider_id: &str,
-        _message: &str,
+        message: &str,
     ) -> CallStep {
         let actual = match self.request_tool_approval_with(tool, input, id).await {
             Ok(actual) => actual,
             Err(error) => {
                 return CallStep::Finished((
                     input.clone(),
-                    format!("Tool approval failed: {error:#}"),
+                    format!("Tool approval failed: {error:#} ({message})"),
                     true,
                 ))
             }

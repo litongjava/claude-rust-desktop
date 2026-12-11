@@ -151,7 +151,7 @@ def run(argv):
                 write(json.dumps({"type": "control_response", "response": {
                     "subtype": "success", "request_id": event["request_id"],
                     "response": {"behavior": "deny", "message":
-                                 f"{request.get('tool_name')} is outside this run's allowed tools"}}}) + "\n")
+                                 f"This non-interactive run cannot ask for approval to use {request.get('tool_name')}."}}}) + "\n")
             elif kind == "result" and not closed.is_set():
                 with lock:
                     closed.set()

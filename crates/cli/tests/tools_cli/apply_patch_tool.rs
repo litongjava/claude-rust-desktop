@@ -114,6 +114,12 @@ async fn start(responses: Vec<(&'static str, Value)>) -> Env {
 /// `std::process::Command::output` would deadlock both sides. The bound also
 /// guarantees cleanup if the child never exits.
 async fn run(env: &Env, prompt: &str, extra: &[&str]) -> std::process::Output {
+    let mut flags = vec!["--permission-mode"];
+    flags.extend_from_slice(extra);
+    run_with_flags(env, prompt, &flags).await
+}
+
+async fn run_with_flags(env: &Env, prompt: &str, flags: &[&str]) -> std::process::Output {
     let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_dcl"));
     command
         .current_dir(&env.workspace)
@@ -133,9 +139,8 @@ async fn run(env: &Env, prompt: &str, extra: &[&str]) -> std::process::Output {
             "--print",
             "--output-format",
             "stream-json",
-            "--permission-mode",
         ])
-        .args(extra)
+        .args(flags)
         .args(["--", prompt])
         .env("APPLY_PATCH_FIXTURE_KEY", "fixture-only")
         .env("NO_PROXY", "127.0.0.1");
@@ -731,6 +736,89 @@ async fn accept_edits_persisted_confirmation_blocks_apply_patch_and_edit_alike()
             "{case}: {text}"
         );
     }
+}
+
+#[tokio::test]
+async fn full_access_edits_a_workspace_skill_without_an_approval_host() {
+    let (env, output) = edit_skill(&["--yolo"]).await;
+    let events = stdout_events(&output);
+    assert_eq!(tool_result(&events, "ApplyPatch")["is_error"], false);
+    assert_eq!(
+        std::fs::read(env.workspace.join(SKILL)).unwrap(),
+        b"after\n"
+    );
+    let result = events.iter().find(|e| e["type"] == "result").unwrap();
+    assert_eq!(result["permission_denials"], json!([]));
+}
+
+#[tokio::test]
+async fn headless_skill_edit_names_the_path_and_missing_approval_host() {
+    for mode in ["accept-edits", "ask"] {
+        let (env, output) =
+            edit_skill(&["--permission-mode", mode, "--allowed-tools", "Read"]).await;
+        let events = stdout_events(&output);
+        let call = tool_result(&events, "ApplyPatch");
+        assert_eq!(call["is_error"], true);
+        let reason = call["output"].as_str().unwrap();
+        assert!(
+            reason.contains("non-interactive") && reason.contains("requires confirmation"),
+            "{reason}"
+        );
+        assert!(reason.replace('\\', "/").contains(SKILL), "{reason}");
+        assert!(
+            !reason.contains("outside this run's allowed tools"),
+            "{reason}"
+        );
+        assert_eq!(
+            std::fs::read(env.workspace.join(SKILL)).unwrap(),
+            b"before\n"
+        );
+    }
+}
+
+const SKILL: &str = ".agents/skills/x/SKILL.md";
+
+async fn edit_skill(flags: &[&str]) -> (Env, std::process::Output) {
+    let patch =
+        format!("*** Begin Patch\n*** Update File: {SKILL}\n@@\n-before\n+after\n*** End Patch");
+    let env = start(vec![
+        ("Read", json!({"file_path": SKILL})),
+        ("ApplyPatch", json!({"patch": patch})),
+    ])
+    .await;
+    let path = env.workspace.join(SKILL);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "before\n").unwrap();
+    tool_loading::enable(&env.data, &["ApplyPatch"]);
+    let output = run_with_flags(&env, "edit the workspace skill", flags).await;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    (env, output)
+}
+
+#[tokio::test]
+async fn headless_ordinary_edit_outside_launch_grants_keeps_allowed_tools_reason() {
+    let env = start(vec![(
+        "ApplyPatch",
+        json!({"patch": "*** Begin Patch\n*** Add File: normal.txt\n+new\n*** End Patch"}),
+    )])
+    .await;
+    tool_loading::enable(&env.data, &["ApplyPatch"]);
+    let output = run(&env, "add normal.txt", &["ask", "--allowed-tools", "Read"]).await;
+    let events = stdout_events(&output);
+    let call = tool_result(&events, "ApplyPatch");
+    assert_eq!(call["is_error"], true);
+    assert!(
+        call["output"]
+            .as_str()
+            .unwrap()
+            .contains("ApplyPatch is outside this run's allowed tools"),
+        "{call}"
+    );
+    assert!(!env.workspace.join("normal.txt").exists());
 }
 
 #[tokio::test]

@@ -1066,6 +1066,8 @@ stream-json 宿主在一轮进行中发送的普通用户消息不再只等这�
 
 ## ApplyPatch 补丁工具
 
+`tools_cli apply_patch_tool::` 的非交互用例：先 `Read` 再修改 `.agents/skills/x/SKILL.md`。`--print --yolo` 写入成功且没有 `permission_denials`；`ask` / `accept-edits` 拒绝，指出具体路径与无人审批，文件不变。同一命令用 `ask --allowed-tools Read` 写普通文件时，才提示补丁调用不在本次免审批授权内。`--allowed-tools` 不是工具白名单。
+
 `unread_patch_tells_the_model_to_read_the_file_before_retrying` 检查发给模型的工具说明、未读文件被拒时的路径与 `Read` 提示，以及读过文件后同一补丁能否成功。
 
 `ApplyPatch` 是模型可见的写工具，解析、只读预检和写盘回滚三个内部模块位于 `crates/core/src/tools/apply_patch*.rs`。改动它们或改动 `tools/mod.rs` 的注册/分发时，至少运行：
