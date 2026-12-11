@@ -1700,7 +1700,7 @@ impl QueryEngine {
             available_skills_listing,
             inline_skills,
             experience,
-            (knowledge, knowledge_hints),
+            knowledge,
             set_changes,
             mcp_changes,
         ) = tokio::task::spawn_blocking(move || {
@@ -1739,7 +1739,7 @@ impl QueryEngine {
                 .map(|entry| entry.name.clone())
                 .collect::<Vec<_>>();
             let observe_changes = has_user_message && !replay;
-            let knowledge = crate::prompt::knowledge::prepare(
+            let mut knowledge = crate::prompt::knowledge::prepare(
                 &first_message_root,
                 &first_message_session,
                 experience_workspace.as_deref(),
@@ -1807,7 +1807,7 @@ impl QueryEngine {
                         updated,
                         new_experience,
                         removed_experience,
-                        knowledge.changes,
+                        std::mem::take(&mut knowledge.changes),
                     )
                 })
                 .flatten();
@@ -1825,7 +1825,7 @@ impl QueryEngine {
                 available_skills,
                 inline_skills,
                 experience,
-                (knowledge.block, knowledge.hints),
+                knowledge,
                 changes,
                 mcp_changes,
             )
@@ -1987,7 +1987,7 @@ impl QueryEngine {
                 None
             }
         };
-        let context_reminders = crate::prompt::SessionReminders {
+        let mut context_reminders = crate::prompt::SessionReminders {
             user_instructions,
             environment: Some(environment),
             project_instructions,
@@ -1997,7 +1997,7 @@ impl QueryEngine {
                 memory.profile_enabled,
             )?,
             experience,
-            knowledge,
+            knowledge: None,
             standalone_frontend,
             loadable_tools,
             available_skills: available_skills_listing,
@@ -2251,7 +2251,6 @@ impl QueryEngine {
         .with_prompt_profile(prompt_profile)
         .with_edit_tool_profile(edit_tool_profile)
         .with_browser(browser)
-        .with_session_reminders(context_reminders)
         .with_turn_context(turn_context)
         .with_bundled_resources(self.bundled_resources.clone())
         .with_search_config_path(search_config_path)
@@ -2294,7 +2293,6 @@ impl QueryEngine {
             self.resource_monitor.clone()
         });
         executor.compaction_gate = compaction_gate;
-        executor.knowledge_hints = knowledge_hints;
 
         if let Some(memory) = file_memory {
             executor = executor.with_file_memory(memory);
@@ -2309,6 +2307,9 @@ impl QueryEngine {
         if let Some(ref registry) = self.mcp_registry {
             executor = executor.with_mcp_registry(registry.clone());
         }
+        (context_reminders.knowledge, executor.knowledge_hints) =
+            knowledge.finish(|| executor.tool_definitions())?;
+        executor = executor.with_session_reminders(context_reminders);
         Ok(std::ops::ControlFlow::Continue(PreparedTurn {
             executor,
             history,

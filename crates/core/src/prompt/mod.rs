@@ -2605,7 +2605,9 @@ mod tests {
             &[("codegraph".to_owned(), "codegraph explore".to_owned())],
         );
         experience_for_session(root, session, Some(root), true, &[]);
-        knowledge::prepare(root, session, Some(root), true, true);
+        knowledge::prepare(root, session, Some(root), true, true)
+            .finish(|| Ok(Vec::new()))
+            .unwrap();
         std::fs::write(
             crate::session_files::environment_file(
                 root,

@@ -47,6 +47,27 @@ async fn covered_read(protocol: &'static str) {
     assert_eq!(first.matches("# Project knowledge").count(), 1);
     assert!(first.find("# Experience").unwrap() < first.find("# Project knowledge").unwrap());
     assert!(first.contains("- .agents/knowledge/route.md | route map"));
+    let lead = first
+        .split_once("# Project knowledge\n")
+        .unwrap()
+        .1
+        .lines()
+        .next()
+        .unwrap();
+    let offered = |name| {
+        requests[0]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"].as_str().or(t["function"]["name"].as_str()) == Some(name))
+    };
+    for name in ["ApplyPatch", "Edit", "Write"] {
+        assert_eq!(
+            lead.contains(name),
+            offered(name) && (name == "ApplyPatch" || !offered("ApplyPatch")),
+            "{protocol}: {name}"
+        );
+    }
     assert!(!first.contains("private card body"));
     assert_eq!(first_user_text(&requests[2]), first);
     assert!(last_user_text(&requests[2])
