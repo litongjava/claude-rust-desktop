@@ -520,6 +520,7 @@ pub fn run(paths: &RuntimePaths, action: &ConfigCommands) -> Result<()> {
                     &crate::services::context(paths)?,
                 )?)?;
             value[assistant_name::KEY] = json!(assistant_name::load(&paths.data_dir)?);
+            value["knowledge"] = json!({"enabled": deepseek_code_core::project_knowledge::enabled(&crate::services::context(paths)?)});
             redact(&mut value);
             println!("{}", serde_json::to_string_pretty(&value)?);
         }
@@ -558,10 +559,14 @@ pub fn run(paths: &RuntimePaths, action: &ConfigCommands) -> Result<()> {
                 eprintln!("Updated {key}");
                 return Ok(());
             }
-            if key == "experience.enabled" {
+            if matches!(key.as_str(), "experience.enabled" | "knowledge.enabled") {
                 let enabled = value.parse::<bool>().context("Expected true or false")?;
                 let context = crate::services::context(paths)?;
-                deepseek_code_core::experience::set_enabled(&context, enabled)?;
+                if key == "knowledge.enabled" {
+                    deepseek_code_core::project_knowledge::set_enabled(&context, enabled)?;
+                } else {
+                    deepseek_code_core::experience::set_enabled(&context, enabled)?;
+                }
                 eprintln!("Updated {key}");
                 return Ok(());
             }

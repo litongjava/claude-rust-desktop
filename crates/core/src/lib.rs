@@ -62,6 +62,8 @@ pub mod db;
 pub mod permissions;
 pub mod memory;
 pub mod experience;
+mod project_records;
+pub mod project_knowledge;
 #[cfg(feature = "desktop")]
 pub mod scheduler;
 pub use deepseek_code_foundation::diff;

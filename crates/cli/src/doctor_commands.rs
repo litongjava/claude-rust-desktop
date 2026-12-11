@@ -2,6 +2,7 @@
 //!
 //! Exact local doctor commands answer without a model call.
 mod experience;
+pub(crate) mod knowledge;
 use crate::mcp_menu;
 use crate::plugins_panel;
 use crate::session::Session;
@@ -17,6 +18,7 @@ use std::path::Path;
 pub(crate) enum StatsDoctor {
     Skill,
     Experience,
+    Knowledge,
 }
 
 impl StatsDoctor {
@@ -29,6 +31,7 @@ impl StatsDoctor {
             (Some("/experience-doctor"), None, None) | (Some(DOCTOR_COMMAND), Some("experience"), None) => {
                 Some(Self::Experience)
             }
+            (Some(DOCTOR_COMMAND), Some("knowledge"), None) => Some(Self::Knowledge),
             _ => None,
         }
     }
@@ -38,6 +41,7 @@ impl StatsDoctor {
         match self {
             Self::Skill => skill_report(&session.paths, session).await,
             Self::Experience => experience::rows(session, plugins_panel::StatsStyle::Print),
+            Self::Knowledge => Ok(knowledge::report(&session.workspace, &session.paths)?.0),
         }
     }
 }

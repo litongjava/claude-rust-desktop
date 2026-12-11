@@ -432,6 +432,11 @@ impl From<RoleArg> for deepseek_code_core::super_agent::Role {
 
 #[derive(Debug, Subcommand)]
 pub enum Commands {
+    /// Check repository project knowledge files without starting a session.
+    Doctor {
+        #[command(subcommand)]
+        action: DoctorCommands,
+    },
     /// List recorded HTTP requests for a session (plain text).
     Requests { session_id: String },
     /// Sign in to an account on a dc-server and chat with it: server login URL | status | logout | chat [PROMPT].
@@ -1036,6 +1041,16 @@ pub enum ServiceCommands {
     },
     TeamSync,
     Voice,
+}
+
+#[derive(Debug, Subcommand)]
+pub enum DoctorCommands {
+    /// Report the overview, cards, stale items and uncovered busy directories.
+    Knowledge {
+        /// Fail if a file is skipped or the overview is stale.
+        #[arg(long)]
+        strict: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]

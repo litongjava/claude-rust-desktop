@@ -138,6 +138,7 @@ enum ConfigOutcome {
 /// Description shown in the third column of the `/config` table.
 fn setting_description(key: &str) -> &'static str {
     match key {
+        "knowledge" => "Repository overview and area cards in .agents/knowledge/",
         "language" => "auto follows system locale \u{b7} en English \u{b7} zh 中文",
         "color-scheme" => {
             "default uses theme colors \u{b7} e-ink uses the terminal foreground for pale text"
@@ -185,14 +186,16 @@ async fn config(paths: &RuntimePaths, session: &mut Session, input: &mut Termina
     let autocompact = crate::session_commands::autocompact_label(session)?;
     let compact_reminder = crate::session_commands::compact_reminder_label(session)?;
     let compact_min = crate::session_commands::compact_min_label(session)?;
-    let memory = deepseek_code_core::services::memory_files::config(&crate::services::context(paths)?)?;
+    let context = crate::services::context(paths)?;
+    let memory = deepseek_code_core::services::memory_files::config(&context)?;
     let on_off = |on| if on { "on" } else { "off" }.to_owned();
     let team_label = if memory.team_enabled && deepseek_code_core::services::teams::team_for_session(&paths.data_dir, &session.id)?.is_none() {
         "Team memory (no bound team)"
     } else {
         "Team memory"
     };
-    let experience = deepseek_code_core::experience::enabled(&crate::services::context(paths)?);
+    let experience = deepseek_code_core::experience::enabled(&context);
+    let knowledge = deepseek_code_core::project_knowledge::enabled(&context);
     let saved = paths.read_config()?;
     let language = ui_language::display_value(saved.language.as_deref());
     let members =
@@ -229,6 +232,7 @@ async fn config(paths: &RuntimePaths, session: &mut Session, input: &mut Termina
         ("memory.session", "Session memory", on_off(memory.session_enabled)),
         ("memory.profile", "Profile memory", on_off(memory.profile_enabled)),
         ("experience", "Experience", if experience { "on" } else { "off" }.into()),
+        ("knowledge", "Project knowledge", on_off(knowledge)),
         ("theme", "Theme", display.theme.clone()),
         (
             "color-scheme",
@@ -308,7 +312,7 @@ async fn config(paths: &RuntimePaths, session: &mut Session, input: &mut Termina
         "compact-reminder" => &["default", "30%", "40%", "50%", "60%", "70%", "80%", "90%"],
         "compact-min" => &["default", "5%", "10%", "20%", "30%", "40%", "50%"],
         key if key.starts_with("memory.") => &["on", "off"],
-        "experience" | "idle-compaction" => &["on", "off"],
+        "experience" | "knowledge" | "idle-compaction" => &["on", "off"],
         "theme" => &["dark", "light", "dark-daltonized", "light-daltonized", "dark-ansi", "light-ansi"],
         "color-scheme" => &["default", "e-ink"],
         "tool-display" => &["default", "compact"],
@@ -380,6 +384,10 @@ async fn config(paths: &RuntimePaths, session: &mut Session, input: &mut Termina
                     crate::idle_compaction::set_enabled(paths, choices[choice] == "on")
                 }
                 "experience" => deepseek_code_core::experience::set_enabled(
+                    &crate::services::context(paths)?,
+                    choices[choice] == "on",
+                ),
+                "knowledge" => deepseek_code_core::project_knowledge::set_enabled(
                     &crate::services::context(paths)?,
                     choices[choice] == "on",
                 ),

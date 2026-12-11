@@ -102,6 +102,13 @@ fn save<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     Ok(())
 }
 fn bounded_output(command: &mut Command) -> Result<Output> {
+    bounded_output_with_timeout(command, Duration::from_secs(10))
+}
+
+pub(crate) fn bounded_output_with_timeout(
+    command: &mut Command,
+    timeout: Duration,
+) -> Result<Output> {
     let mut stdout = tempfile::tempfile()?;
     let mut stderr = tempfile::tempfile()?;
     command
@@ -126,11 +133,11 @@ fn bounded_output(command: &mut Command) -> Result<Output> {
         if let Some(status) = child.try_wait()? {
             break status;
         }
-        if started.elapsed() > Duration::from_secs(10) {
+        if started.elapsed() > timeout {
             drop(tree);
             let _ = child.kill();
             let _ = child.wait();
-            anyhow::bail!("Batch verification command timed out after 10 seconds");
+            anyhow::bail!("Command timed out after {timeout:?}");
         }
         std::thread::sleep(Duration::from_millis(25));
     };

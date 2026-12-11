@@ -954,6 +954,11 @@ async fn run(cli: &mut Cli) -> Result<()> {
         Some(Commands::Services { action }) => {
             return services::services(&services::context(&paths)?, action).await;
         }
+        Some(Commands::Doctor {
+            action: args::DoctorCommands::Knowledge { strict },
+        }) => {
+            return doctor_commands::knowledge::run(&std::env::current_dir()?, &paths, *strict);
+        }
         Some(Commands::Config { action }) => return config::run(&paths, action),
         Some(Commands::Mcp { action }) => return mcp(&paths, action).await,
         Some(Commands::Mode { action }) => {
@@ -2471,6 +2476,13 @@ async fn run(cli: &mut Cli) -> Result<()> {
             }
             use doctor_commands::StatsDoctor;
             let doctor = StatsDoctor::parse(&line);
+            if doctor == Some(StatsDoctor::Knowledge) {
+                match StatsDoctor::Knowledge.rows(&session).await {
+                    Ok(rows) => command_eprintln!("{}", rows.join("\n")),
+                    Err(error) => command_eprintln!("Error: {error:#}"),
+                }
+                continue;
+            }
             if doctor == Some(StatsDoctor::Experience) {
                 if terminal::picker::available() {
                     match doctor_commands::experience_rows(&session, plugins_panel::StatsStyle::Panel { notice: false }) {

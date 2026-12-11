@@ -79,6 +79,73 @@ async fn config_memory_switches_persist_independently() {
 }
 
 #[tokio::test]
+async fn project_knowledge_doctor_rows_strict_exit_and_config() {
+    let data = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("ws/.agents/knowledge");
+    std::fs::create_dir_all(&dir).unwrap();
+    let doctor = |strict| {
+        let mut cmd = cli(data.path());
+        cmd.current_dir(root.path())
+            .args(["-C", "ws", "doctor", "knowledge"]);
+        if strict {
+            cmd.arg("--strict");
+        }
+        async move { cmd.output().await.unwrap() }
+    };
+    std::fs::write(
+        dir.join("router.md"),
+        "---\nname: router\ndescription: Routes\npaths: src/**\n---\n",
+    )
+    .unwrap();
+    let result = doctor(true).await;
+    let text = String::from_utf8(result.stdout).unwrap();
+    assert!(result.status.success(), "{text}");
+    assert!(text.contains("Project knowledge: on\nOverview: absent"));
+    let row = text
+        .lines()
+        .find(|s| s.starts_with("router | .agents/knowledge/router.md | unknown base | "))
+        .unwrap();
+    assert!(row.rsplit(' ').next().unwrap().parse::<u64>().unwrap() > 0);
+    for val in ["false", "true"] {
+        assert!(
+            output(data.path(), &["config", "set", "knowledge.enabled", val])
+                .await
+                .status
+                .success()
+        );
+        assert_eq!(
+            run(data.path(), &["config", "show"]).await["knowledge"]["enabled"],
+            val == "true"
+        );
+    }
+    std::fs::write(dir.join("bad.md"), "no header").unwrap();
+    assert!(!doctor(true).await.status.success());
+    let result = doctor(false).await;
+    assert!(result.status.success());
+    assert!(String::from_utf8(result.stdout)
+        .unwrap()
+        .contains("bad.md: missing frontmatter"));
+    std::fs::remove_file(dir.join("bad.md")).unwrap();
+    let overview = dir.join("OVERVIEW.md");
+    let body =
+        "---\nname: overview\nwatch: manifest\n---\n## Area map\n- Router: dead → router.md\n";
+    std::fs::write(&overview, body).unwrap();
+    let result = doctor(true).await;
+    assert!(!result.status.success());
+    let text = String::from_utf8(result.stdout).unwrap();
+    assert!(text.contains(&format!("OVERVIEW.md ({} bytes; stale)", body.len())));
+    assert!(text.contains("Router: missing path dead; unknown base"));
+    assert!(text.contains("Busy areas without a card"));
+    std::fs::write(overview, vec![b'x'; 6145]).unwrap();
+    let result = doctor(true).await;
+    assert!(!result.status.success());
+    assert!(String::from_utf8(result.stdout)
+        .unwrap()
+        .contains("6145 bytes exceeds 6144"));
+}
+
+#[tokio::test]
 async fn personal_memory_transfer_is_standalone_and_clear_requires_confirmation() {
     let dir = tempfile::tempdir().unwrap();
     let source = dir.path().join("legacy.json");
