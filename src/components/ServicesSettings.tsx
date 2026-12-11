@@ -111,7 +111,7 @@ export default function ServicesSettings() {
       <ToolRow label={t('services.diagnostics.title')} description={t('services.diagnostics.summary')}><PeripheralDiagnostics /></ToolRow>
     </SettingsSection>
 
-    <SettingsSection title={t('services.voice.title')} description={t('services.voice.description')}>
+    <SettingsSection title={t('services.voice.title')} description={desktop ? t('services.voice.description') : undefined}>
       <div className={card}>
         {field(t('services.voice.endpoint'), voiceUrl, setVoiceUrl)}{field(t('services.voice.model'), voiceModel, setVoiceModel)}
         {credential(t('services.voice.credential'), voiceKey, setVoiceKey, voiceCredential)}
