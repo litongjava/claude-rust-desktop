@@ -300,7 +300,8 @@
     "executeFailed": "Impossibile eseguire l'attività: {error}",
     "toggleFailed": "Impossibile alternare l'attività: {error}",
     "desktopOnly": "Scheduled tasks run inside the DeepSeek Code Desktop app. Open this page in Desktop to create or manage them.",
-    "nextRun": "Prossima corsa: {time}"
+    "nextRun": "Prossima corsa: {time}",
+    "history": "Esegui la cronologia"
   },
   "settings": {
     "title": "Impostazioni",

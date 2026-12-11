@@ -300,7 +300,8 @@
     "executeFailed": "Kan taak niet uitvoeren: {error}",
     "toggleFailed": "Kan taak niet wisselen: {error}",
     "desktopOnly": "Scheduled tasks run inside the DeepSeek Code Desktop app. Open this page in Desktop to create or manage them.",
-    "nextRun": "Volgende run: {time}"
+    "nextRun": "Volgende run: {time}",
+    "history": "Geschiedenis uitvoeren"
   },
   "settings": {
     "title": "Instellingen",

@@ -10,7 +10,7 @@ const task: TaskInfo = {
   is_enabled: true, last_run_at: null, last_run_status: null, last_run_output: null,
   next_run_at: '2026-12-11T09:07:00+00:00', created_at: '', updated_at: '',
 };
-const actions = { onToggle: vi.fn(), onExecute: vi.fn(), onDelete: vi.fn(), onEdit: vi.fn() };
+const actions = { onToggle: vi.fn(), onExecute: vi.fn(), onDelete: vi.fn(), onEdit: vi.fn(), onHistory: vi.fn() };
 
 beforeEach(() => useUIStore.getState().setLanguage('en'));
 
