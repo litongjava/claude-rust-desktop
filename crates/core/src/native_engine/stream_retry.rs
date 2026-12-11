@@ -2,17 +2,64 @@
 use super::request_identity::RequestIdentity;
 use crate::performance::{AttemptBudget, AttemptCounter, RequestFailure};
 use anyhow::Result;
-use futures::{Stream, StreamExt};
+use futures::{Stream, StreamExt, TryStreamExt};
 use serde_json::Value;
-use std::{future::Future, pin::Pin, time::Duration};
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 
 /// Maximum idle time allowed between consecutive chunks once a response stream
 /// has started emitting content. Prevents hanging for 5+ minutes when an
 /// upstream proxy stalls before sending the terminal completion event.
 const STREAM_CHUNK_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
 
+#[cfg(test)]
+tokio::task_local! { static TEST_STREAM_IDLE: Duration; }
+
+fn stream_idle() -> Duration {
+    #[cfg(test)]
+    if let Ok(idle) = TEST_STREAM_IDLE.try_with(|idle| *idle) {
+        return idle;
+    }
+    STREAM_CHUNK_IDLE_TIMEOUT
+}
+
 /// One decoded response stream, already normalized to SSE text.
 pub(super) type DecodedStream = Pin<Box<dyn Stream<Item = Result<String>> + Send>>;
+
+/// Per-attempt read guard. The retry layer arms it when content is exposed;
+/// the decoder can then consume any number of body chunks without yielding SSE.
+#[derive(Clone, Default)]
+pub(super) struct BodyIdle(Arc<AtomicBool>);
+
+impl BodyIdle {
+    pub(super) fn bytes(
+        self,
+        response: reqwest::Response,
+    ) -> impl Stream<Item = Result<bytes::Bytes>> {
+        async_stream::try_stream! {
+            let mut bytes = response.bytes_stream().try_filter(|b| futures::future::ready(!b.is_empty()));
+            let idle = stream_idle();
+            loop {
+                let read = bytes.try_next();
+                let next = if self.0.load(Ordering::Relaxed) {
+                    tokio::time::timeout(idle, read).await
+                        .map_err(|_| RequestFailure::stream_idle_timeout(idle, None, None, true))??
+                } else {
+                    read.await?
+                };
+                let Some(part) = next else { break; };
+                yield part;
+            }
+        }
+    }
+}
 
 /// One HTTP attempt. The future owns everything it needs, so an opener can be
 /// invoked again without borrowing its closure across an await.
@@ -23,22 +70,15 @@ pub(super) type OpenFuture = Pin<Box<dyn Future<Output = Result<reqwest::Respons
 /// structured failure keeps its real classification and cause.
 #[derive(Debug)]
 pub(super) struct NoReplay {
-    error: reqwest::Error,
+    error: anyhow::Error,
     /// The decoder had already seen the provider's terminal marker.
     terminal: bool,
 }
 
 impl NoReplay {
-    pub(super) fn new(error: reqwest::Error) -> Self {
-        Self {
-            error,
-            terminal: false,
-        }
-    }
-
     /// The body stopped after the decoder latched the provider's terminal
     /// marker. The observation is independent of the timeout classification.
-    pub(super) fn with_terminal_marker(error: reqwest::Error, terminal: bool) -> Self {
+    pub(super) fn with_terminal_marker(error: anyhow::Error, terminal: bool) -> Self {
         Self { error, terminal }
     }
 
@@ -55,7 +95,7 @@ impl std::fmt::Display for NoReplay {
 
 impl std::error::Error for NoReplay {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(&self.error)
+        Some(self.error.as_ref())
     }
 }
 
@@ -172,7 +212,7 @@ pub(super) async fn attempts<O, D>(
 ) -> Result<(DecodedStream, AttemptCounter)>
 where
     O: FnMut(&RequestIdentity) -> OpenFuture + Send + 'static,
-    D: Fn(reqwest::Response) -> DecodedStream + Send + 'static,
+    D: Fn(reqwest::Response, BodyIdle) -> DecodedStream + Send + 'static,
 {
     attempts_with_budget(identity, open, decode, AttemptBudget::configured()).await
 }
@@ -191,7 +231,7 @@ pub(super) async fn attempts_with_budget<O, D>(
 ) -> Result<(DecodedStream, AttemptCounter)>
 where
     O: FnMut(&RequestIdentity) -> OpenFuture + Send + 'static,
-    D: Fn(reqwest::Response) -> DecodedStream + Send + 'static,
+    D: Fn(reqwest::Response, BodyIdle) -> DecodedStream + Send + 'static,
 {
     budget.id = identity.id().to_owned();
     let attempts = AttemptCounter::default();
@@ -203,33 +243,14 @@ where
         for attempt in 0..total {
             let response = next.take().expect("attempt response");
             let target_url = Some(crate::performance::sanitize_url(response.url()));
-            let stream = decode(response);
+            let idle = BodyIdle::default();
+            let stream = decode(response, idle.clone());
             futures::pin_mut!(stream);
             let mut pending = String::new();
             let mut unparsed = String::new();
             let mut exposed = false;
             let mut failure = None;
-            loop {
-                let next_chunk = if exposed {
-                    match tokio::time::timeout(STREAM_CHUNK_IDLE_TIMEOUT, stream.next()).await {
-                        Ok(item) => item,
-                        Err(_) => {
-                            let detail = RequestFailure::stream_idle_timeout(
-                                STREAM_CHUNK_IDLE_TIMEOUT,
-                                Some(budget.used()),
-                                attempts.status(),
-                                true,
-                            );
-                            failure = Some(anyhow::Error::new(detail));
-                            break;
-                        }
-                    }
-                } else {
-                    stream.next().await
-                };
-                let Some(chunk) = next_chunk else {
-                    break;
-                };
+            while let Some(chunk) = stream.next().await {
                 let chunk = match chunk {
                     Ok(chunk) => chunk,
                     Err(error) => { failure = Some(error); break; }
@@ -245,6 +266,7 @@ where
                 // Unknown events, completion, errors and any content commit the stream.
                 if pending.len() > 65_536 || parsed.payloads.iter().any(|event| !empty_prelude(event)) {
                     exposed = true;
+                    idle.0.store(true, Ordering::Relaxed);
                     unparsed.clear();
                     yield std::mem::take(&mut pending);
                 }
@@ -334,7 +356,7 @@ pub(super) async fn response(
     attempts(
         identity,
         builder_opener(request, options, provider, api),
-        |response| Box::pin(super::utf8_stream::response(response)),
+        |response, idle| Box::pin(super::utf8_stream::response(response, idle)),
     )
     .await
 }
@@ -353,7 +375,7 @@ pub(super) async fn response_with_budget(
     attempts_with_budget(
         identity,
         builder_opener(request, options, provider, api),
-        |response| Box::pin(super::utf8_stream::response(response)),
+        |response, idle| Box::pin(super::utf8_stream::response(response, idle)),
         budget,
     )
     .await
@@ -445,6 +467,10 @@ pub(super) fn empty_prelude_value(event: &Value) -> bool {
 #[cfg(test)]
 #[path = "tests/stream_retry_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "tests/stream_idle_tests.rs"]
+mod idle_tests;
 
 #[cfg(test)]
 #[path = "tests/stream_retry_tls_tests.rs"]
