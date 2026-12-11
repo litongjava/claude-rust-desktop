@@ -213,9 +213,23 @@ async fn oversized_required_item_keeps_the_original_window() -> anyhow::Result<(
             0,
         )
     })??;
-    // Measure the ordinary provider projection of this oversized result
-    // before introducing pressure. Normal replay has its own per-result cap.
+    // Measure the full ordinary request (including this host's tool catalog)
+    // before testing either side of the input limit with compaction enabled.
+    use deepseek_code_core::db::session_store::settings::{Preferences, PREFERENCES};
+    use deepseek_code_core::native_engine::request_context::ContextUsage;
+    fill_window(&f)?;
+    let shard = f.store.db.open_session(&f.id)?;
+    shard.write(|w| {
+        w.set_setting(
+            PREFERENCES,
+            &Preferences {
+                autocompact_off: true,
+                ..Default::default()
+            },
+        )
+    })?;
     f.send_normal(None).await;
+    shard.write(|w| w.set_setting(PREFERENCES, &Preferences::default()))?;
     let tool_content = |request: &Value| {
         request["messages"]
             .as_array()
@@ -225,16 +239,19 @@ async fn oversized_required_item_keeps_the_original_window() -> anyhow::Result<(
             .unwrap()["content"]
             .clone()
     };
-    let before = tool_content(&f.requests.lock().unwrap()[0]);
+    let ordinary = f.requests.lock().unwrap()[0].clone();
+    let before = tool_content(&ordinary);
     assert!(before.as_str().unwrap().contains("still pending"));
-    let estimated = fill_window(&f)?;
-    // The fitting margin also covers the tool definitions sent with the
-    // request, which grow with the default shell's description.
-    for (margin, fits) in [(12_000, false), (24_000, true)] {
-        f.provider.models[0].context_window = Some((estimated + margin) as u32);
+    let input = ContextUsage::from_body("openai-completions", &ordinary, None, 0)
+        .estimated_input_tokens
+        .expect("fully measurable text request");
+    let limit = u32::try_from(input)? + f.provider.models[0].max_tokens.unwrap();
+    for (window, fits) in [(limit - 512, false), (limit + 512, true)] {
+        f.provider.models[0].context_window = Some(window);
         let request: ChatRequest = serde_json::from_value(json!({
             "conversation_id":f.id, "messages":f.store.model_history(&f.id,&f.provider.api_format)?,
             "model":"model", "provider_id":"fixture", "workspace_path":f.root.path(),
+            "system_prompt":"Custom session instructions",
         }))?;
         let mut events = f.engine().send_message_with_history(request, false).await?;
         let mut diagnostics = Vec::new();
