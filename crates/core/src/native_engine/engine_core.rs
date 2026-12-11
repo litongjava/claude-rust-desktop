@@ -1039,7 +1039,27 @@ impl QueryEngine {
             user_id: None,
             workspace_path,
         };
-        self.permission_manager.check_permission(&context)
+        self.permission_manager
+            .evaluate_with_github(&context, &|| {
+                let workspace =
+                    std::path::Path::new(context.workspace_path.as_deref().unwrap_or("."));
+                let Ok(settings) = crate::services::customization::load_for_workspace(
+                    self.db_manager.data_dir(),
+                    workspace,
+                ) else {
+                    return false;
+                };
+                crate::services::agents::for_session(&self.db_manager, conversation_id).is_ok_and(
+                    |agent| {
+                        settings.can_offer_builtin(
+                            "GitHub",
+                            agent.as_ref().and_then(|a| a.tools.as_deref()),
+                            false,
+                        )
+                    },
+                )
+            })
+            .result
     }
 
     /// Apply an enabled skill to the normal conversation executor and stream real results.

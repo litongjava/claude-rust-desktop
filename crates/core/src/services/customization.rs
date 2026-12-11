@@ -480,6 +480,24 @@ impl Customization {
         loading.enabled || (loading.on_demand && loaded.contains(name))
     }
 
+    /// Can the model use this built-in now or load it in a later request?
+    /// Agents with no loader receive their allowed on-demand tools directly.
+    pub(crate) fn can_offer_builtin(
+        &self,
+        name: &str,
+        allowed: Option<&[String]>,
+        already_loaded: bool,
+    ) -> bool {
+        let permits = |tool: &str| allowed.is_none_or(|names| names.iter().any(|n| n == tool));
+        let loading = self.loading(name);
+        permits(name)
+            && (loading.enabled
+                || (loading.on_demand
+                    && (already_loaded
+                        || !permits("ToolLoad")
+                        || self.loading("ToolLoad").enabled)))
+    }
+
     pub fn custom_tool(&self, name: &str) -> Option<&CustomTool> {
         self.custom_tools.iter().find(|tool| tool.enabled && tool.name == name)
     }

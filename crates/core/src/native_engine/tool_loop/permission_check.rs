@@ -2,6 +2,39 @@
 use super::*;
 
 impl ToolLoopExecutor {
+    pub(super) fn evaluate_tool_input(
+        &self,
+        manager: &PermissionManager,
+        name: &str,
+        input: &Value,
+    ) -> crate::permissions::PermissionDecision {
+        let context = crate::permissions::PermissionContext {
+            mcp_read_only: self.mcp_read_only_tools.contains(name),
+            tool_name: name.into(),
+            tool_input: input.clone(),
+            conversation_id: self.conv_id.clone().unwrap_or_default(),
+            user_id: None,
+            workspace_path: Some(self.workspace_cwd.clone()),
+        };
+        self.evaluate_tool_permission(manager, &context)
+    }
+
+    pub(super) fn evaluate_tool_permission(
+        &self,
+        manager: &PermissionManager,
+        context: &crate::permissions::PermissionContext,
+    ) -> crate::permissions::PermissionDecision {
+        manager.evaluate_with_github(context, &|| {
+            self.customization().is_ok_and(|settings| {
+                settings.can_offer_builtin(
+                    "GitHub",
+                    self.allowed_tools.as_deref(),
+                    self.loaded_tools.contains("GitHub"),
+                )
+            })
+        })
+    }
+
     pub(super) async fn check_permission(
         &self,
         tool_name: &str,
@@ -142,7 +175,7 @@ impl ToolLoopExecutor {
             if self.is_plan_document_tool(tool_name, tool_input) {
                 return pm.check_plan_document_permission(&context);
             }
-            let decision = pm.evaluate_permission(&context);
+            let decision = self.evaluate_tool_permission(pm, &context);
             if let Some(url) = crate::permissions::PermissionManager::http_fetch_url(&context) {
                 use crate::permissions::DecisionOrigin;
                 // Local HTTP gets a single combined review in run_http_fetch. It

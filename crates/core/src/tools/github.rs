@@ -40,13 +40,156 @@ const READ_OPERATIONS: &[&str] = &[
     "pr_view",
 ];
 
-const WRITE_OPERATIONS: &[&str] = &[
-    "issue_create",
-    "issue_comment",
-    "pr_create",
-    "pr_comment",
-    "pr_merge",
+/// Literal shell command and its typed replacement. Reads and unsupported gh
+/// commands deliberately do not appear in this table.
+pub(crate) const COVERED_GH_WRITES: &[(&str, &str)] = &[
+    ("gh issue create", "issue_create"),
+    ("gh issue comment", "issue_comment"),
+    ("gh pr create", "pr_create"),
+    ("gh pr comment", "pr_comment"),
+    ("gh pr merge", "pr_merge"),
 ];
+
+pub(crate) fn canonical_gh_command(operation: &str) -> Option<&'static str> {
+    COVERED_GH_WRITES
+        .iter()
+        .find_map(|&(command, op)| (op == operation).then_some(command))
+}
+
+pub(crate) fn covered_gh_write(command: &str) -> Option<&'static str> {
+    inspect_gh_script(command, false, 0)
+}
+
+pub(crate) fn covered_gh_write_powershell(command: &str) -> Option<&'static str> {
+    inspect_gh_script(command, true, 0)
+}
+
+/// Syntactic recognition, not evaluation: never resolve aliases, variables, or
+/// arbitrary programs. Reuse the danger filter's tokenizer so that arguments
+/// stay data and command substitutions can be checked as separate scripts.
+fn inspect_gh_script(command: &str, powershell: bool, depth: usize) -> Option<&'static str> {
+    use super::dangerous_command::{tokenize, Token};
+    if depth > 32 {
+        return None;
+    }
+    let (tokens, nested) = tokenize(command, Some(powershell));
+    let mut words = Vec::new();
+    let mut redirect = false;
+    for token in &tokens {
+        match token {
+            Token::Redirect => redirect = true,
+            Token::Word(_, _) if redirect => redirect = false,
+            Token::Word(word, true)
+                if !powershell
+                    && words.is_empty()
+                    && (assignment(word)
+                        || matches!(
+                            word.as_str(),
+                            "{" | "if" | "then" | "elif" | "else" | "while" | "until" | "do" | "!"
+                        )) =>
+            {
+                ()
+            }
+            Token::Word(word, _) => words.push(word.as_str()),
+            Token::Separator(_) => {
+                if let Some(op) = inspect_gh_words(&words, depth) {
+                    return Some(op);
+                }
+                words.clear();
+                redirect = false;
+            }
+        }
+    }
+    inspect_gh_words(&words, depth).or_else(|| {
+        nested
+            .iter()
+            .find_map(|s| inspect_gh_script(s, powershell, depth + 1))
+    })
+}
+
+fn assignment(word: &str) -> bool {
+    word.split_once('=').is_some_and(|(name, _)| {
+        !name.is_empty()
+            && name
+                .bytes()
+                .enumerate()
+                .all(|(i, b)| b == b'_' || b.is_ascii_alphabetic() || i != 0 && b.is_ascii_digit())
+    })
+}
+
+fn inspect_gh_words(mut words: &[&str], depth: usize) -> Option<&'static str> {
+    while let Some((&word, args)) = words.split_first() {
+        let exe = word.rsplit(['/', '\\']).next()?.to_ascii_lowercase();
+        match exe.strip_suffix(".exe").unwrap_or(&exe) {
+            "env" => {
+                words = args;
+                loop {
+                    words = match words {
+                        ["-i" | "--ignore-environment" | "-", rest @ ..] => rest,
+                        ["-u" | "--unset" | "-C" | "--chdir", _, rest @ ..] => rest,
+                        [opt, rest @ ..]
+                            if opt.starts_with("--unset=")
+                                || opt.starts_with("--chdir=")
+                                || opt.starts_with("-u")
+                                || opt.starts_with("-C") =>
+                        {
+                            rest
+                        }
+                        ["--", rest @ ..] => {
+                            words = rest;
+                            break;
+                        }
+                        _ => break,
+                    };
+                }
+                while let [var, rest @ ..] = words {
+                    if !var.contains('=') {
+                        break;
+                    }
+                    words = rest;
+                }
+            }
+            "command" | "time" | "exec" => {
+                words = match (word, args) {
+                    ("command", ["-p", rest @ ..])
+                    | ("time", ["-p", rest @ ..])
+                    | (_, ["--", rest @ ..]) => rest,
+                    _ => args,
+                };
+            }
+            "bash" | "sh" | "zsh" | "brush" => {
+                let flag = args
+                    .iter()
+                    .take_while(|a| a.starts_with('-'))
+                    .position(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('c'))?;
+                return inspect_gh_script(args.get(flag + 1)?, false, depth + 1);
+            }
+            "pwsh" | "powershell" => {
+                let flag = args.iter().position(|a| {
+                    a.eq_ignore_ascii_case("-command") || a.eq_ignore_ascii_case("-c")
+                })?;
+                return inspect_gh_script(&args[flag + 1..].join(" "), true, depth + 1);
+            }
+            "gh" => {
+                let mut args = args.iter().copied();
+                let mut next = || loop {
+                    let arg = args.next()?;
+                    if matches!(arg, "-R" | "--repo") {
+                        args.next()?;
+                    } else if !arg.starts_with("--repo=") && !arg.starts_with("-R") {
+                        return Some(arg);
+                    }
+                };
+                let (group, action) = (next()?, next()?);
+                return COVERED_GH_WRITES.iter().find_map(|&(command, op)| {
+                    command.split(' ').skip(1).eq([group, action]).then_some(op)
+                });
+            }
+            _ => return None,
+        }
+    }
+    None
+}
 
 /// Whether an operation only reads. The permission layer treats a read here like
 /// any other read-only tool and a write like any other mutation.
@@ -136,7 +279,7 @@ pub(super) async fn execute_with(program: Option<&Path>, input: Value, cwd: &str
     if READ_OPERATIONS.contains(&operation.as_str()) {
         return read(&program, cwd, &operation, repo.as_deref(), &input, timeout).await;
     }
-    debug_assert!(WRITE_OPERATIONS.contains(&operation.as_str()));
+    debug_assert!(canonical_gh_command(&operation).is_some());
     write(&program, cwd, &operation, repo.as_deref(), &input, timeout).await
 }
 
@@ -1209,3 +1352,95 @@ mod tests;
 
 #[cfg(test)]
 mod platform_tests;
+
+#[cfg(test)]
+mod covered_write_tests {
+    use super::*;
+
+    #[test]
+    fn covered_gh_write_recognizes_commands_not_mentions() {
+        for &(command, operation) in COVERED_GH_WRITES {
+            assert_eq!(covered_gh_write(command), Some(operation));
+            assert_eq!(canonical_gh_command(operation), Some(command));
+        }
+        for (command, expected) in [
+            ("set -euo pipefail\ncd repo && gh pr create", "pr_create"),
+            (
+                "false || VAR=val env X=x command time gh -R org/r pr merge 3",
+                "pr_merge",
+            ),
+            ("echo hello | gh --repo=org/r issue create", "issue_create"),
+            ("gh pr view; (gh --repo org/r pr comment 1)", "pr_comment"),
+            ("sleep 1 & gh issue comment 2", "issue_comment"),
+            ("echo \"$(gh pr merge)\"", "pr_merge"),
+            ("r=`gh issue create`", "issue_create"),
+            ("if gh pr merge; then echo yes; fi", "pr_merge"),
+            ("sh -c 'gh pr comment'", "pr_comment"),
+            ("# gh pr create\n gh issue create", "issue_create"),
+            ("GH_HOST=github.com '/opt/bin/gh' pr create", "pr_create"),
+            (
+                "{ X='some value' env -i -u PATH -- 'Y=z' gh pr merge; }",
+                "pr_merge",
+            ),
+            (
+                "cat <<'END' # example\ngh pr create\nEND\ngh issue comment",
+                "issue_comment",
+            ),
+            (
+                "cat <<A <<-B\ngh pr create\nA\n\t'$(gh pr merge)'\n\tB",
+                "pr_merge",
+            ),
+            ("cat <<EOF\n`gh issue create`\nEOF", "issue_create"),
+        ] {
+            assert_eq!(covered_gh_write(command), Some(expected), "{command}");
+        }
+        for command in [
+            "echo \"gh pr create\"",
+            "# gh pr merge",
+            "grep 'gh issue create' f",
+            "printf '%s' gh issue comment",
+            "echo '$(gh pr merge)'",
+            "echo '\n; gh pr merge'",
+            "gh pr view",
+            "gh pr checks",
+            "gh pr diff",
+            "gh issue list",
+            "gh api /issues",
+            "command -v gh pr create",
+            "bash -c 'echo ok' gh pr merge",
+            "gh '' pr merge",
+            "gh --repo 'pr' view",
+            "gh issue create-not",
+            "notgh issue create",
+            "'X=y' gh pr create",
+            "'if' gh pr create",
+            "echo foo{gh pr create}",
+            "env -u gh pr create",
+            "cat <<EOF\ngh pr create\n\\$(gh pr merge)\nEOF",
+            "cat <<E'OF'\n$(gh pr create)\nEOF",
+        ] {
+            assert_eq!(covered_gh_write(command), None, "{command}");
+        }
+    }
+
+    #[test]
+    fn covered_gh_write_powershell_handles_calls_and_backtick_escapes() {
+        for (command, expected) in [
+            (r"& 'C:\Program Files\gh.exe' pr merge", Some("pr_merge")),
+            ("gh `\r\npr create", Some("pr_create")),
+            ("Write-Output \"$(gh pr comment)\"", Some("pr_comment")),
+            ("Write-Output \"`$(gh pr comment)\"", None),
+            ("Write-Output \"`gh pr merge`\"!\"", None),
+            ("<# disabled\ngh issue create\n#> gh issue view", None),
+            ("@'\n'\ngh pr create\n$(gh pr merge)\n'@", None),
+            ("@\"\n\"\ngh pr create\n`$(gh pr merge)\n\"@", None),
+            (
+                "@'\ngh pr create\n'@\ngh issue create",
+                Some("issue_create"),
+            ),
+            ("@\"\n$(gh issue comment)\n\"@", Some("issue_comment")),
+        ] {
+            assert_eq!(covered_gh_write_powershell(command), expected, "{command}");
+        }
+    }
+}

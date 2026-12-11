@@ -490,16 +490,7 @@ impl ToolLoopExecutor {
             let hook_decision = self
                 .permission_manager
                 .as_ref()
-                .map(|pm| {
-                    pm.check_permission(&crate::permissions::PermissionContext {
-                        mcp_read_only: self.mcp_read_only_tools.contains(name),
-                        tool_name: name.into(),
-                        tool_input: input.clone(),
-                        conversation_id: self.conv_id.clone().unwrap_or_default(),
-                        user_id: None,
-                        workspace_path: Some(self.workspace_cwd.clone()),
-                    })
-                })
+                .map(|pm| self.evaluate_tool_input(pm, name, &input).result)
                 .unwrap_or(PermissionResult::Granted);
             if let PermissionResult::Denied(reason) = hook_decision {
                 return finished(input, format!("Permission denied: {reason}"));
@@ -525,15 +516,7 @@ impl ToolLoopExecutor {
             )
         {
             let can_replace_prompt = self.permission_manager.as_ref().is_none_or(|manager| {
-                let decision =
-                    manager.evaluate_permission(&crate::permissions::PermissionContext {
-                        mcp_read_only: self.mcp_read_only_tools.contains(name),
-                        tool_name: name.into(),
-                        tool_input: input.clone(),
-                        conversation_id: self.conv_id.clone().unwrap_or_default(),
-                        user_id: None,
-                        workspace_path: Some(self.workspace_cwd.clone()),
-                    });
+                let decision = self.evaluate_tool_input(manager, name, &input);
                 decision.origin == crate::permissions::DecisionOrigin::DefaultPrompt
                     || matches!(decision.result, PermissionResult::Granted)
             });

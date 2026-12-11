@@ -7,6 +7,7 @@ pub enum DecisionOrigin {
     ToolSetting,
     PlanBoundary,
     NetworkBoundary,
+    GitHubWrite,
     SavedApproval,
     Mode,
     DefaultRead,
