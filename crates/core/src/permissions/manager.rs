@@ -2212,9 +2212,11 @@ mod policy_tests {
         let call = context("Browser");
         let mode = PermissionMode::BypassPermissions;
         let manager = manager(mode);
-        assert!(matches!(manager.static_decision(&call, PermissionMode::PlanMode, false, false, false, false).result, PermissionResult::Denied(_)));
+        let plan = manager.static_decision(&call, PermissionMode::PlanMode, false, false, false, false, &|| true);
+        assert!(matches!(plan.result, PermissionResult::Denied(_)));
         manager.set_session_rules("session", [("Browser".into(), PermissionAction::Deny)].into());
-        assert!(matches!(manager.static_decision(&call, mode, false, false, true, false).result, PermissionResult::Denied(_)));
+        let full_access = manager.static_decision(&call, mode, false, false, true, false, &|| true);
+        assert!(matches!(full_access.result, PermissionResult::Denied(_)));
     }
 
     #[test]
